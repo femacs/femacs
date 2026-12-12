@@ -1795,11 +1795,12 @@ pub unsafe fn try_execute_osr(
                 let code_len = SCHARS(bytestr) as usize;
                 let code_slice = core::slice::from_raw_parts(bytestr_data, code_len);
                 let const_len = ASIZE(vector) as usize;
+                let constants = core::slice::from_raw_parts(vectorp.cast::<u64>(), const_len);
                 let max_stack = XFIXNAT(AREF(fun, CLOSURE_STACK_DEPTH as isize)).max(1) as usize;
                 let res = compiler::compile_bytecode_osr(
                     code_slice,
                     const_len,
-                    &[],
+                    Some(&|slot| runtime::snapshot_switch_targets(constants[slot])),
                     loop_header_pc,
                     entry_depth,
                     max_stack,
@@ -1903,6 +1904,10 @@ unsafe fn compile_and_insert(
     };
     // SAFETY: Executed on the owning Lisp thread under VM lock where static symbol `Qt` is initialized.
     let qt_raw = unsafe { Qt() as u64 };
+    // Automatic Tier 1 leaves switch tables to loop OSR: lowering one 826-byte
+    // byte-compiler function here cost 184 ms (205 KiB of code) and charged the
+    // call budget hard enough to stall every later promotion in the run. The
+    // explicit `femacs-jit-compile` path still lowers them on request.
     let res = compiler::compile_bytecode(
         code_slice,
         const_len,
@@ -1912,6 +1917,7 @@ unsafe fn compile_and_insert(
         sym_hint.map(|s| s as u64),
         qt_raw,
         true,
+        None,
     );
     let elapsed = t0.elapsed();
 
@@ -2041,6 +2047,7 @@ pub unsafe fn force_compile_closure(fun: Lisp_Object, sym_hint: Option<Lisp_Obje
                 sym_hint.map(|s| s as u64),
                 Qt() as u64,
                 true,
+                Some(&|slot| runtime::snapshot_switch_targets(constants_raw[slot])),
             )?;
             let elapsed_ns = t0.elapsed().as_nanos() as u64;
             let code_size = artifact.code.len();

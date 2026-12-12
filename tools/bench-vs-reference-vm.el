@@ -350,6 +350,38 @@
          (ms (* 1000.0 (- (float-time) start))))
     (princ (format "BENCH_MS=%.3f\nBENCH_RESULT=%S\n" ms result))))
 
+(defun p4-bvr--mk-switch-loop ()
+  "Measure a hot five-way bytecode switch under default JIT admission."
+  (prin1-to-string
+   '(progn
+      (require 'bytecomp)
+      (require 'cl-lib)
+      (let* ((fn (byte-compile
+                  (lambda (n)
+                    (let ((sum 0) (i 0) (kind 'open))
+                      (while (< i n)
+                        (cond ((eq kind 'open) (setq sum (+ sum 1) kind 'key))
+                              ((eq kind 'key) (setq sum (+ sum 2) kind 'value))
+                              ((eq kind 'value) (setq sum (+ sum 3) kind 'close))
+                              ((eq kind 'close) (setq sum (+ sum 4) kind 'separator))
+                              ((eq kind 'separator) (setq sum (+ sum 5) kind 'open)))
+                        (setq i (1+ i)))
+                      sum))))
+             (table (cl-find-if #'hash-table-p (aref fn 2))))
+        (unless (and table (= (hash-table-count table) 5)
+                     (= (funcall fn 5000) 15000))
+          (error "Expected a five-way bytecode switch"))
+        (let* ((before (femacs-jit-status))
+               (t0 (float-time))
+               (result (funcall fn 5000000))
+               (ms (* 1000.0 (- (float-time) t0)))
+               (after (femacs-jit-status)))
+          (when (and (plist-get before :enabled)
+                     (<= (plist-get after :osr-hits) (plist-get before :osr-hits)))
+            (error "Expected OSR in the switch loop"))
+          (princ (format "BENCH_MS=%.3f\nBENCH_RESULT=%S\nJIT_STAT=%S\n"
+                         ms result after)))))))
+
 (defun p4-bvr--run-jit-workload (workload)
   (require 'bytecomp)
   (let* ((operation
@@ -384,12 +416,14 @@
                     (lexical-funcall 5000002 :bench-ms 0.90)
                     (lexical-defun 5000002 :bench-ms 0.90)
                     (lexical-defun-eager 20000002 :bench-ms 0.90)
-                    (fused-sum 12499997500000 :bench-ms 2.0)))
+                    (fused-sum 12499997500000 :bench-ms 2.0)
+                    (switch-loop 15000000 :bench-ms 0.90)))
       (pcase-let* ((`(,workload ,expected ,metric ,limit) spec)
                    (expr (pcase workload
                            ('lexical-funcall (p4-bvr--mk-bc-b1 5000000))
                            ('lexical-defun (p4-bvr--mk-bc-b2 5000000))
                            ('lexical-defun-eager (p4-bvr--mk-bc-b2-eager 20000000))
+                           ('switch-loop (p4-bvr--mk-switch-loop))
                            (_ (p4-bvr--workload-expression script `(p4-bvr--run-jit-workload ',workload)))))
                    (args (list "--batch" "-Q" "--eval" expr))
                    (workload-env (if (eq workload 'lexical-defun-eager)

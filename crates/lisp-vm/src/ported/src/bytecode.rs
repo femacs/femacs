@@ -397,6 +397,38 @@ unsafe extern "C-unwind" fn bcall0 (f: Lisp_Object)
   }
 }
 
+#[inline(always)]
+pub(crate) unsafe fn bc_switch_lookup (h: *mut Lisp_Hash_Table, key: Lisp_Object)
+  -> Option<Lisp_Object>
+{
+  // SAFETY: The VM thread owns the live table and key. The linear scan is only
+  // valid for the exact, packed jump tables the byte compiler builds (capacity
+  // equals entry count, so every live entry sits in a leading slot); mutable or
+  // partially emptied tables are looked up through the index like any other.
+  unsafe {
+    let count = (*h).count;
+    if count >= 2 && count <= 5
+      && count == (*h).table_size
+      && NILP ((*(*h).test).cmpfn)
+      && !(*symbols_with_pos_enabled.as_mut_ptr ())
+      {
+        let mut i = count - 1;
+        while i >= 0
+          {
+            if BASE_EQ (key, HASH_KEY (h, i))
+              { return Some (HASH_VALUE (h, i)); }
+            i -= 1;
+          }
+        None
+      }
+    else
+      {
+        let i = hash_find (h, key);
+        (i >= 0).then (|| HASH_VALUE (h, i as hash_idx_t))
+      }
+  }
+}
+
 #[cold]
 #[inline(never)]
 pub(crate) fn bc_periodic_gc_and_quit ()
@@ -3788,40 +3820,8 @@ unsafe fn exec_byte_code_inner (mut fun: Lisp_Object, mut args_template: ptrdiff
 	    if BYTE_CODE_SAFE! () && ! HASH_TABLE_P (jmp_table)
               { emacs_abort (); }
             let v1: Lisp_Object = POP! ();
-            let h: *mut Lisp_Hash_Table = XHASH_TABLE (jmp_table);
-	    /* Do a linear search if there are few cases and the test is `eq'.
-	       (The table is assumed to be sized exactly; all entries are
-	       consecutive at the beginning.)
-	       FIXME: 5 is arbitrarily chosen.  */
-            if (*h).count <= 5 && NILP ((*(*h).test).cmpfn) && ! (*symbols_with_pos_enabled.as_mut_ptr ())
-              {
-		eassume! ((*h).count >= 2);
-		let mut i: ptrdiff_t = ((*h).count - 1) as ptrdiff_t;
-		let mut matched: bool = false;
-		while i >= 0
-		  {
-		    if BASE_EQ (v1, HASH_KEY (h, i as hash_idx_t))
-		      {
-			arg = XFIXNUM (HASH_VALUE (h, i as hash_idx_t));
-			/* C: `goto op_branch` (leaves the search) */
-			matched = true;
-			break;
-		      }
-		    i -= 1;
-		  }
-		if matched
-		  { do_branch! (arg); }
-              }
-            else
-	      {
-		let i: ptrdiff_t = hash_find (h, v1);
-		if i >= 0
-		  {
-		    arg = XFIXNUM (HASH_VALUE (h, i as hash_idx_t));
-		    /* C: `goto op_branch` */
-		    do_branch! (arg);
-		  }
-	      }
+            if let Some (target) = bc_switch_lookup (XHASH_TABLE (jmp_table), v1)
+              { do_branch! (XFIXNUM (target)); }
 	    NEXT! ();
           }
 	CASE_DEFAULT! () =>

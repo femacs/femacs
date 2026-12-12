@@ -20,7 +20,7 @@ use cranelift_codegen::ir::{
 use cranelift_codegen::isa::CallConv;
 use cranelift_codegen::settings::{self, Configurable};
 use cranelift_codegen::Context;
-use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
+use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Switch, Variable};
 use object::write::{Object, Symbol, SymbolSection};
 use object::{Architecture, BinaryFormat, Endianness, SectionKind, SymbolFlags, SymbolKind, SymbolScope};
 
@@ -38,14 +38,15 @@ use super::runtime::{
     H_ARITH_BIN, H_ARITH_UN, H_ASET, H_BUFFER_OP0, H_BUFFER_OP1, H_CALL_IC_FULL, H_CALL_IC_MISS,
     H_CALL_N, H_CALL_SELF, H_CAR_SLOW, H_CDR_SLOW, H_CMP_SLOW, H_CONCAT_N, H_CONS, H_EQ_SLOW,
     H_EQUAL, H_FSET_FN, H_GET_PROP, H_INSERT_N, H_LENGTH, H_LIST_N, H_MEMQ, H_NTH, H_SAFEPOINT,
-    H_SET_FN, H_SUBSTRING, H_SYMBOL_FUNCTION, H_SYMBOL_VALUE, H_UNBIND, H_VARBIND, H_VARREF,
-    H_VARSET, IC_KIND_DYN_LEAF, IC_KIND_EMPTY, IC_KIND_FIXNUM_AND, IC_KIND_FIXNUM_OR,
+    H_SET_FN, H_SUBSTRING, H_SWITCH_TARGET, H_SYMBOL_FUNCTION, H_SYMBOL_VALUE, H_UNBIND,
+    H_VARBIND, H_VARREF, H_VARSET, IC_KIND_DYN_LEAF, IC_KIND_EMPTY, IC_KIND_FIXNUM_AND, IC_KIND_FIXNUM_OR,
     IC_KIND_FIXNUM_XOR, IC_KIND_GENERIC, IC_OFF_DYN_ARG_SYM, IC_OFF_DYN_SYM_SLOT_PTR,
     IC_OFF_EXPECTED_CALLEE, IC_OFF_EXPECTED_EPOCH, IC_OFF_KIND, IC_OFF_LEAF_ENTRY,
     IC_OFF_LEAF_PARAM, IC_OFF_LEAF_SHAPE, IC_OFF_TARGET_CLOSURE, IC_OFF_TARGET_VECTORP, IC_SIZE,
-    OSR_EXIT_CONTINUE, OSR_EXIT_RETURN, SYM_OFF_BITS, SYM_OFF_VAL, SYM_REDIRECT_AND_TRAP_MASK_I64,
-    SYM_REDIRECT_MASK_I64, SYM_TAG_MASK, TINY_LEAF_ADD_CONST_SLOT, TINY_LEAF_ADD_IMM,
-    TINY_LEAF_IDENTITY, TINY_LEAF_MUL_CONST_SLOT, TINY_LEAF_NONE, TINY_LEAF_SUB_CONST_SLOT,
+    OSR_EXIT_CONTINUE, OSR_EXIT_RETURN, SWITCH_FALLTHROUGH, SYM_OFF_BITS, SYM_OFF_VAL,
+    SYM_REDIRECT_AND_TRAP_MASK_I64, SYM_REDIRECT_MASK_I64, SYM_TAG_MASK, TINY_LEAF_ADD_CONST_SLOT,
+    TINY_LEAF_ADD_IMM, TINY_LEAF_IDENTITY, TINY_LEAF_MUL_CONST_SLOT, TINY_LEAF_NONE,
+    TINY_LEAF_SUB_CONST_SLOT,
     UNARY_OP_ADD1, UNARY_OP_NEGATE, UNARY_OP_SUB1, UNWIND_DEOPT_BYTESTR, VEC_OFF_CONTENTS,
 };
 
@@ -109,6 +110,7 @@ enum BcOp {
     GotoIfNonNil(usize),
     GotoIfNilElsePop(usize),
     GotoIfNonNilElsePop(usize),
+    Switch(usize),
     Return,
     Discard,
     Dup,
@@ -140,6 +142,7 @@ impl BcOp {
             BcOp::Aset => (-2, None),
             BcOp::SymbolValue | BcOp::SymbolFunction => (0, None),
             BcOp::Set | BcOp::Fset | BcOp::Get => (-1, None),
+            BcOp::Switch(_) => (-2, None),
             BcOp::Substring => (-2, None),
             BcOp::ConcatN(n) => (1 - n as isize, None),
             BcOp::Sub1 | BcOp::Add1 | BcOp::Negate => (0, None),
@@ -197,6 +200,7 @@ impl BcOp {
             | BcOp::Mult
             | BcOp::Quo
             | BcOp::Rem
+            | BcOp::Switch(_)
             | BcOp::Equal => 2,
             BcOp::Consp
             | BcOp::Stringp
@@ -254,7 +258,10 @@ struct VerifiedBytecode {
     max_depth: usize,
     entry_idx: usize,
     has_backedge_to_entry: bool,
+    switch_targets: Vec<Vec<usize>>,
 }
+
+type SwitchSnapshot<'a> = dyn Fn(usize) -> Option<Vec<usize>> + 'a;
 
 /// Locate a loop that the bytecode VM can execute as a fused fixnum sum.
 /// Return the counter's offset from the top of the stack at the loop header.
@@ -308,12 +315,14 @@ fn decode_and_verify(
     entry_depth: usize,
     max_stack: usize,
     allow_osr_bail: bool,
+    snapshot_switch: Option<&SwitchSnapshot<'_>>,
 ) -> Result<VerifiedBytecode, String> {
     if code.is_empty() {
         return Err("empty bytecode".into());
     }
-    let mut insns = Vec::with_capacity(code.len());
+    let mut insns: Vec<DecodedInsn> = Vec::with_capacity(code.len());
     let mut pc_to_idx = HashMap::new();
+    let mut switch_targets = Vec::new();
     let mut pc = 0usize;
 
     while pc < code.len() {
@@ -410,7 +419,7 @@ fn decode_and_verify(
             0o207 => BcOp::Return,
             0o210 => BcOp::Discard,
             0o211 => BcOp::Dup,
-            0o212..=0o221 | 0o223..=0o231 | 0o233..=0o241 | 0o244 | 0o247..=0o250 | 0o267
+            0o212..=0o221 | 0o223..=0o231 | 0o233..=0o241 | 0o244 | 0o247..=0o250
                 if allow_osr_bail =>
             {
                 BcOp::OsrBail(start_pc)
@@ -449,6 +458,21 @@ fn decode_and_verify(
                 BcOp::DiscardN {
                     count: raw & 0x7f,
                     preserve_tos: (raw & 0x80) != 0,
+                }
+            }
+            0o267 => {
+                let targets = match insns.last().map(|insn| insn.op) {
+                    Some(BcOp::Constant(slot)) => snapshot_switch.and_then(|snapshot| snapshot(slot)),
+                    _ => None,
+                };
+                match targets {
+                    Some(targets) => {
+                        let index = switch_targets.len();
+                        switch_targets.push(targets);
+                        BcOp::Switch(index)
+                    }
+                    None if allow_osr_bail => BcOp::OsrBail(start_pc),
+                    None => return Err("Bswitch requires a verifiable constant jump table".into()),
                 }
             }
             0o300..=0o377 => BcOp::Constant(b - 0o300),
@@ -499,7 +523,11 @@ fn decode_and_verify(
         }
 
         let (fall_delta, branch) = insn.op.stack_effect().map_err(|e| e.to_string())?;
-        if let Some((target_pc, bdelta)) = branch {
+        let cases = match insn.op {
+            BcOp::Switch(index) => switch_targets[index].as_slice(),
+            _ => &[],
+        };
+        for (target_pc, bdelta) in branch.into_iter().chain(cases.iter().map(|&pc| (pc, fall_delta))) {
             let Some(&t_idx) = pc_to_idx.get(&target_pc) else {
                 return Err(format!("invalid branch target pc {target_pc}"));
             };
@@ -534,7 +562,7 @@ fn decode_and_verify(
             if f_depth > max_stack {
                 return Err("stack depth exceeds max_stack".into());
             }
-            if branch.is_some() {
+            if branch.is_some() || matches!(insn.op, BcOp::Switch(_)) {
                 block_leaders.insert(next_idx);
             }
             match entry_depths[next_idx] {
@@ -558,6 +586,7 @@ fn decode_and_verify(
         max_depth: observed_max.max(max_stack),
         entry_idx,
         has_backedge_to_entry,
+        switch_targets,
     })
 }
 
@@ -834,7 +863,7 @@ pub fn compile_leaf_fast_entry(
     dyn_arg_sym: Option<u64>,
 ) -> Result<Option<(Vec<u8>, u8, i64, Option<usize>)>, String> {
     let entry_depth = if dyn_arg_sym.is_some() { 0 } else { nargs };
-    let verified = decode_and_verify(code, const_vec_len, 0, entry_depth, max_stack, false)?;
+    let verified = decode_and_verify(code, const_vec_len, 0, entry_depth, max_stack, false, None)?;
     if !is_leaf_pure(&verified, constants_raw, nargs, dyn_arg_sym) {
         return Ok(None);
     }
@@ -1336,6 +1365,7 @@ fn compile_body(
                     BcOp::Goto(_)
                         | BcOp::Return
                         | BcOp::OsrBail(_)
+                        | BcOp::Switch(_)
                         | BcOp::GotoIfNil(_)
                         | BcOp::GotoIfNonNil(_)
                         | BcOp::GotoIfNilElsePop(_)
@@ -2766,6 +2796,59 @@ fn compile_body(
                 }
                 builder.ins().jump(target_blk, &[]);
             }
+            BcOp::Switch(index) => {
+                let table = peek(depth, 0, &mut builder);
+                let key = peek(depth, 1, &mut builder);
+                let helper = builder.ins().load(
+                    types::I64,
+                    MemFlags::trusted(),
+                    helpers_val,
+                    H_SWITCH_TARGET,
+                );
+                let call = builder.ins().call_indirect(sig_ctx_3, helper, &[ctx_val, key, table]);
+                let target = builder.inst_results(call)[0];
+                let fall_blk = leader_blocks[&(idx + 1)];
+                let deopt_blk = builder.create_block();
+                builder.set_cold_block(deopt_blk);
+                let mut dispatch = Switch::new();
+                let mut backedges = Vec::new();
+                dispatch.set_entry(SWITCH_FALLTHROUGH.into(), fall_blk);
+                for &target_pc in &verified.switch_targets[index] {
+                    let target_idx = verified.pc_to_idx[&target_pc];
+                    let target_blk = leader_blocks[&target_idx];
+                    let branch = if target_pc <= insn.pc {
+                        let back_blk = builder.create_block();
+                        backedges.push((back_blk, target_blk, target_pc));
+                        back_blk
+                    } else {
+                        target_blk
+                    };
+                    dispatch.set_entry(target_pc as u128, branch);
+                }
+                dispatch.emit(&mut builder, target, deopt_blk);
+
+                builder.switch_to_block(deopt_blk);
+                spill_live(depth, &mut builder);
+                emit_interpreter_resume(&mut builder, ctx_val, insn.pc, depth, nil_val);
+
+                for (back_blk, target_blk, target_pc) in backedges {
+                    builder.switch_to_block(back_blk);
+                    emit_backedge_safepoint(
+                        &mut builder,
+                        quit_counter,
+                        ctx_val,
+                        helpers_val,
+                        sig_ctx_1,
+                        abort_block,
+                        depth - 2,
+                        &stack_vars,
+                        sp_slots_val,
+                        target_pc,
+                        nil_val,
+                    );
+                    builder.ins().jump(target_blk, &[]);
+                }
+            }
             BcOp::GotoIfNil(target_pc) | BcOp::GotoIfNonNil(target_pc) => {
                 let cond_v = pop(&mut depth, &mut builder);
                 let target_idx = verified.pc_to_idx[&target_pc];
@@ -2878,11 +2961,15 @@ pub fn compile_bytecode(
     self_sym_raw: Option<u64>,
     qt_raw: u64,
     allow_call_ic: bool,
+    snapshot_switch: Option<&SwitchSnapshot<'_>>,
 ) -> Result<CompiledArtifact, String> {
-    let verified = decode_and_verify(code, const_vec_len, 0, nargs, max_stack, false)?;
+    let verified =
+        decode_and_verify(code, const_vec_len, 0, nargs, max_stack, false, snapshot_switch)?;
     let (full_code, call_site_count) =
         compile_body(&verified, nargs, self_sym_raw, allow_call_ic, false)?;
-    let (leaf_code, leaf_shape, leaf_param) = if allow_call_ic && nargs <= 4 {
+    let (leaf_code, leaf_shape, leaf_param) = if allow_call_ic && nargs <= 4
+        && verified.switch_targets.is_empty()
+    {
         match compile_leaf_fast_entry(
             code,
             const_vec_len,
@@ -2912,7 +2999,7 @@ pub fn compile_bytecode(
 pub fn compile_bytecode_osr(
     code: &[u8],
     const_vec_len: usize,
-    _constants_raw: &[u64],
+    snapshot_switch: Option<&SwitchSnapshot<'_>>,
     loop_header_pc: usize,
     entry_depth: usize,
     max_stack: usize,
@@ -2924,6 +3011,7 @@ pub fn compile_bytecode_osr(
         entry_depth,
         max_stack,
         true,
+        snapshot_switch,
     )?;
     if !verified.has_backedge_to_entry {
         return Err("OSR target has no reachable backedge inside native subgraph".into());
@@ -2954,6 +3042,7 @@ pub fn compile_bytecode_to_object(
         self_sym_raw,
         0,
         false,
+        None,
     )?;
 
     let format = if cfg!(target_os = "macos") {
@@ -3094,7 +3183,7 @@ mod tests {
         // Bytecode: Constant(0); Add1; Return.
         let code = [0o300, 0o124, 0o207];
         let consts = [0x06u64]; // tagged fixnum 1
-        let tier1 = compile_bytecode(&code, consts.len(), &consts, 0, 4, None, 0x30, true)
+        let tier1 = compile_bytecode(&code, consts.len(), &consts, 0, 4, None, 0x30, true, None)
             .expect("Tier 1 Cranelift compile failed");
         assert!(!tier1.code.is_empty());
         assert!(tier1.leaf_code.is_some());
@@ -3115,9 +3204,42 @@ mod tests {
     }
 
     #[test]
+    fn switch_checks_instruction_boundaries_and_successor_depths() {
+        let code = [
+            0o211,        // 0: Duplicate key
+            0o300,        // 1: Jump table at constant 0
+            0o267,        // 2: Switch
+            0o201, 1, 0,  // 3: Wide constant 1
+            0o207,        // 6: Return
+            0o301, 0o207, // 7: Constant 1, then return
+        ];
+        let constants = [0, 2];
+        let targets = |slot| (slot == 0).then(|| vec![7]);
+        let art = compile_bytecode(&code, 2, &constants, 1, 3, None, 0, true, Some(&targets))
+            .expect("valid switch must lower through the Cranelift verifier");
+        assert!(!art.code.is_empty());
+        assert!(art.leaf_code.is_none());
+
+        let osr = compile_bytecode_osr(&code, 2, Some(&|_| Some(vec![0, 7])), 0, 1, 3)
+            .expect("verified switch backedge is an OSR successor");
+        assert!(!osr.code.is_empty());
+
+        for (target, diagnostic) in [
+            (4, "invalid branch target pc 4"),
+            (6, "fallthrough stack mismatch"),
+        ] {
+            let error = decode_and_verify(
+                &code, 2, 0, 1, 3, false, Some(&|_| Some(vec![target])),
+            )
+            .expect_err("switch must reject an invalid successor");
+            assert!(error.starts_with(diagnostic), "{error}");
+        }
+    }
+
+    #[test]
     fn malformed_or_out_of_range_bytecode_bails_out_cleanly() {
-        assert!(compile_bytecode(&[0o300, 0o207], 0, &[], 0, 2, None, 0, false).is_err());
-        assert!(compile_bytecode(&[0o277, 0o207], 0, &[], 0, 2, None, 0, false).is_err());
+        assert!(compile_bytecode(&[0o300, 0o207], 0, &[], 0, 2, None, 0, false, None).is_err());
+        assert!(compile_bytecode(&[0o277, 0o207], 0, &[], 0, 2, None, 0, false, None).is_err());
     }
 
     #[test]
@@ -3126,7 +3248,7 @@ mod tests {
         // Lexical: Dup; Constant(0); Plus; Return -> ADD_CONST_SLOT(slot 0), without baking const value.
         let lex_add = [0o211, 0o300, 0o134, 0o207];
         let consts = [((3i64) << 2 | FIXNUM_TAG) as u64, sym];
-        let art = compile_bytecode(&lex_add, consts.len(), &consts, 1, 3, None, 0x30, true)
+        let art = compile_bytecode(&lex_add, consts.len(), &consts, 1, 3, None, 0x30, true, None)
             .expect("lexical leaf compile failed");
         assert_eq!(art.leaf_shape, super::super::runtime::TINY_LEAF_ADD_CONST_SLOT);
         assert_eq!(art.leaf_param, 0);
@@ -3134,7 +3256,7 @@ mod tests {
 
         // Same-length Diff: Dup; Constant(0); Diff; Return -> SUB_CONST_SLOT(slot 0).
         let lex_sub = [0o211, 0o300, 0o132, 0o207];
-        let sub_art = compile_bytecode(&lex_sub, consts.len(), &consts, 1, 3, None, 0x30, true)
+        let sub_art = compile_bytecode(&lex_sub, consts.len(), &consts, 1, 3, None, 0x30, true, None)
             .expect("lexical sub leaf compile failed");
         assert_eq!(
             sub_art.leaf_shape,
@@ -3145,7 +3267,7 @@ mod tests {
         // Non-fixnum constant (e.g. mutated to float/vectorlike) still classifies by slot and compiles cleanly.
         let non_fix_consts = [0x12345u64, sym];
         let mut_art =
-            compile_bytecode(&lex_add, non_fix_consts.len(), &non_fix_consts, 1, 3, None, 0x30, true)
+            compile_bytecode(&lex_add, non_fix_consts.len(), &non_fix_consts, 1, 3, None, 0x30, true, None)
                 .expect("slot leaf with non-fixnum slot compile failed");
         assert_eq!(
             mut_art.leaf_shape,
@@ -3194,7 +3316,7 @@ mod tests {
             0o207, // 10: Return
         ];
         let consts = [((1i64) << 2 | FIXNUM_TAG) as u64];
-        let osr = compile_bytecode_osr(&code, consts.len(), &consts, 2, 1, 4)
+        let osr = compile_bytecode_osr(&code, consts.len(), None, 2, 1, 4)
             .expect("OSR fallthrough compile failed");
         assert!(!osr.code.is_empty());
     }
@@ -3211,7 +3333,7 @@ mod tests {
         //  6: Return        (1B)
         let tier1_code = [0o001, 0o040, 0o210, 0o211, 0o300, 0o134, 0o207];
         let consts = [((3i64) << 2 | FIXNUM_TAG) as u64];
-        let tier1 = compile_bytecode(&tier1_code, consts.len(), &consts, 2, 4, None, 0x30, true)
+        let tier1 = compile_bytecode(&tier1_code, consts.len(), &consts, 2, 4, None, 0x30, true, None)
             .expect("Tier-1 Call + Plus deopt compile failed");
         assert!(!tier1.code.is_empty());
         assert_eq!(tier1.call_site_count, 1);
@@ -3233,7 +3355,7 @@ mod tests {
             0o202, 0, 0,
             0o207,
         ];
-        let osr = compile_bytecode_osr(&osr_code, consts.len(), &consts, 0, 1, 4)
+        let osr = compile_bytecode_osr(&osr_code, consts.len(), None, 0, 1, 4)
             .expect("OSR Call + backedge deopt compile failed");
         assert!(!osr.code.is_empty());
         assert_eq!(osr.call_site_count, 1);

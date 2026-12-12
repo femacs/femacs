@@ -1608,6 +1608,110 @@ fn case_engine_phase3_jit_ic_leaf_osr_and_gc_aba() {
                         (fset 'p3-it-bitwise (lambda (_x _y) 99))
                         (unless (= (funcall bit-drv 'p3-it-bitwise 6 3) 99)
                           (error \"phase3 bitwise alias reused invalidated cache\")))
+                      ;; The switch consumes both operands on every verified successor.
+                      (let* ((table (make-hash-table :test 'eq :size 2))
+                             ;; dup; constant 0; switch; then four constant/return pairs.
+                             (fn (make-byte-code
+                                  #x101 (unibyte-string #o211 #o300 #o267
+                                                       #o301 #o207 #o302 #o207
+                                                       #o303 #o207 #o304 #o207)
+                                  (vector table 'miss 'first 'second 'new-target) 3))
+                             (hash-calls 0))
+                        (puthash 'a 5 table)
+                        (puthash 'b 7 table)
+                        (when enable-jit (femacs-jit-compile fn))
+                        (let ((hits (plist-get (femacs-jit-status) :hits)))
+                          (unless (equal (mapcar fn '(a b other)) '(first second miss))
+                            (error \"phase3 switch successors failed\"))
+                          (when (and enable-jit (<= (plist-get (femacs-jit-status) :hits) hits))
+                            (error \"phase3 switch did not enter native code\")))
+                        (puthash 'a 7 table)
+                        (unless (eq (funcall fn 'a) 'second)
+                          (error \"phase3 switch ignored the live destination\"))
+                        (puthash 'a 9 table)
+                        (unless (eq (funcall fn 'a) 'new-target)
+                          (error \"phase3 switch did not resume at the unseen destination\"))
+                        (let ((equal-table (make-hash-table :test 'equal)))
+                          (puthash (copy-sequence \"string-key\") 5 equal-table)
+                          (puthash '(compound key) 9 equal-table)
+                          (aset (aref fn 2) 0 equal-table)
+                          (unless (and (eq (funcall fn (copy-sequence \"string-key\")) 'first)
+                                       (eq (funcall fn (list 'compound 'key)) 'new-target))
+                            (error \"phase3 switch lost equal semantics\")))
+                        (define-hash-table-test 'p3-it-switch-test #'eq
+                          (lambda (_key) (setq hash-calls (1+ hash-calls)) 0))
+                        (let ((custom (make-hash-table :test 'p3-it-switch-test)))
+                          (puthash 'a 7 custom)
+                          (aset (aref fn 2) 0 custom)
+                          (setq hash-calls 0)
+                          (unless (and (eq (funcall fn 'a) 'second) (= hash-calls 1))
+                            (error \"phase3 switch repeated a Lisp hash callback\"))))
+                      ;; A jump table that lost leading entries must still reach the
+                      ;; surviving tail; the packed scan only covers exact tables.
+                      (let* ((table (make-hash-table :test 'eq :size 4))
+                             ;; dup; constant 0; switch; then five constant/return pairs.
+                             (fn (make-byte-code
+                                  #x101 (unibyte-string #o211 #o300 #o267
+                                                       #o301 #o207 #o302 #o207
+                                                       #o303 #o207 #o304 #o207
+                                                       #o305 #o207)
+                                  (vector table 'miss 'first 'second 'third 'fourth) 3)))
+                        (puthash 'a 5 table)
+                        (puthash 'b 7 table)
+                        (puthash 'c 9 table)
+                        (puthash 'd 11 table)
+                        (when enable-jit (femacs-jit-compile fn))
+                        (remhash 'a table)
+                        (remhash 'b table)
+                        (unless (equal (mapcar fn '(a b c d other))
+                                       '(miss miss third fourth miss))
+                          (error \"phase3 switch lost surviving entries after deletion\"))
+                        (remhash 'c table)
+                        (unless (eq (funcall fn 'd) 'fourth)
+                          (error \"phase3 switch lost its last surviving entry\"))
+                        (remhash 'd table)
+                        (unless (eq (funcall fn 'c) 'miss)
+                          (error \"phase3 switch matched an emptied jump table\")))
+                      ;; A single live entry is looked up without the packed scan.
+                      (let* ((table (make-hash-table :test 'eq :size 1))
+                             (fn (make-byte-code
+                                  #x101 (unibyte-string #o211 #o300 #o267
+                                                       #o301 #o207 #o302 #o207)
+                                  (vector table 'miss 'first) 3)))
+                        (puthash 'a 5 table)
+                        (when enable-jit (femacs-jit-compile fn))
+                        (unless (and (eq (funcall fn 'a) 'first)
+                                     (eq (funcall fn 'b) 'miss))
+                          (error \"phase3 switch failed a single-entry table\"))
+                        (remhash 'a table)
+                        (unless (eq (funcall fn 'a) 'miss)
+                          (error \"phase3 switch matched a cleared single-entry table\")))
+                      ;; clrhash leaves the capacity but no live entries.
+                      (let* ((table (make-hash-table :test 'eq :size 2))
+                             (fn (make-byte-code
+                                  #x101 (unibyte-string #o211 #o300 #o267
+                                                       #o301 #o207 #o302 #o207
+                                                       #o303 #o207)
+                                  (vector table 'miss 'first 'second) 3)))
+                        (puthash 'a 5 table)
+                        (puthash 'b 7 table)
+                        (when enable-jit (femacs-jit-compile fn))
+                        (clrhash table)
+                        (unless (equal (mapcar fn '(a b other)) '(miss miss miss))
+                          (error \"phase3 switch matched a cleared jump table\")))
+                      (let* ((table (make-hash-table :test 'eql))
+                             ;; On t, switch jumps back to sub1 with the new counter.
+                             (loop-fn (make-byte-code
+                                       #x101 (unibyte-string #o123 #o211 #o300 #o126
+                                                            #o301 #o267 #o207)
+                                       (vector 0 table) 3))
+                             (osr-hits (plist-get (femacs-jit-status) :osr-hits)))
+                        (puthash t 0 table)
+                        (unless (= (funcall loop-fn 3000) 0)
+                          (error \"phase3 switch backedge result failed\"))
+                        (when (and enable-jit
+                                   (<= (plist-get (femacs-jit-status) :osr-hits) osr-hits))
+                          (error \"phase3 switch backedge did not enter OSR\")))
                       ;; Mutable constants vector & in-place mutable bytecode string (JIT=t & JIT=nil)
                       (let ((mut-c (byte-compile (lambda (x) (+ x 3))))
                             (mut-drv (byte-compile (lambda (fn x)

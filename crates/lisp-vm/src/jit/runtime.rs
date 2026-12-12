@@ -45,6 +45,8 @@ pub const TINY_LEAF_IDENTITY: u8 = 5;
 
 pub const OSR_EXIT_RETURN: u32 = 0;
 pub const OSR_EXIT_CONTINUE: u32 = 1;
+pub const SWITCH_FALLTHROUGH: u64 = u64::MAX;
+const SWITCH_DEOPT: u64 = u64::MAX - 1;
 
 pub const UNWIND_NONE: u32 = 0;
 pub const UNWIND_NONLOCAL: u32 = 1;
@@ -204,6 +206,7 @@ pub struct JitHelperTable {
     pub buffer_op0: unsafe extern "C" fn(*mut JitCallCtx, u64) -> u64,
     pub buffer_op1: unsafe extern "C" fn(*mut JitCallCtx, u64, u64) -> u64,
     pub insert_n: unsafe extern "C" fn(*mut JitCallCtx, *mut u64, i64) -> u64,
+    pub switch_target: unsafe extern "C" fn(*mut JitCallCtx, u64, u64) -> u64,
 }
 
 pub const H_SAFEPOINT: i32 = offset_of!(JitHelperTable, safepoint) as i32;
@@ -239,6 +242,7 @@ pub const H_GET_PROP: i32 = offset_of!(JitHelperTable, get_prop) as i32;
 pub const H_BUFFER_OP0: i32 = offset_of!(JitHelperTable, buffer_op0) as i32;
 pub const H_BUFFER_OP1: i32 = offset_of!(JitHelperTable, buffer_op1) as i32;
 pub const H_INSERT_N: i32 = offset_of!(JitHelperTable, insert_n) as i32;
+pub const H_SWITCH_TARGET: i32 = offset_of!(JitHelperTable, switch_target) as i32;
 
 pub const ARITH_OP_PLUS: u64 = 0;
 pub const ARITH_OP_DIFF: u64 = 1;
@@ -1212,6 +1216,72 @@ unsafe extern "C" fn helper_insert_n(ctx: *mut JitCallCtx, ptr: *mut u64, n: i64
     }
 }
 
+/// Read candidate branch destinations without hashing keys or invoking Lisp.
+///
+/// The caller supplies an object from the live constant vector on its VM thread.
+pub(super) unsafe fn snapshot_switch_targets(table: u64) -> Option<Vec<usize>> {
+    let table = obj_from_u64(table);
+    if !HASH_TABLE_P(table) {
+        return None;
+    }
+    let h = XHASH_TABLE(table);
+    // SAFETY: The checked hash table belongs to the calling VM thread. Only
+    // branch offsets are retained. The live table is read again at execution.
+    unsafe {
+        let test = (*h).test;
+        if test != crate::fns::hashtest_eq.as_ptr()
+            && test != crate::fns::hashtest_eql.as_ptr()
+            && test != crate::fns::hashtest_equal.as_ptr()
+        {
+            return None;
+        }
+        let mut targets: Vec<usize> = hash_table_collect_pairs(table)
+            .into_iter()
+            .map(|(_, target)| {
+                if FIXNUMP(target) {
+                    usize::try_from(XFIXNUM(target)).ok()
+                } else {
+                    None
+                }
+            })
+            .collect::<Option<_>>()?;
+        targets.sort_unstable();
+        targets.dedup();
+        Some(targets)
+    }
+}
+
+unsafe extern "C" fn helper_switch_target(_ctx: *mut JitCallCtx, key: u64, table: u64) -> u64 {
+    let table = obj_from_u64(table);
+    let key = obj_from_u64(key);
+    if !HASH_TABLE_P(table) {
+        return SWITCH_DEOPT;
+    }
+    let h = XHASH_TABLE(table);
+    // SAFETY: Operands are live on the owning VM thread. Built-in eq/eql and
+    // scalar equal neither call Lisp nor reach a GC or quit safepoint here.
+    unsafe {
+        let test = (*h).test;
+        let can_lookup = if test == crate::fns::hashtest_eq.as_ptr()
+            || test == crate::fns::hashtest_eql.as_ptr()
+        {
+            true
+        } else {
+            test == crate::fns::hashtest_equal.as_ptr()
+                && (STRINGP(key) || BARE_SYMBOL_P(key) || FIXNUMP(key)
+                    || FLOATP(key) || BIGNUMP(key))
+        };
+        if !can_lookup {
+            return SWITCH_DEOPT;
+        }
+        match crate::bytecode::bc_switch_lookup(h, key) {
+            None => SWITCH_FALLTHROUGH,
+            Some(target) if FIXNUMP(target) && XFIXNUM(target) >= 0 => XFIXNUM(target) as u64,
+            Some(_) => SWITCH_DEOPT,
+        }
+    }
+}
+
 static HELPER_TABLE: JitHelperTable = JitHelperTable {
     safepoint: helper_safepoint,
     arith_bin: helper_arith_bin,
@@ -1246,6 +1316,7 @@ static HELPER_TABLE: JitHelperTable = JitHelperTable {
     buffer_op0: helper_buffer_op0,
     buffer_op1: helper_buffer_op1,
     insert_n: helper_insert_n,
+    switch_target: helper_switch_target,
 };
 
 struct ActiveJitFrameGuard;

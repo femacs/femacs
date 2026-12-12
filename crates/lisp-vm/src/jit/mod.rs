@@ -1249,6 +1249,29 @@ impl Drop for IsolateJitState {
     }
 }
 
+/// Start the host's execution budget after its VM has bootstrapped from Lisp.
+///
+/// # Safety
+/// The caller owns the active headless VM and has finished invoking bootstrap
+/// Lisp. No other borrow of its JIT state may be live.
+#[cfg(feature = "cranelift_jit")]
+pub(crate) unsafe fn finish_headless_cold_bootstrap() {
+    #[cfg(feature = "isolate_vm")]
+    // SAFETY: The host's isolate is entered for the duration of bootstrap.
+    let jit = unsafe { crate::sys::isolate::current_isolate_jit_ptr() };
+    #[cfg(not(feature = "isolate_vm"))]
+    let jit = core::ptr::NonNull::new(GLOBAL_JIT.load(Ordering::Acquire))
+        .map(core::ptr::NonNull::as_ptr);
+    if let Some(jit) = jit {
+        // SAFETY: The caller has exclusive access to the active VM; these writes
+        // do not run Lisp or invalidate any compiled code or telemetry.
+        unsafe {
+            (*jit).call_compile_budget.clear();
+            (*jit).loop_compile_budget.clear();
+        }
+    }
+}
+
 #[cfg(feature = "isolate_vm")]
 #[cold]
 #[inline(never)]

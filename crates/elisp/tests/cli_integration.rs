@@ -3,7 +3,7 @@
 
 use std::env;
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -820,6 +820,53 @@ fn test_warm_bytecode_pdmp_and_runtime_defaults(bin: &Path, tmp_root: &Path) {
         ],
     );
     assert!(bc_mode.status.success(), "strict byte-compile symbols failed: {bc_mode:?}");
+
+    // Keep the packed bytecode standard library, but force this disposable cache
+    // through the same cold fallback as a cache left over from an older binary.
+    let mut dump_path =
+        lisp::stdlib_cache::versioned_cache_dir(&warm_cache).join(bin.file_stem().unwrap());
+    dump_path.set_extension("pdmp");
+    {
+        let mut dump = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(dump_path)
+            .expect("open warmed dump");
+        let start_of_fingerprint = SeekFrom::Start(16);
+        let mut byte = [0];
+        dump.seek(start_of_fingerprint).expect("seek to dump fingerprint");
+        dump.read_exact(&mut byte).expect("read dump fingerprint");
+        dump.seek(start_of_fingerprint).expect("seek to dump fingerprint");
+        dump.write_all(&[byte[0] ^ 1]).expect("invalidate dump fingerprint");
+    }
+
+    let mut cmd = Command::new(bin);
+    cmd.env("LISP_CACHE_DIR", &warm_cache)
+        .env_remove("FEMACS_JIT")
+        .env_remove("FEMACS_JIT_THRESHOLD")
+        .args([
+            "--no-auto-warm",
+            "--batch",
+            "-Q",
+            "--eval",
+            r#"(progn
+                 (when (pdumper-stats) (error "Expected stale dump to cold-boot"))
+                 (let* ((table (make-hash-table :test 'eql))
+                        (loop-fn (make-byte-code
+                                  #x101
+                                  (unibyte-string #o123 #o211 #o300 #o126
+                                                  #o301 #o267 #o207)
+                                  (vector 0 table) 3))
+                        (before (plist-get (femacs-jit-status) :osr-hits)))
+                   (puthash t 0 table)
+                   (unless (= (funcall loop-fn 3000) 0)
+                     (error "Unexpected switch loop result"))
+                   (unless (> (plist-get (femacs-jit-status) :osr-hits) before)
+                     (error "Expected the first user loop to enter OSR after cold boot"))))"#,
+        ]);
+    scrub_cmd_env(&mut cmd);
+    let stale = cmd.output().expect("run first user loop after stale dump");
+    assert!(stale.status.success(), "stale dump OSR regression: {stale:?}");
 }
 
 fn test_upstream_backports(bin: &Path, work_dir: &Path, cache_dir: &Path) {

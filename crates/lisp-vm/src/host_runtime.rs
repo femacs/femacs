@@ -1439,7 +1439,7 @@ fn init_headless_host_inner(
         }
         _ => None,
     };
-    if let Some(boot_file) = cold_boot_target {
+    if let Some(boot_file) = cold_boot_target.as_deref() {
         let loadup_res = with_host_condition_catch(&mut ctx, || {
             let count = current_specpdl_index();
             // SAFETY: `count` captures current `specpdl` offset; `Qcommand_line_processed`,
@@ -1451,7 +1451,7 @@ fn init_headless_host_inner(
                     let sym = intern_c_string(c"inhibit-message".as_ptr());
                     specbind(sym, Qt());
                 }
-                let file = build_utf8_str(&boot_file);
+                let file = build_utf8_str(boot_file);
                 let _root = ScopedLispRoot::new(&[file]);
                 Fload(
                     file,
@@ -1538,6 +1538,13 @@ fn init_headless_host_inner(
             shutdown_headless_host(ctx, mark_gil_state_on_fail);
             return Err(err);
         }
+    }
+
+    #[cfg(feature = "cranelift_jit")]
+    if cold_boot_target.is_some() {
+        // SAFETY: Initialization owns the active headless VM, and all cold
+        // bootstrap Lisp and path initialization have completed.
+        unsafe { crate::jit::finish_headless_cold_bootstrap() };
     }
 
     Ok((ctx, argv0_c))

@@ -7228,7 +7228,7 @@
       "uncertainty": null
     },
     {
-      "bytes": 42189,
+      "bytes": 44947,
       "decision": "retain",
       "family": "verification",
       "path": "tools/bench-vs-reference-vm.el",
@@ -7241,7 +7241,7 @@
       ],
       "reason": "owned pure-Elisp unified multi-engine VM/GC/JIT/No-GIL superiority benchmark and regression gate; explicit reader retained",
       "replacement": null,
-      "sha256": "10beff8c10719cfe3430739a95e900c230aba1883ea36873a039f9f788bce0dc",
+      "sha256": "937b24aee202e2b2303770e9600270c668c6a004fdc9c16b39ea4ef855ae0662",
       "uncertainty": null
     }
   ],

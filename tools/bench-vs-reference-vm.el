@@ -274,6 +274,37 @@
              (delete-char 1)
              (undo-boundary))
            (list (buffer-size) (point) (secure-hash 'sha256 (current-buffer)))))))
+    ('utf8-edit-save
+     (let* ((dir (make-temp-file "femacs-utf8-edit-" t))
+            (input (expand-file-name "input.txt" dir))
+            (output (expand-file-name "output.txt" dir))
+            (payload (mapconcat #'identity
+                                (make-list 12000 "value = 42 λ中😀;\n") ""))
+            (expected (secure-hash 'sha256
+                                   (encode-coding-string
+                                    (concat payload "target = new λ中😀;\n" payload)
+                                    'utf-8-unix)))
+            (coding-system-for-write 'utf-8-unix))
+       (with-temp-file input
+         (insert payload "target = old λ中😀;\n" payload))
+       (lambda ()
+         (unwind-protect
+             (let ((coding-system-for-read 'utf-8-unix)
+                   (coding-system-for-write 'utf-8-unix))
+               (with-temp-buffer
+                 (insert-file-contents input)
+                 (unless (search-forward "target = old" nil t)
+                   (error "UTF-8 input is missing its edit target"))
+                 (replace-match "target = new" t t)
+                 (write-region nil nil output nil 'silent))
+               (with-temp-buffer
+                 (set-buffer-multibyte nil)
+                 (insert-file-contents-literally output)
+                 (let ((digest (secure-hash 'sha256 (current-buffer))))
+                   (unless (equal digest expected)
+                     (error "UTF-8 edit did not produce the expected bytes"))
+                   digest)))
+           (delete-directory dir t)))))
     ('json
      (let ((text (concat "[" (mapconcat #'identity
                                         (make-list 16000 "[42,\"widget\",true,null]") ",")
@@ -317,6 +348,28 @@
                (setq count (1+ count)
                      id-sum (+ id-sum (string-to-number (match-string 1)))))
              (list count id-sum))))))
+    ('unicode-case-fold-search
+     (let ((buffer (generate-new-buffer " *VM Unicode search*")))
+       (with-current-buffer buffer
+         (dotimes (_ 12000)
+           (insert "Λopen-Λ中 42\nλopen-λ文 42\n😀open-Λ中 42\n")))
+       (lambda ()
+         (unwind-protect
+             (with-current-buffer buffer
+               (goto-char (point-min))
+               (let ((case-fold-search t)
+                     (count 0)
+                     (id-sum 0))
+                 (while (re-search-forward
+                         "^\\([[:alnum:]]\\)open-λ[中文] \\([[:digit:]]+\\)$" nil t)
+                   (unless (eq (downcase (char-after (match-beginning 1))) ?λ)
+                     (error "Unicode search matched a non-letter record"))
+                   (setq count (1+ count)
+                         id-sum (+ id-sum (string-to-number (match-string-no-properties 2)))))
+                 (unless (and (= count 24000) (= id-sum 1008000))
+                   (error "Wrong Unicode search result: %S" (list count id-sum)))
+                 (list count id-sum)))
+           (kill-buffer buffer)))))
     ('hot-bitwise
      (require 'bytecomp)
      (defalias 'p4-bvr--bitwise-step
@@ -538,8 +591,9 @@
                   system-configuration)
           lines)
     (dolist (workload '(utf16-small-strings utf16-bulk compile bytecode-assembly
-                        buffer-edits buffer-local-edits json json-objects regex-anchored
-                        regex-sparse-lines hot-bitwise mixed-allocation))
+                        buffer-edits buffer-local-edits utf8-edit-save json json-objects
+                        regex-anchored regex-sparse-lines unicode-case-fold-search
+                        hot-bitwise mixed-allocation))
       (message "[%s] Benchmarking %s" (format-time-string "%FT%T%z") workload)
       (let ((expr (p4-bvr--workload-expression script `(p4-bvr--run-workload ',workload)))
             (samples (make-hash-table :test #'equal))

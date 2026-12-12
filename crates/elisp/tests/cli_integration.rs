@@ -767,13 +767,42 @@ fn test_dogfood_v002_regressions(bin: &Path, work_root: &Path, cache_dir: &Path)
 }
 
 fn test_warm_bytecode_pdmp_and_runtime_defaults(bin: &Path, tmp_root: &Path) {
+    const UNICODE_CHECK: &str = r#"(let ((case-fold-search t))
+        (princ (format "%S" (list (and (pdumper-stats) t)
+                                  (get-char-code-property ?Λ 'general-category)
+                                  (downcase ?Λ)
+                                  (string-match-p "^λ" "Λopen")
+                                  (string-match-p "[[:alnum:]]" "中")
+                                  (string-match-p "[[:alnum:]]" "😀")))))"#;
+
     let warm_cache = tmp_root.join("warm-cache");
+    let unicode_args = ["--no-auto-warm", "--batch", "-Q", "--eval", UNICODE_CHECK];
+    let cold_unicode = run_bin(bin, &warm_cache, &unicode_args);
+    assert!(
+        cold_unicode.status.success(),
+        "cold Unicode check failed: {cold_unicode:?}"
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&cold_unicode.stdout).trim(),
+        "(nil Lu 955 0 0 nil)"
+    );
+
     let warm = run_bin(
         bin,
         &warm_cache,
         &["cache", "warm", "--cache-dir", warm_cache.to_str().unwrap(), "--quiet"],
     );
     assert!(warm.status.success(), "cache warm failed: {warm:?}");
+
+    let warm_unicode = run_bin(bin, &warm_cache, &unicode_args);
+    assert!(
+        warm_unicode.status.success(),
+        "warm Unicode check failed: {warm_unicode:?}"
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&warm_unicode.stdout).trim(),
+        "(t Lu 955 0 0 nil)"
+    );
 
     let out = run_bin(
         bin,

@@ -268,6 +268,12 @@
   (autoload 'syntax-ppss "emacs-lisp/syntax"))
 (unless (fboundp 'syntax-ppss-flush-cache)
   (autoload 'syntax-ppss-flush-cache "emacs-lisp/syntax"))
+;; P-499: `parse_sexp_propertize' (ported `syntax.c') calls this through
+;; `safe_calln', so the symbol must be fbound before the first regexp search
+;; with syntax properties; without the autoload the call signals and
+;; `syntax-propertize--done' never advances.
+(unless (fboundp 'internal--syntax-propertize)
+  (autoload 'internal--syntax-propertize "emacs-lisp/syntax"))
 (unless (fboundp 'forward-sexp)
   (autoload 'forward-sexp "emacs-lisp/lisp" nil t))
 (unless (fboundp 'backward-sexp)
@@ -584,6 +590,14 @@ only if necessary.  It leaves point at end of indentation."
 
 (load "international/mule" nil lisp-core--quiet-boot)
 
+;; P-499: register the generated Unicode property tables before
+;; `international/characters' builds the category and case tables.  The
+;; support file is the char-code-property registry extracted from
+;; mule-cmds.el; charprop registers property names to the bundled
+;; `uni-*.el' data, which is loaded lazily by characters.el.
+(load "international/charprop-support" nil lisp-core--quiet-boot)
+(load "international/charprop" nil lisp-core--quiet-boot)
+
 ;; Load full `international/mule-conf' when external `.map' files exist; otherwise
 ;; define all map-free core Unicode/ASCII/Latin-1/UTF-8/UTF-16/binary coding systems.
 (if (and (boundp 'charset-map-path)
@@ -831,6 +845,15 @@ only if necessary.  It leaves point at end of indentation."
         (fset 'decode-char orig-dec)
         (fset 'encode-char orig-enc)
         (fset 'set-case-syntax-pair orig-pair)))))
+
+;; Buffers created before Unicode initialization still hold the original
+;; canonicalization and equivalence tables.  Refresh the buffers that
+;; share the standard case table before returning to the host.
+(let ((case-table (standard-case-table)))
+  (dolist (buffer (buffer-list))
+    (with-current-buffer buffer
+      (when (eq (current-case-table) case-table)
+        (set-case-table case-table)))))
 
 (unless (featurep 'core-autoloads)
   (load "core-autoloads" nil lisp-core--quiet-boot))

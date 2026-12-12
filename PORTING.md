@@ -18,6 +18,22 @@
 
 ## 0. 总则
 
+### P-499：standalone 打包 Unicode 属性数据并在冷/暖引导注册（2026-12-13）
+
+独立 stdlib 只有 `international/characters.el`，没有 `charprop.el` 与 `uni-*.el`；`characters.el` 的 `unicode-property-table-internal 'general-category` 因此返回 nil，`unicode-category-table` 保持 nil，非 ASCII 的 `[:alnum:]` 会在 `CHAR_TABLE_REF(nil)` 处 abort（`char_table_ref → alphanumericp → execute_charset`），国际大小写也不建立（`^λ` 对 `Λopen` 为 nil）。修复分四部分：
+
+- 独立包带有 `charprop.el` 和该表引用的 18 个 `uni-*.el`。生成输入来自仓库内 `admin/unidata`，其中 `UnicodeData.txt` 按 `tools/bootstrap-resources.el` 的 Unicode 配方转换成 `unidata.txt`。使用项目构建的批处理程序装入 `admin/unidata/unidata-gen.el` 源码，先 `(require 'bytecomp)`，再绑定 `byte-compile-dynamic-docstrings` 为 nil 并调用 `unidata-gen-charprop`、`unidata-gen-file`。表中随附的字节码包含自己的文档，不依赖生成器文件。将输出逐字节复制入 `crates/lisp/stdlib/international/`，保留许可文本、换行和字节码内容。
+- 注册与装载：`international/charprop-support.el` 从 `lisp/international/mule-cmds.el` 的 char-code-property 段提取（`define-char-code-property`、get/put/description、`char-code-property-table` 与 extra-slots），只把 alist 更新由 `setf (alist-get ...)` 改为 `assq`/`setcdr`，因为首次 characters 装载早于 `gv.el`；存储值与递归保护不变。`core-boot.el` 在 `international/mule` 之后、两处 `international/characters` 之前加载 support 与 charprop；characters 再按原逻辑懒加载 `uni-*.el`，建立 `unicode-category-table`、国际大小写和语法。
+- ColdMinimal：该模式不加载 boot script，表可能仍是 nil。分类谓词（`alphabeticp`/`alphanumericp`/`graphicp`/`printablep`/`graphic_base_p`/`blankp`）在查表前确认目标是 char-table，不是则返回 false；有正常表时仍走原查表与分类。这只是最小宿主的边界语义，不替代数据修复。
+
+`characters.el` 完成后，`core-boot.el` 为仍共享标准 case table 的已有缓冲区重新安装该表。启动时先建立的 scratch 已能从共享的 downcase 表读取新映射，但正则仍读其原先的 canonicalization 和 equivalence 表。此处同步这两个缓存，保留使用独立 case table 的缓冲区。
+
+`crates/lisp/build.rs` 按 stdlib 文件计算 `LISP_STDLIB_SHA256`，`stdlib_cache::versioned_cache_dir` 以该 digest 建立版本根；加入数据后旧 cache/dump 自动失效，冷启动按新数据引导，暖 dump 只在新版本根读取，无需改指纹代码。
+
+同一组 ERT 里原先还有 `regex-emacs-syntax-properties` 失败（`internal--syntax-propertize did not move syntax-propertize--done`），与本类别表问题无关：`core-boot.el` 只给 `syntax-ppss` 系列做了 autoload，而 `parse_sexp_propertize`（移植的 `syntax.c`）经 `safe_calln` 直接调用 `internal--syntax-propertize`，符号缺失时调用不生效、`syntax-propertize--done` 不推进，于是 C 侧一致性检查报错。修复是在同一 autoload 段补 `(unless (fboundp 'internal--syntax-propertize) (autoload 'internal--syntax-propertize "emacs-lisp/syntax"))`。
+
+验收覆盖内置数据在冷引导和匹配 dump 下的 Unicode 类别与大小写、ColdMinimal 的分类边界，以及正则、搜索和字符表回归。
+
 ### P-497：移出正则匹配循环的诊断状态查找（2026-12-13）
 
 逐操作码读取关闭的正则跟踪曾重复查找当前隔离区的诊断全局。匹配器在入口读取一次跟踪开关，并在本次调用中保存上一操作码。各条诊断保留原开关和输出，关闭时跳过诊断用的指针检查。验收核对跟踪开关、两段缓冲回溯及空匹配，再同机比较稠密与稀疏行、字符串和缓冲区搜索。

@@ -8,3 +8,7 @@ admin/** linguist-vendored
 maintenance/** linguist-vendored
 doc/** linguist-documentation
 docs/** linguist-documentation
+
+# Generated Lisp tables contain bytecode and packed character data in strings.
+crates/lisp/stdlib/international/uni-*.el -text -diff linguist-generated
+crates/lisp/stdlib/international/charprop.el linguist-generated

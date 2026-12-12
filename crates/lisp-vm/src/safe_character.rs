@@ -18,6 +18,17 @@ pub fn uniprop_table_p(table: Lisp_Object) -> bool {
         && char_table_extra_slots_count(table) == 5
 }
 
+/// A minimal host can boot before the Unicode category table is installed.
+#[inline(always)]
+fn unicode_general_category(c: c_int) -> Option<EMACS_INT> {
+    let table = Vunicode_category_table.get();
+    if !CHAR_TABLE_P(table) {
+        return None;
+    }
+    let category = CHAR_TABLE_REF(table, c as isize);
+    FIXNUMP(category).then(|| XFIXNUM(category))
+}
+
 pub fn char_resolve_modifier_mask_impl(mut c: EMACS_INT) -> EMACS_INT {
     if !ASCII_CHAR_P((c & !(CHAR_MODIFIER_MASK as EMACS_INT)) as isize) {
         return c;
@@ -223,11 +234,9 @@ pub fn get_byte(position: Lisp_Object, string: Lisp_Object) -> Lisp_Object {
 }
 
 pub fn alphabeticp_impl(c: c_int) -> bool {
-    let category = CHAR_TABLE_REF(Vunicode_category_table.get(), c as isize);
-    if !FIXNUMP(category) {
+    let Some(gen_cat) = unicode_general_category(c) else {
         return false;
-    }
-    let gen_cat = XFIXNUM(category);
+    };
     gen_cat == UNICODE_CATEGORY_Lu as EMACS_INT
         || gen_cat == UNICODE_CATEGORY_Ll as EMACS_INT
         || gen_cat == UNICODE_CATEGORY_Lt as EMACS_INT
@@ -240,11 +249,9 @@ pub fn alphabeticp_impl(c: c_int) -> bool {
 }
 
 pub fn alphanumericp_impl(c: c_int) -> bool {
-    let category = CHAR_TABLE_REF(Vunicode_category_table.get(), c as isize);
-    if !FIXNUMP(category) {
+    let Some(gen_cat) = unicode_general_category(c) else {
         return false;
-    }
-    let gen_cat = XFIXNUM(category);
+    };
     gen_cat == UNICODE_CATEGORY_Lu as EMACS_INT
         || gen_cat == UNICODE_CATEGORY_Ll as EMACS_INT
         || gen_cat == UNICODE_CATEGORY_Lt as EMACS_INT
@@ -258,11 +265,9 @@ pub fn alphanumericp_impl(c: c_int) -> bool {
 }
 
 pub fn graphicp_impl(c: c_int) -> bool {
-    let category = CHAR_TABLE_REF(Vunicode_category_table.get(), c as isize);
-    if !FIXNUMP(category) {
+    let Some(gen_cat) = unicode_general_category(c) else {
         return false;
-    }
-    let gen_cat = XFIXNUM(category);
+    };
     !(gen_cat == UNICODE_CATEGORY_Zs as EMACS_INT
         || gen_cat == UNICODE_CATEGORY_Zl as EMACS_INT
         || gen_cat == UNICODE_CATEGORY_Zp as EMACS_INT
@@ -272,22 +277,18 @@ pub fn graphicp_impl(c: c_int) -> bool {
 }
 
 pub fn printablep_impl(c: c_int) -> bool {
-    let category = CHAR_TABLE_REF(Vunicode_category_table.get(), c as isize);
-    if !FIXNUMP(category) {
+    let Some(gen_cat) = unicode_general_category(c) else {
         return false;
-    }
-    let gen_cat = XFIXNUM(category);
+    };
     !(gen_cat == UNICODE_CATEGORY_Cc as EMACS_INT
         || gen_cat == UNICODE_CATEGORY_Cs as EMACS_INT
         || gen_cat == UNICODE_CATEGORY_Cn as EMACS_INT)
 }
 
 pub fn graphic_base_p_impl(c: c_int) -> bool {
-    let category = CHAR_TABLE_REF(Vunicode_category_table.get(), c as isize);
-    if !FIXNUMP(category) {
+    let Some(gen_cat) = unicode_general_category(c) else {
         return false;
-    }
-    let gen_cat = XFIXNUM(category);
+    };
     !(gen_cat == UNICODE_CATEGORY_Mn as EMACS_INT
         || gen_cat == UNICODE_CATEGORY_Mc as EMACS_INT
         || gen_cat == UNICODE_CATEGORY_Me as EMACS_INT
@@ -301,8 +302,7 @@ pub fn graphic_base_p_impl(c: c_int) -> bool {
 }
 
 pub fn blankp_impl(c: c_int) -> bool {
-    let category = CHAR_TABLE_REF(Vunicode_category_table.get(), c as isize);
-    FIXNUMP(category) && XFIXNUM(category) == UNICODE_CATEGORY_Zs as EMACS_INT
+    unicode_general_category(c) == Some(UNICODE_CATEGORY_Zs as EMACS_INT)
 }
 
 // --- Char-table Lisp primitives (`src/chartab.rs`) ---

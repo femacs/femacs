@@ -1962,6 +1962,90 @@ unsafe fn compareseq (mut xoff: OFFSET! (), mut xlim: OFFSET! (), mut yoff: OFFS
   }
 }
 
+/* P-500: fill OUT[0..SIZE] with the characters of BUF's
+   [CHARPOS, CHARPOS + SIZE) range.  In the reference's loop every
+   character position is converted to a byte position and that one
+   character is decoded; for the gap-buffer representation this finds the
+   two byte boundaries once and walks forward.  Every write is bounded by
+   SIZE, every decoded step by the remaining segment bytes, and any
+   disagreeing boundary falls back to the reference loop before the next
+   write.  The Rope representation keeps the reference loop: its leaf
+   slices are an internal detail and its decoded length cannot be inferred
+   from the character code.  */
+
+unsafe fn fill_chars_from_buffer (buf: *mut buffer, charpos: ptrdiff_t,
+                                  size: ptrdiff_t, out: *mut c_int)
+{
+  // SAFETY: The VM thread owns the live buffer and the requested character
+  // range lies within its text. OUT has SIZE writable entries separate from
+  // that text. The flat scan borrows one side of the gap at a time and does
+  // not mutate the buffer while reading the slice.
+  unsafe {
+  eassume! (0 <= size);
+  if size == 0
+    { return; }
+
+  if ((*(*buf).text).bits & BUFFER_TEXT_GAP_STALE) == 0
+    {
+      let start_byte: ptrdiff_t = buf_charpos_to_bytepos (buf as *mut c_void, charpos);
+      let end_byte: ptrdiff_t = buf_charpos_to_bytepos (buf as *mut c_void, charpos + size);
+      let multibyte: bool = !NILP (BVAR! (buf, enable_multibyte_characters_));
+      let gpt: ptrdiff_t = BUF_GPT_BYTE! (buf);
+      let mut pos: ptrdiff_t = start_byte;
+      let mut i: ptrdiff_t = 0;
+
+      while pos < end_byte && i < size
+        {
+          /* GPT is a character boundary, so a multibyte character never
+             spans the two segments.  */
+          let seg_end: ptrdiff_t = if pos < gpt { end_byte.min (gpt) } else { end_byte };
+          let bytes: &[u8] = core::slice::from_raw_parts
+            (BUF_BYTE_ADDRESS (buf, pos), (seg_end - pos) as usize);
+          let mut off: usize = 0;
+          while off < bytes.len () && i < size
+            {
+              let (c, used, head): (c_int, usize, usize) = if multibyte
+                {
+                  if !CHAR_HEAD_P (bytes[off] as c_int)
+                    { break; }
+                  let head: usize = BYTES_BY_CHAR_HEAD (bytes[off] as c_int) as usize;
+                  if bytes.len () - off < head
+                    { break; }
+                  let (c, used) = string_char_and_length_slice (&bytes[off..]);
+                  (c, used, head)
+                }
+              else
+                { (UNIBYTE_TO_CHAR (bytes[off] as c_int), 1, 1) };
+              /* Only canonical forms advance by exactly their head length;
+                 anything else goes back to the reference loop.  */
+              if used != head
+                { break; }
+              *out.offset (i as isize) = c;
+              off += used;
+              i += 1;
+            }
+          if off < bytes.len ()
+            { break; }
+          pos = seg_end;
+        }
+
+      if i == size && pos == end_byte
+        { return; }
+    }
+
+  /* The Rope representation, and any gap scan that did not land exactly on
+     the far boundary: use the reference's per-character conversion.  */
+  let mut i: ptrdiff_t = 0;
+  while i < size
+    {
+      *out.offset (i as isize)
+        = BUF_FETCH_CHAR_AS_MULTIBYTE (buf, buf_charpos_to_bytepos (buf as *mut c_void, charpos + i));
+      i += 1;
+    }
+
+  }
+}
+
 DEFUN! ("replace-region-contents", Freplace_region_contents, Sreplace_region_contents,
        3, 6,
        "(list (if (use-region-p) (region-beginning) (point-min))               (if (use-region-p) (region-end) (point-max)) \t               (get-buffer (read-buffer-to-switch \"Source buffer: \")))",
@@ -2124,22 +2208,10 @@ DEFUN! ("replace-region-contents", Freplace_region_contents, Sreplace_region_con
       let chars_a: *mut c_int
         = (((buffer.add ((2 * diags) as usize) as usize) + align_bytes as usize)
            & !(align_bytes as usize)) as *mut c_int;
-      let mut i: ptrdiff_t = 0;
-      while i < size_a
-        {
-          *chars_a.offset (i as isize)
-            = BUF_FETCH_CHAR_AS_MULTIBYTE (a, buf_charpos_to_bytepos (a as *mut c_void, min_a + i));
-          i += 1;
-        }
+      fill_chars_from_buffer (a, min_a, size_a, chars_a);
 
       let chars_b: *mut c_int = chars_a.offset (size_a as isize);
-      i = 0;
-      while i < size_b
-        {
-          *chars_b.offset (i as isize)
-            = BUF_FETCH_CHAR_AS_MULTIBYTE (b, buf_charpos_to_bytepos (b as *mut c_void, min_b + i));
-          i += 1;
-        }
+      fill_chars_from_buffer (b, min_b, size_b, chars_b);
 
       let deletions_insertions: *mut c_uchar
         = memset (chars_b.offset (size_b as isize) as *mut c_void, 0,

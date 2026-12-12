@@ -18,6 +18,12 @@
 
 ## 0. 总则
 
+### P-500：按字节前扫填充替换比较用的字符数组（2026-12-13）
+
+`replace-region-contents` 先把两个缓冲区区间各展开成一张字符数组，再交给 `compareseq`。旧实现逐字符调用 `buf_charpos_to_bytepos` 再取同一字符，每字符做一次字符位置到字节位置的换算；buffer 的 gap 权威时该换算可以用一次前扫代替。现在只在 gap 非 stale 时换算区间两端一次，随后读 gap 两段按实际解码字节数前进；每次写入前都校验剩余输出个数，每次解码前都校验该段剩余字节与首字节，只接受字符头且首字节声明的长度与实际解码长度一致的标准形式；字符计数或末端字节对不上时在继续写入前退出，由旧循环重写整张数组。`GAP_STALE`（Rope 权威）时保持原逐字符路径：叶切片是内部表示细节，解码长度不能由字符码反推，且不能为扫描物化 Rope。只改字符数组的填充，`compareseq`/`diag`、`MAX-SECS`/`MAX-COSTS` 契约、改正/插入位向量的反向应用、marker/文字属性/point 与 `t`/`nil` 返回语义都不动。验收用 A11 形态的低相似与近拷贝两种输入、marker 与属性保留、`MAX-SECS` 回退，并在同机对照参考实现。
+
+Intel 同温控配对中，约 8 万字符的局部替换 12/12 组结果和编辑元数据一致，候选耗时为旧实现的 0.1886 倍、参照的 0.2930 倍。约 32 万字符的 Rope 局部替换在 5 组中为旧实现的 0.9873 倍、参照的 12.9084 倍，仍由原 Rope 路径承担。显式 100 ms 的低相似全文替换均正常退出比较，返回 nil，产物逐字节一致。
+
 ### P-499：standalone 打包 Unicode 属性数据并在冷/暖引导注册（2026-12-13）
 
 独立 stdlib 只有 `international/characters.el`，没有 `charprop.el` 与 `uni-*.el`；`characters.el` 的 `unicode-property-table-internal 'general-category` 因此返回 nil，`unicode-category-table` 保持 nil，非 ASCII 的 `[:alnum:]` 会在 `CHAR_TABLE_REF(nil)` 处 abort（`char_table_ref → alphanumericp → execute_charset`），国际大小写也不建立（`^λ` 对 `Λopen` 为 nil）。修复分四部分：

@@ -4733,12 +4733,7 @@ unsafe extern "C-unwind" fn unwind_re_match (ptr: *mut c_void)
 
 /* This is a separate function so that we can force an alloca cleanup
    afterwards.  */
-/// Diagnostic only (P-147): the opcode executed before the current one, so a report can name the
-/// instruction that left `d` in the gap instead of the one that noticed it.
-static PREV_OP_SAVE: VmGlobal<c_int> = VmGlobal::<c_int>::new (-1);
-/* The `FEMACS_REG_TRACE` gate is sampled once: the opcode loop and the failure-stack pop are the
-   hottest paths in the matcher, and a `getenv` per iteration would be a real cost (P-115's shape
-   with P-126's "sample at startup" rule).  -1 = not asked yet.  */
+/* Each isolate samples `FEMACS_REG_TRACE` once.  -1 = not asked yet.  */
 static REG_TRACE_ON: VmGlobal<c_int> = VmGlobal::<c_int>::new (-1);
 
 unsafe fn re_match_2_internal (bufp: *mut re_pattern_buffer,
@@ -4757,6 +4752,14 @@ unsafe fn re_match_2_internal (bufp: *mut re_pattern_buffer,
   eassume! (0 <= size1);
   eassume! (0 <= size2);
   eassume! (0 <= pos && pos <= stop && stop <= size1 + size2);
+
+  let trace_enabled = {
+    let flag = REG_TRACE_ON.as_mut_ptr ();
+    if *flag < 0
+      { *flag = (!getenv (c"FEMACS_REG_TRACE".as_ptr ()).is_null ()) as c_int; }
+    *flag != 0
+  };
+  let mut previous_opcode: c_int = -1;
 
   /* General temporaries.  */
   let mut mcnt: c_int = 0;
@@ -5473,49 +5476,36 @@ unsafe fn re_match_2_internal (bufp: *mut re_pattern_buffer,
 
       if !goto_fail
 	{
-      /* Instrument (P-147/P-148): at the top of an opcode, `d`'s segment must agree with `dend`
-         (the failure path recomputes `dend` before it comes back here, so a disagreement is a
-         defect, not the transient the pop itself has).  Report the opcode that left it so.  */
-      if size1 != 0 && (dend == end_match_1) != ((d as usize) <= (end1 as usize))
+      if trace_enabled
         {
-          if ! getenv (c"FEMACS_REG_TRACE".as_ptr ()).is_null ()
+          /* Before dispatch, the segment of `d` must agree with `dend` (P-147/P-148).  */
+          if size1 != 0 && (dend == end_match_1) != ((d as usize) <= (end1 as usize))
             {
               fprintf ((*stderr.as_mut_ptr ()),
                        c"REGTRACE crossed prev=%d opcode=%d d-s1=%td size1=%td dend-s1=%td\n".as_ptr (),
-                       (*PREV_OP_SAVE.as_mut_ptr ()), *p.offset (-1) as c_int,
+                       previous_opcode, *p.offset (-1) as c_int,
                        (d as isize) - (string1 as isize),
                        (end1 as isize) - (string1 as isize),
                        (dend as isize) - (string1 as isize));
             }
-        }
-
-      /* Instrument (P-147): `d` must never stand between the two strings.  The buffer text is
-         split at the gap, so a `d` that is past `end1` and short of `string2` is a dangling
-         position: report the opcode that left it there.  */
-      if (d as usize) > (end1 as usize) && (d as usize) < (string2 as usize)
-        {
-          if ! getenv (c"FEMACS_REG_TRACE".as_ptr ()).is_null ()
+          /* A pointer between the two input segments is invalid (P-147).  */
+          if (d as usize) > (end1 as usize) && (d as usize) < (string2 as usize)
             {
               fprintf ((*stderr.as_mut_ptr ()),
                        c"REGTRACE d-in-gap opcode=%d prev=%d pattern-offset=%td d-s1=%td size1=%td dend-s1=%td\n".as_ptr (),
-                       *p.offset (-1) as c_int, (*PREV_OP_SAVE.as_mut_ptr ()),
+                       *p.offset (-1) as c_int, previous_opcode,
                        (p as isize) - ((*bufp).buffer as isize) - 1,
                        (d as isize) - (string1 as isize),
                        (end1 as isize) - (string1 as isize),
                        (dend as isize) - (string1 as isize));
             }
-        }
 
-      /* Instrument (P-170): a per-opcode step trace, so a two-string match can be read
-         opcode by opcode.  `FEMACS_REG_TRACE` only, default off (P-115's shape).  */
-      if (*REG_TRACE_ON.as_mut_ptr ()) < 0
-        { (*REG_TRACE_ON.as_mut_ptr ()) = if getenv (c"FEMACS_REG_TRACE".as_ptr ()).is_null () { 0 } else { 1 }; }
-      if (*REG_TRACE_ON.as_mut_ptr ()) != 0
-        {
+          /* Record the opcode so the next diagnostic can identify its predecessor.  */
+          previous_opcode = *p as c_int;
           fprintf ((*stderr.as_mut_ptr ()),
                    c"REGTRACE step pat=%td op=%d d-s1=%td dend-s1=%td pos=%td size1=%td end1-s1=%td end2-s1=%td\n".as_ptr (),
                    (p as isize) - ((*bufp).buffer as isize),
-                   *p as c_int,
+                   previous_opcode,
                    (d as isize) - (string1 as isize),
                    (dend as isize) - (string1 as isize),
                    pos,
@@ -5524,7 +5514,6 @@ unsafe fn re_match_2_internal (bufp: *mut re_pattern_buffer,
                    (end2 as isize) - (string1 as isize));
         }
       /* Otherwise match next pattern command.  */
-      { if (*REG_TRACE_ON.as_mut_ptr ()) != 0 { (*PREV_OP_SAVE.as_mut_ptr ()) = *p as c_int; } }
       match { let op = *p as re_opcode_t; p = p.offset (1); op }
 	{
 	/* Ignore these.  Used to ignore the n of succeed_n's which
@@ -6460,9 +6449,7 @@ unsafe fn re_match_2_internal (bufp: *mut re_pattern_buffer,
 
 	  /* Instrument (P-170): what a popped frame restores, before the segment is recomputed
 	     (C 5286-5287).  `FEMACS_REG_TRACE` only.  */
-	  if (*REG_TRACE_ON.as_mut_ptr ()) < 0
-	    { (*REG_TRACE_ON.as_mut_ptr ()) = if getenv (c"FEMACS_REG_TRACE".as_ptr ()).is_null () { 0 } else { 1 }; }
-	  if (*REG_TRACE_ON.as_mut_ptr ()) != 0
+	  if trace_enabled
 	    {
 	      fprintf ((*stderr.as_mut_ptr ()),
 		       c"REGTRACE pop op=%d strnull=%d str-s1=%td d-s1=%td dend-s1=%td em1-s1=%td size1=%td\n".as_ptr (),
@@ -6489,17 +6476,14 @@ unsafe fn re_match_2_internal (bufp: *mut re_pattern_buffer,
 	    { dend = end_match_1; }
 	  /* Instrument (P-149): if the recompute above did not restore agreement, the pop put `d`
 	     in the other segment and C's `if` cannot express that.  */
-	  if size1 != 0 && ((dend == end_match_1) != ((d as usize) <= (end1 as usize)))
+	  if trace_enabled && size1 != 0 && ((dend == end_match_1) != ((d as usize) <= (end1 as usize)))
 	    {
-	      if ! getenv (c"FEMACS_REG_TRACE".as_ptr ()).is_null ()
-		{
-		  fprintf ((*stderr.as_mut_ptr ()),
-			   c"REGTRACE pop-mismatch str-s1=%td size1=%td d-s1=%td dend-s1=%td\n".as_ptr (),
-			   (str as isize) - (string1 as isize),
-			   (end1 as isize) - (string1 as isize),
-			   (d as isize) - (string1 as isize),
-			   (dend as isize) - (string1 as isize));
-		}
+	      fprintf ((*stderr.as_mut_ptr ()),
+		       c"REGTRACE pop-mismatch str-s1=%td size1=%td d-s1=%td dend-s1=%td\n".as_ptr (),
+		       (str as isize) - (string1 as isize),
+		       (end1 as isize) - (string1 as isize),
+		       (d as isize) - (string1 as isize),
+		       (dend as isize) - (string1 as isize));
 	    }
 	  continue 'matcher;
 	}
@@ -6554,16 +6538,13 @@ unsafe fn re_match_2_internal (bufp: *mut re_pattern_buffer,
     /* Instrument, not behaviour (P-115's shape): with `FEMACS_REG_TRACE` set, report where the
        accepted match stands relative to the two strings.  `d` outside `[string1, end2]` is the
        signature of a bogus acceptance (the `electric-tests` hang's `me = -10`, status 4.494).  */
-    if ((d as isize) < (string1 as isize) || (d as isize) > (end2 as isize))
+    if trace_enabled && ((d as isize) < (string1 as isize) || (d as isize) > (end2 as isize))
       {
-        if ! getenv (c"FEMACS_REG_TRACE".as_ptr ()).is_null ()
-          {
-            fprintf ((*stderr.as_mut_ptr ()),
-                     c"REGTRACE accept-outside d-string1=%td pos=%td end1-string1=%td succ=%d restore=%d\n".as_ptr (),
-                     (d as isize) - (string1 as isize), pos as c_int,
-                     (end1 as isize) - (string1 as isize), do_succeed as c_int,
-                     do_restore as c_int);
-          }
+        fprintf ((*stderr.as_mut_ptr ()),
+                 c"REGTRACE accept-outside d-string1=%td pos=%td end1-string1=%td succ=%d restore=%d\n".as_ptr (),
+                 (d as isize) - (string1 as isize), pos as c_int,
+                 (end1 as isize) - (string1 as isize), do_succeed as c_int,
+                 do_restore as c_int);
       }
 
     /* If caller wants register contents data back, do it.  */
@@ -6642,7 +6623,7 @@ unsafe fn re_match_2_internal (bufp: *mut re_pattern_buffer,
 
     let dcnt: ptrdiff_t = POINTER_TO_OFFSET! (d) - pos;
 
-    if dcnt < -1 && ! getenv (c"FEMACS_REG_TRACE".as_ptr ()).is_null ()
+    if trace_enabled && dcnt < -1
       {
         fprintf ((*stderr.as_mut_ptr ()),
                  c"REGTRACE dcnt=%td d-s1=%td s1-s2=%td size1=%td pos=%td first=%d succ=%d restore=%d\n".as_ptr (),
@@ -6660,18 +6641,15 @@ unsafe fn re_match_2_internal (bufp: *mut re_pattern_buffer,
   /* endof_re_match: */
   /* Instrument, not behaviour (P-115/P-146): the reference never returns a negative value other
      than -1 or -2, so report the state that produced one.  */
-  if retval < -1
+  if trace_enabled && retval < -1
     {
-      if ! getenv (c"FEMACS_REG_TRACE".as_ptr ()).is_null ()
-        {
-          fprintf ((*stderr.as_mut_ptr ()),
-                   c"REGTRACE bad-retval retval=%td pos=%td d-s1=%td s1-s2=%td end1-s2=%td end2-s2=%td\n".as_ptr (),
-                   retval as isize, pos as isize,
-                   (d as isize) - (string1 as isize),
-                   (string1 as isize) - (string2 as isize),
-                   (end1 as isize) - (string2 as isize),
-                   (end2 as isize) - (string2 as isize));
-        }
+      fprintf ((*stderr.as_mut_ptr ()),
+               c"REGTRACE bad-retval retval=%td pos=%td d-s1=%td s1-s2=%td end1-s2=%td end2-s2=%td\n".as_ptr (),
+               retval as isize, pos as isize,
+               (d as isize) - (string1 as isize),
+               (string1 as isize) - (string2 as isize),
+               (end1 as isize) - (string2 as isize),
+               (end2 as isize) - (string2 as isize));
     }
   unbind_to (count, Qnil ());
   SAFE_FREE! (sa_count, sa_mark);

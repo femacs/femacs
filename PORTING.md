@@ -18,6 +18,20 @@
 
 ## 0. 总则
 
+### P-523：零 TLS `RootedVec` 与 `safe_json` 切片/整数/直写快路径（2026-12-13）
+
+采样分析定位出 `json` 负载的两大非 GC 瓶颈：`RootedVec::push/truncate` 在每个数组元素入出工作区时均通过 `ScopedRawSpan::update_ptr_and_len -> with_thread_slab` 执行 TLS 查询与原子代次检查；`SafeJsonParser` 经由 `JsonInputSource` 枚举按字节读取并逐数字写入 `byte_workspace`，且每建一个短数组即调用 `maybe_quit()`；`JsonOut::out_string` 每次先将字符串整段拷贝至 `string_bytes` 再写入输出缓冲。
+
+改动保留全部安全与不变量边界（`safe_json.rs` 维持 `#![forbid(unsafe_code)]`，错误行列号与 RFC 8259 / 参照行为逐字一致）：
+
+1. **`crates/lisp-vm/src/roots.rs`**：`RawSpanSlot` 增加可选间接指针字段，`RootedVec` 在 `Box<RawSpanIndirect>` 中就地维护 `(ptr, len)` 单元（声明序保证 `ScopedRawSpan` 先于 `indirect` 与 `items` 析构）；`push/truncate/clear/resize` 直接写单元而不触及 `TLS_SLAB` 或 `slab_epoch`。
+2. **`crates/lisp-vm/src/ported/src/include/lisp.rs`**：新增安全借用辅助 `with_lisp_string_bytes`，在无 GC/无长跳闭包内只读扫描字符串字节并先于任何报错返回结果。
+3. **`crates/lisp-vm/src/safe_json.rs`**：将 `SafeJsonParser<S: JsonSource>` 泛化为 `SliceSource` 与 `BufferSource` 单态实现消除按字节枚举分发；为整数解析添加寄存器内十进制快路径（仅溢出、小数或科学计数退回 `byte_workspace`）；短数组按计数节流 `maybe_quit()`（每 256 次或长度 ≥ 64）；`JsonOut::out_string` 经 `with_lisp_string_bytes` 直接编码写入 `buf`。
+
+验收与性能（Release `elisp`，15 MB 预热缓存，x86_64）：
+- `json-tests.el` **25/25 通过**，`check-own-voice` / `check-unsafe-boundary` 0 错误，全套 `engine_integration`（含 A01/A02/A03 200 轮零泄漏）通过。
+- 配对对照（12/12 同温控）：`json` 中位数对参照 **1.427× → 1.085×**（对 P-515 **0.767×**，解析 `2.67 ms` + 序列化 `0.98 ms` = `3.65 ms`）；`json-objects`（6/6）对参照 **0.695× → 0.578×**（对 P-515 **0.899×**）。
+
 ### P-522：GNU threaded/switch 同源两臂在当前 compile 负载上的对照（2026-12-13，诊断，无代码保留）
 
 按 P-193 方法在隔离 out-of-tree 构建中重建同源 GNU `temacs`：默认臂走 `BYTE_CODE_THREADED` 计算跳转；只重编 `bytecode.o` 加 `-DBYTE_CODE_SAFE=1` 得到 switch 臂（该宏使 `BYTE_CODE_THREADED` 不成立）。两臂同一 `compile` 负载、同一 `EMACSLOADPATH`、交替 10 轮 × 2 组：

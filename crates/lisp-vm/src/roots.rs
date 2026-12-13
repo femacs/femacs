@@ -318,6 +318,27 @@ struct RawSpanSlot {
     occupied: bool,
     ptr: usize,
     len: usize,
+    indirect: usize,
+}
+
+#[repr(C)]
+struct RawSpanIndirect {
+    ptr: core::cell::Cell<usize>,
+    len: core::cell::Cell<usize>,
+}
+
+impl RawSpanSlot {
+    #[inline(always)]
+    unsafe fn ptr_and_len(&self) -> (usize, usize) {
+        if self.indirect != 0 {
+            // SAFETY: When `indirect != 0`, it points to a heap-pinned `Box<RawSpanIndirect>` owned
+            // by `RootedVec` on the active VM thread until `ScopedRawSpan::drop` clears this slot.
+            let hdr = unsafe { &*(self.indirect as *const RawSpanIndirect) };
+            (hdr.ptr.get(), hdr.len.get())
+        } else {
+            (self.ptr, self.len)
+        }
+    }
 }
 
 pub(crate) struct ThreadRootSlab {
@@ -1215,13 +1236,8 @@ pub(crate) struct ScopedRawSpan {
 }
 
 impl ScopedRawSpan {
-    /// Register `[ptr .. ptr + initial_len)` as an active per-thread GC root span.
-    ///
-    /// # Safety
-    /// `ptr` must remain valid for reading at least `active_len` initialized `Lisp_Object` words
-    /// on the owning Lisp thread until this `ScopedRawSpan` is dropped.
     #[inline(always)]
-    pub(crate) unsafe fn new(ptr: *const Lisp_Object, initial_len: usize) -> Self {
+    unsafe fn new_with_indirect(ptr: *const Lisp_Object, initial_len: usize, indirect: usize) -> Self {
         let thread_key = current_thread_key();
         let (span_index, generation) = with_thread_slab(thread_key, |slab| {
             slab.raw_spans_pushed += 1;
@@ -1234,6 +1250,7 @@ impl ScopedRawSpan {
                     occupied: true,
                     ptr: raw_ptr,
                     len: initial_len,
+                    indirect,
                 };
                 free_idx
             } else {
@@ -1243,6 +1260,7 @@ impl ScopedRawSpan {
                     occupied: true,
                     ptr: raw_ptr,
                     len: initial_len,
+                    indirect,
                 });
                 idx
             };
@@ -1254,6 +1272,27 @@ impl ScopedRawSpan {
             generation,
             _not_send_sync: PhantomData,
         }
+    }
+
+    /// Register `[ptr .. ptr + initial_len)` as an active per-thread GC root span.
+    ///
+    /// # Safety
+    /// `ptr` must remain valid for reading at least `active_len` initialized `Lisp_Object` words
+    /// on the owning Lisp thread until this `ScopedRawSpan` is dropped.
+    #[inline(always)]
+    pub(crate) unsafe fn new(ptr: *const Lisp_Object, initial_len: usize) -> Self {
+        // SAFETY: `indirect == 0` delegates directly to `new_with_indirect` with caller guarantees.
+        unsafe { Self::new_with_indirect(ptr, initial_len, 0) }
+    }
+
+    /// Register an indirect pointer/length pair for `RootedVec` so element updates avoid TLS lookups.
+    ///
+    /// # Safety
+    /// `indirect` must remain valid and point to initialized `Lisp_Object` elements until `Self` drops.
+    #[inline(always)]
+    unsafe fn new_indirect(indirect: *const RawSpanIndirect) -> Self {
+        // SAFETY: `indirect` stays heap-pinned until `ScopedRawSpan::drop` unregisters this slot.
+        unsafe { Self::new_with_indirect(core::ptr::null(), 0, indirect as usize) }
     }
 
     /// Update the number of initialized `Lisp_Object` elements in this span.
@@ -1273,37 +1312,40 @@ impl ScopedRawSpan {
             span.len = new_len;
         });
     }
-
-    #[inline]
-    fn update_ptr_and_len(&mut self, new_ptr: *const Lisp_Object, new_len: usize) {
-        let idx = self.span_index;
-        let expected_gen = self.generation;
-        let raw_ptr = if new_ptr.is_null() {
-            0
-        } else {
-            new_ptr as usize
-        };
-        with_thread_slab(self.thread_key, |slab| {
-            let span = &mut slab.raw_spans[idx];
-            assert!(
-                span.occupied && span.generation == expected_gen,
-                "stale ScopedRawSpan slot"
-            );
-            span.ptr = raw_ptr;
-            span.len = new_len;
-        });
-    }
 }
 
 /// Safe heap-backed `Vec<Lisp_Object>` whose active slice is registered as a LIFO GC root span on
 /// the owning Lisp thread (`U7` / `P-486`), replacing `SAFE_NALLOCA!` + manual `mark_objects` in
 /// `#![forbid(unsafe_code)]` subsystems (`safe_callint`, `safe_sort`, `safe_json`).
 pub(crate) struct RootedVec {
-    items: Vec<Lisp_Object>,
+    // Drop `span` before `indirect` and `items` so the slab entry unregisters first.
     span: ScopedRawSpan,
+    indirect: Box<RawSpanIndirect>,
+    items: Vec<Lisp_Object>,
 }
 
 impl RootedVec {
+    #[inline(always)]
+    fn from_vec(items: Vec<Lisp_Object>) -> Self {
+        let indirect = Box::new(RawSpanIndirect {
+            ptr: core::cell::Cell::new(items.as_ptr() as usize),
+            len: core::cell::Cell::new(items.len()),
+        });
+        // SAFETY: `indirect` stays heap-pinned until after `span` drops (fields drop in order).
+        let span = unsafe { ScopedRawSpan::new_indirect(&raw const *indirect) };
+        Self {
+            span,
+            indirect,
+            items,
+        }
+    }
+
+    #[inline(always)]
+    fn sync_indirect(&self) {
+        self.indirect.ptr.set(self.items.as_ptr() as usize);
+        self.indirect.len.set(self.items.len());
+    }
+
     #[inline]
     pub fn new() -> Self {
         Self::with_capacity(0)
@@ -1311,32 +1353,17 @@ impl RootedVec {
 
     #[inline]
     pub fn with_capacity(cap: usize) -> Self {
-        let items = Vec::with_capacity(cap);
-        let ptr = items.as_ptr();
-        // SAFETY: `items` has length 0; `span` tracks `(items.as_ptr(), items.len())` across all
-        // mutations and truncates the LIFO slot before `items` drops.
-        let span = unsafe { ScopedRawSpan::new(ptr, 0) };
-        Self { items, span }
+        Self::from_vec(Vec::with_capacity(cap))
     }
 
     #[inline]
     pub fn from_slice(slice: &[Lisp_Object]) -> Self {
-        let items = slice.to_vec();
-        let ptr = items.as_ptr();
-        // SAFETY: `items` holds `slice.len()` initialized `Lisp_Object` elements until `Self` drops.
-        let span = unsafe { ScopedRawSpan::new(ptr, items.len()) };
-        Self { items, span }
+        Self::from_vec(slice.to_vec())
     }
 
     #[inline]
     pub fn filled(len: usize, init: Lisp_Object) -> Self {
-        let items = vec![init; len];
-        let ptr = items.as_ptr();
-        // SAFETY: `items` holds `len` initialized `Lisp_Object` elements until `Self` drops, and
-        // field drop order drops `items` only after `span` or keeps `items` valid while `span` is
-        // registered (explicit `Drop` below truncates `span` first).
-        let span = unsafe { ScopedRawSpan::new(ptr, len) };
-        Self { items, span }
+        Self::from_vec(vec![init; len])
     }
 
     #[inline]
@@ -1349,18 +1376,16 @@ impl RootedVec {
         self.items.is_empty()
     }
 
-    #[inline]
+    #[inline(always)]
     pub fn push(&mut self, value: Lisp_Object) {
         self.items.push(value);
-        self.span
-            .update_ptr_and_len(self.items.as_ptr(), self.items.len());
+        self.sync_indirect();
     }
 
-    #[inline]
+    #[inline(always)]
     pub fn truncate(&mut self, len: usize) {
         self.items.truncate(len);
-        self.span
-            .update_ptr_and_len(self.items.as_ptr(), self.items.len());
+        self.sync_indirect();
     }
 
     #[inline]
@@ -1371,8 +1396,7 @@ impl RootedVec {
     #[inline]
     pub fn resize(&mut self, new_len: usize, value: Lisp_Object) {
         self.items.resize(new_len, value);
-        self.span
-            .update_ptr_and_len(self.items.as_ptr(), self.items.len());
+        self.sync_indirect();
     }
 
     #[inline]
@@ -1412,7 +1436,8 @@ impl Default for RootedVec {
 impl Drop for RootedVec {
     #[inline]
     fn drop(&mut self) {
-        self.span.update_ptr_and_len(self.items.as_ptr(), 0);
+        self.indirect.len.set(0);
+        self.indirect.ptr.set(0);
     }
 }
 
@@ -1431,6 +1456,7 @@ impl Drop for ScopedRawSpan {
             span.occupied = false;
             span.ptr = 0;
             span.len = 0;
+            span.indirect = 0;
             slab.free_span_indices.push(idx);
         });
     }
@@ -1660,7 +1686,8 @@ pub(crate) unsafe fn mark_thread_u4_slab_roots(
             .raw_spans
             .iter()
             .filter(|s| s.occupied)
-            .map(|s| s.len)
+            // SAFETY: VM lock & slab lock held on active thread; `s.indirect` if non-zero is live.
+            .map(|s| unsafe { s.ptr_and_len() }.1)
             .sum();
         let mut objs = Vec::with_capacity(slab.slots.len() + extra);
         for slot in &slab.slots {
@@ -1669,12 +1696,16 @@ pub(crate) unsafe fn mark_thread_u4_slab_roots(
             }
         }
         for span in &slab.raw_spans {
-            if span.occupied && span.ptr != 0 && span.len != 0 {
-                let base = span.ptr as *const Lisp_Object;
-                for i in 0..span.len {
-                    // SAFETY: `ScopedRawSpan::new` / `set_len` guarantees `[base .. base + len)`
-                    // holds initialized `Lisp_Object` slots on the paused/current Lisp thread.
-                    objs.push(unsafe { *base.add(i) });
+            if span.occupied {
+                // SAFETY: VM lock & slab lock held; `ptr_and_len()` resolves live slice bounds.
+                let (ptr, len) = unsafe { span.ptr_and_len() };
+                if ptr != 0 && len != 0 {
+                    let base = ptr as *const Lisp_Object;
+                    for i in 0..len {
+                        // SAFETY: `ScopedRawSpan` / `RootedVec` guarantees `[base .. base + len)`
+                        // holds initialized `Lisp_Object` slots on the paused/current Lisp thread.
+                        objs.push(unsafe { *base.add(i) });
+                    }
                 }
             }
         }

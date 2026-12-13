@@ -5914,6 +5914,21 @@ pub fn copy_lisp_string_bytes_to_vec (s: Lisp_Object, bytes: &mut Vec<u8>) {
 }
 
 #[inline(always)]
+pub fn with_lisp_string_bytes<R> (s: Lisp_Object, f: impl FnOnce (&[u8], bool) -> R) -> R {
+    assert! (STRINGP (s));
+    let len = SBYTES (s) as usize;
+    let multibyte = STRING_MULTIBYTE (s);
+    let bytes = if len == 0 {
+        &[][..]
+    } else {
+        /* SAFETY: `STRINGP(s)` verified above; caller closure reads only the immutable byte
+           slice without allocating Lisp objects, triggering GC, or unwinding via C-unwind. */
+        unsafe { core::slice::from_raw_parts (SDATA (s), len) }
+    };
+    f (bytes, multibyte)
+}
+
+#[inline(always)]
 pub fn lisp_string_eq_ascii (s: Lisp_Object, ascii: &[u8]) -> bool {
     assert! (STRINGP (s));
     let len = SBYTES (s) as usize;

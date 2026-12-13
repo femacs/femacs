@@ -2353,7 +2353,14 @@ pub unsafe extern "C-unwind" fn prepare_to_modify_buffer_1 (start: ptrdiff_t, en
       = calln! ((*Vregion_extract_function.as_mut_ptr ()), Qnil ()); }
 
   signal_before_change (start, end, preserve_ptr);
-  Fset (Qdeactivate_mark (), Qt ());
+  /* `deactivate-mark' is a forwarded global; writing t on every
+     modification is pure overhead once it is already t and the symbol is
+     not trapped.  Keep the original call whenever a buffer-local value or
+     watcher could observe it.  */
+  if !EQ (Fsymbol_value (Qdeactivate_mark ()), Qt ())
+      || (((*XSYMBOL (Qdeactivate_mark ())).u.s.bits & SYMBOL_TRAPPED_WRITE_MASK)
+          >> SYMBOL_TRAPPED_WRITE_SHIFT) != SYMBOL_UNTRAPPED_WRITE
+    { Fset (Qdeactivate_mark (), Qt ()); }
 
   }
 }
@@ -2559,6 +2566,15 @@ unsafe fn signal_before_change (start_int: ptrdiff_t, end_int: ptrdiff_t,
   start_marker = Qnil ();
   end_marker = Qnil ();
 
+  /* If no hook or overlay can observe the temporary binding, skip the
+     specpdl round trip.  This is the common path for tiny insertions in
+     buffers without modification hooks.  */
+  if (SAVE_MODIFF! () < MODIFF! ()
+      || NILP ((*Vfirst_change_hook.as_mut_ptr ())))
+    && NILP ((*Vbefore_change_functions.as_mut_ptr ()))
+    && !buffer_has_overlays ()
+    { return; }
+
   specbind (Qinhibit_modification_hooks (), Qt ());
 
   /* If buffer is unmodified, run a special hook for that case.  The
@@ -2632,6 +2648,17 @@ pub extern "C-unwind" fn signal_after_change (charpos: ptrdiff_t, lendel: ptrdif
   let mut save_insert_in_from_hooks: Lisp_Object;
 
   if (*inhibit_modification_hooks.as_mut_ptr ())
+    { return; }
+
+  /* If no after-change hook, overlay, interval hook, or deferred combine
+     can observe the temporary binding, skip the specpdl round trip.  */
+  if (NILP ((*Vafter_change_functions.as_mut_ptr ()))
+      && NILP ((*Vcombine_after_change_calls.as_mut_ptr ()))
+      && NILP ((*combine_after_change_list.as_mut_ptr ()))
+      && NILP ((*interval_insert_behind_hooks.as_mut_ptr ()))
+      && NILP ((*interval_insert_in_front_hooks.as_mut_ptr ()))
+      && !buffer_has_overlays ()
+      && (lendel != 0 || buffer_intervals ((current_buffer! ())).is_null ()))
     { return; }
 
   /* If we are deferring calls to the after-change functions

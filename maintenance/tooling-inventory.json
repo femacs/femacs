@@ -7243,6 +7243,23 @@
       "replacement": null,
       "sha256": "937b24aee202e2b2303770e9600270c668c6a004fdc9c16b39ea4ef855ae0662",
       "uncertainty": null
+    },
+    {
+      "bytes": 4527,
+      "decision": "retain",
+      "family": "measurement",
+      "path": "tools/testing/insdel-hooks-regression.el",
+      "readers": [
+        {
+          "anchor": "insdel-hooks-regression.el",
+          "kind": "current explicit dispatch/import/documented invocation",
+          "path": "PORTING.md"
+        }
+      ],
+      "reason": "owned pure-Elisp P-515 modification-hook regression input; explicit reader retained",
+      "replacement": null,
+      "sha256": "0beb18efba4a586456f0218399d5c73eed75bcc4aa63ef6bba181781da9d9fa0",
+      "uncertainty": null
     }
   ],
   "schema": "femacs-tooling-inventory-v1",

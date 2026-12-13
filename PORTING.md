@@ -18,6 +18,12 @@
 
 ## 0. 总则
 
+### P-515：无钩子微小插入跳过 before/after-change 的 specpdl 往返（2026-12-13）
+
+UTF-16 小字符串负载约 30 万次 2–4 字节 `insert`，采样中 `prepare_to_modify_buffer_1` 与 `signal_after_change` 的无条件 `specbind (Qinhibit_modification_hooks, Qt)` / `unbind_to` 占插入阶段的大头，而该临时缓冲区没有 before/after-change 钩子、overlay、文本属性区间或 deferred combine。现在只在这四类观察者都不存在时提前返回，跳过纯内部的 specpdl 往返；任何可能运行 Lisp 钩子、报告 overlay/interval 修改或合并 after-change 的路径仍走原实现。`signal_after_change` 的提前返回还要求 `interval_insert_behind_hooks` / `interval_insert_in_front_hooks` 为空，保留原实现对既有区间钩子全局值的调用顺序；`prepare_to_modify_buffer_1` 末尾的 `Fset (Qdeactivate_mark, Qt)` 只在当前绑定已是 `t` 且符号未被 watcher 捕获时跳过，buffer-local 绑定和变量 watcher 仍走原 `Fset`。钩子顺序、marker/overlay/interval 语义和 buffer 状态不变。
+
+验收：UTF-16 小字符串同机配对 `1.0447×` GNU、`0.8054×` P-513（12/12 同温控）；缓冲区编辑 `1.0602×` GNU、`0.8513×` P-513；字节码汇编 `1.1496×` GNU、`0.9672×` P-513；`compile` `1.4672×` GNU、`1.0229×` P-513，JSON 数组 `1.3369×`/`1.0337×`，Unicode `1.4223×`/`0.9975×`，其余矩阵项均在 5% 回退门内（UTF-16 批量 `1.0555×` 非领先项，UTF-8 保存 `1.0495×` 在 5% 内）。`tools/testing/insdel-hooks-regression.el` 覆盖 before/after-change、first-change、overlay、文本属性 insert-in-front/behind 钩子、只读、undo、`deactivate-mark` 全局/buffer-local/watcher 与抑制钩子，候选与 GNU 的转录逐字节一致；`cargo x check-all` 通过。
+
 ### P-513：Rope 缓冲区近点 char→byte 快路径（2026-12-13）
 
 `buf_bytepos_to_charpos` 已有 P-504 的近点 gap 快路径，但 `buf_charpos_to_bytepos` 在 Rope 激活时仍直接 `rope.char_to_byte`，Unicode 搜索里每次 `char-after (match-beginning …)` 都要走 Rope 叶扫描。现在镜像 P-504：Rope 激活且 gap 可读、目标 charpos 距 PT 不超过 50 字符时，从 PT 用 `buf_next_char_len`/`buf_prev_char_len` 前后走；远距或 `GAP_STALE` 仍走原 Rope 路径，不物化 gap。

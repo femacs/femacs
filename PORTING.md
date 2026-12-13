@@ -18,6 +18,12 @@
 
 ## 0. 总则
 
+### P-516：年轻代 24/32/64 块扫描（2026-12-13，已回滚）
+
+`compile`、`json` 与 `mixed-allocation` 的剩余差距都包含分配/GC 成本。以 P-515 的 32 块/32768 触发为基线，比较 64 块/65536 与 24 块/24576 两档，保持向量触发、major 切片预算、晋升策略与所有 Lisp 可见语义不变。
+
+结果：64 块对 P-515 `compile 0.9977×`、`json 1.0620×`、`mixed 1.0457×`，JSON 回退 6.2% 超过 5% 门；24 块 `compile 1.0664×`、`json 0.9937×`、`mixed 1.0007×`，compile 回退 6.6% 超过 5% 门。两档均未进入 A03；按验收回滚到 32 块/32768，不保留代码改动。年轻代不是这三项的可安全单点；未改变产品加载行为或其他可观察契约。
+
 ### P-515：无钩子微小插入跳过 before/after-change 的 specpdl 往返（2026-12-13）
 
 UTF-16 小字符串负载约 30 万次 2–4 字节 `insert`，采样中 `prepare_to_modify_buffer_1` 与 `signal_after_change` 的无条件 `specbind (Qinhibit_modification_hooks, Qt)` / `unbind_to` 占插入阶段的大头，而该临时缓冲区没有 before/after-change 钩子、overlay、文本属性区间或 deferred combine。现在只在这四类观察者都不存在时提前返回，跳过纯内部的 specpdl 往返；任何可能运行 Lisp 钩子、报告 overlay/interval 修改或合并 after-change 的路径仍走原实现。`signal_after_change` 的提前返回还要求 `interval_insert_behind_hooks` / `interval_insert_in_front_hooks` 为空，保留原实现对既有区间钩子全局值的调用顺序；`prepare_to_modify_buffer_1` 末尾的 `Fset (Qdeactivate_mark, Qt)` 只在当前绑定已是 `t` 且符号未被 watcher 捕获时跳过，buffer-local 绑定和变量 watcher 仍走原 `Fset`。钩子顺序、marker/overlay/interval 语义和 buffer 状态不变。

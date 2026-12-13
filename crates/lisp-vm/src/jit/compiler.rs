@@ -39,8 +39,8 @@ use super::runtime::{
     H_CALL_N, H_CALL_SELF, H_CAR_SLOW, H_CDR_SLOW, H_CMP_SLOW, H_CONCAT_N, H_CONS, H_EQ_SLOW,
     H_EQUAL, H_FSET_FN, H_GET_PROP, H_INSERT_N, H_LENGTH, H_LIST_N, H_MEMQ, H_NTH, H_SAFEPOINT,
     H_SAVE_CURRENT_BUFFER, H_SAVE_EXCURSION, H_SAVE_RESTRICTION, H_SET_FN, H_SETCAR, H_SETCDR,
-    H_NCONC, H_NREVERSE, H_SUBSTRING, H_SWITCH_TARGET, H_SYMBOL_FUNCTION, H_SYMBOL_VALUE,
-    H_UNBIND,
+    H_INTEGERP, H_NCONC, H_NREVERSE, H_SUBSTRING, H_SWITCH_TARGET, H_SYMBOL_FUNCTION,
+    H_SYMBOL_VALUE, H_UNBIND,
     H_VARBIND, H_VARREF, H_VARSET, IC_KIND_DYN_LEAF, IC_KIND_EMPTY, IC_KIND_FIXNUM_AND, IC_KIND_FIXNUM_OR,
     IC_KIND_FIXNUM_XOR, IC_KIND_GENERIC, IC_OFF_DYN_ARG_SYM, IC_OFF_DYN_SYM_SLOT_PTR,
     IC_OFF_EXPECTED_CALLEE, IC_OFF_EXPECTED_EPOCH, IC_OFF_KIND, IC_OFF_LEAF_ENTRY,
@@ -126,6 +126,7 @@ enum BcOp {
     CdrSafe,
     Nreverse,
     Nconc,
+    Integerp,
     StackSet(usize),
     DiscardN { count: usize, preserve_tos: bool },
     OsrBail(usize),
@@ -145,7 +146,7 @@ impl BcOp {
             BcOp::SaveRestriction => (0, None),
             BcOp::Setcar | BcOp::Setcdr => (-1, None),
             BcOp::Nth => (-1, None),
-            BcOp::Nreverse => (0, None),
+            BcOp::Nreverse | BcOp::Integerp => (0, None),
             BcOp::Nconc => (-1, None),
             BcOp::Consp | BcOp::Stringp | BcOp::Listp | BcOp::Not => (0, None),
             BcOp::Eq | BcOp::Memq => (-1, None),
@@ -225,6 +226,7 @@ impl BcOp {
             | BcOp::Listp
             | BcOp::Not
             | BcOp::Nreverse
+            | BcOp::Integerp
             | BcOp::Car
             | BcOp::Cdr
             | BcOp::CarSafe
@@ -444,7 +446,7 @@ fn decode_and_verify(
             0o211 => BcOp::Dup,
             0o212 => BcOp::SaveExcursion,
             0o214 => BcOp::SaveRestriction,
-            0o213 | 0o215..=0o221 | 0o223..=0o231 | 0o233..=0o236 | 0o247..=0o250
+            0o213 | 0o215..=0o221 | 0o223..=0o231 | 0o233..=0o236 | 0o247
                 if allow_osr_bail =>
             {
                 BcOp::OsrBail(start_pc)
@@ -452,6 +454,7 @@ fn decode_and_verify(
             0o232 => BcOp::Equal,
             0o237 => BcOp::Nreverse,
             0o244 => BcOp::Nconc,
+            0o250 => BcOp::Integerp,
             0o240 => BcOp::Setcar,
             0o241 => BcOp::Setcdr,
             0o242 => BcOp::CarSafe,
@@ -2799,6 +2802,51 @@ fn compile_body(
                 let cont = builder.create_block();
                 check_unwind_or_deopt(&mut builder, cont, insn.next_pc, depth, Some(res), true);
                 push(&mut depth, &mut builder, res);
+            }
+            BcOp::Integerp => {
+                let x = pop(&mut depth, &mut builder);
+                let fix_tag = builder.ins().band_imm(x, FIXNUM_MASK);
+                let is_fix = builder.ins().icmp_imm(IntCC::Equal, fix_tag, FIXNUM_TAG);
+                let tag = builder.ins().band_imm(x, TAG_MASK);
+                let is_vec = builder.ins().icmp_imm(IntCC::Equal, tag, VECTORLIKE_TAG);
+                let fix_blk = builder.create_block();
+                let slow_blk = builder.create_block();
+                let helper_blk = builder.create_block();
+                let nil_blk = builder.create_block();
+                let merge_blk = builder.create_block();
+                builder.append_block_param(merge_blk, types::I64);
+                builder.set_cold_block(slow_blk);
+
+                builder.ins().brif(is_fix, fix_blk, &[], slow_blk, &[]);
+                builder.switch_to_block(fix_blk);
+                builder.ins().jump(merge_blk, &[qt_val.into()]);
+
+                builder.switch_to_block(slow_blk);
+                builder.ins().brif(is_vec, helper_blk, &[], nil_blk, &[]);
+                builder.switch_to_block(nil_blk);
+                builder.ins().jump(merge_blk, &[nil_val.into()]);
+
+                // Bignums are vectorlike; keep the rare case exact.
+                builder.switch_to_block(helper_blk);
+                builder
+                    .ins()
+                    .store(MemFlags::trusted(), x, sp_slots_val, (depth * 8) as i32);
+                spill_live(depth, &mut builder);
+                let fptr =
+                    builder
+                        .ins()
+                        .load(types::I64, MemFlags::trusted(), helpers_val, H_INTEGERP);
+                let call = builder
+                    .ins()
+                    .call_indirect(sig_ctx_2, fptr, &[ctx_val, x]);
+                let res = builder.inst_results(call)[0];
+                let cont = builder.create_block();
+                check_unwind_or_deopt(&mut builder, cont, insn.next_pc, depth, Some(res), true);
+                builder.ins().jump(merge_blk, &[res.into()]);
+
+                builder.switch_to_block(merge_blk);
+                let final_v = builder.block_params(merge_blk)[0];
+                push(&mut depth, &mut builder, final_v);
             }
             BcOp::Cons => {
                 spill_live(depth, &mut builder);

@@ -18,6 +18,12 @@
 
 ## 0. 总则
 
+### P-510：JIT 编译 `Bintegerp`（2026-12-13）
+
+字节码 0o250（`Bintegerp`）原先在 Tier 1 拒绝、在 OSR 解码时作为 `OsrBail`，`byte-compile-lapcode` 等函数会因此退回解释器。现在解码为独立操作：fixnum 走标签快路径，bignum 等 vectorlike 值调用现有 `INTEGERP` helper；解释器路径、JIT 阈值和其它 opcode 不动。相比 P-509 的五项扩展，本批只增加一个谓词，避免自动编译预算债务把 `lexical-funcall` 的热 leaf 编译推迟。
+
+验收：JIT 下 fixnum/bignum/float/string 的 `integerp` 结果、20000 次热调用、类型错误后 JIT 帧可继续；五项 JIT 门；`compile`/`bytecode-assembly`/Seed 配对无回退。
+
 ### P-509：JIT 编译 `Bnreverse` 与 `Bnconc`（2026-12-13）
 
 字节码 0o237（`Bnreverse`）与 0o244（`Bnconc`）原先在 Tier 1 拒绝、在 OSR 解码时作为 `OsrBail`，`byte-compile-lapcode` 等列表操作密集的函数会因此退回解释器。现在分别解码为独立操作，通过现有 `Fnreverse`/`Fnconc` helper，并把操作数留在已扫描的 JIT 栈槽中，保留分配期间的 GC 根与 `nconc` 的破坏性/点对尾部语义。解释器路径、JIT 阈值和其它 opcode 不动。

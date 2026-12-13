@@ -18,6 +18,10 @@
 
 ## 0. 总则
 
+### P-518：解释器分派 opcode 直方图（2026-12-13，诊断，无代码保留）
+
+`compile` 20 轮临时直方图（计数与 DEFUN 已回滚）：`Bdup 13.2M`、`Bstack_ref2 12.7M`、`Bstack_ref1 10.8M`、`Bgotoifnil 7.8M`、`Bmemq 5.4M`、`Bconstant2 4.6M`、`Bstack_set 4.5M`、`Breturn 3.8M`、`Beq 3.6M`。前三都是简单栈操作，且现有 `Bdup`/`Bstack_ref` 已带 `Bdup+Bstack_refN+Blss+Bgoto...` 的融合快路径；继续只能改 computed-goto/函数指针分派，属结构改造，不是安全单点。诊断计数已回滚，不保留运行时开销；`compile` 仍由解释器本体主导。
+
 ### P-517：GC 标记集负载因子 70% → 50%（2026-12-13，已回滚）
 
 JSON 数组与 `compile` 采样中 `FxPtrSet::insert`/`step_major_mark_slice` 是热点；实验把 `FxPtrSet` 的增长阈值从 70% 降到 50%，只影响表容量与探测长度，不改变集合语义、对象布局、标记顺序或 Lisp 可见行为。

@@ -18,6 +18,10 @@
 
 ## 0. 总则
 
+### P-503：按 Rope 叶区间填充替换比较用的字符数组（2026-12-13）
+
+P-500 验收时，较大的局部替换在 gap stale 的 Rope 缓冲区仍逐字符查询位置并读取 Rope，耗时约为参照的 12.9 倍。新路径获取一次 Rope 快照，换算区间两端后顺序解码覆盖区间的叶切片。首次试改共用解码循环，12/12 配对的 gap 替换耗时为已签名基线的 1.1686 倍；正式试改保留 P-500 的 gap 循环，Rope 路径独立使用有界解码。每个叶切片必须连续并容纳完整字符，整个区间必须消耗预期的字节和字符数，否则以原读取路径重写输出。此路径不物化 gap，也不新增全文副本。替换算法、回退契约和编辑语义沿用 P-500 的验收。
+
 ### P-501：搜索把已算出的匹配字节位置带回设置 point 的入口（2026-12-13）
 
 `search_buffer_re` 在前向与后向的每个真匹配分支都已有匹配端点的精确字节位置，`search_buffer_non_re` 的 Rope 字面量分支同样有；但安全入口只拿回字符位置，`search_command` 再用 `SET_PT(np)` 调 `set_point` 按字符位置重算字节位置。改用内部结果携带已知字节位置：正则分支返回匹配端、Rope 分支返回匹配端、空模式与零次搜索返回起始位置；函数体移到内部 `search_buffer_position`，`search_buffer` 保留原 extern C-unwind 字符返回签名并只取第一个元素，treesit 调用不变；Boyer-Moore 与 `simple_search` 尚无可返回的字节位置，继续返回未知并走原换算。`search_command` 在字节位置已知且搜索前后当前 buffer 对象、`chars_modiff` 与 multibyte 标志都未变时调用 `SET_PT_BOTH`，否则退回 `SET_PT`。可见前缀的末端字符与字节位置相同时，沿用原 point 设置，跳过多字节守卫。`maybe_quit` 会经 `probably_quit` 处理 pending signals/atimers；`set-buffer-multibyte` 直接改写 Z/GPT/point 的字符-字节关系且未必改变 `chars_modiff`，所以 multibyte 标志也在验证内。失败/剩余计数、零宽、空模式、边界、match-data 抑制、前/后向、posix、narrowing、文本 intangibility 与 point hooks 均保持原语义。验收同机配对正则与字面量搜索、匹配数据和 point 行为，并核对设置 point 入口的重复位置换算。

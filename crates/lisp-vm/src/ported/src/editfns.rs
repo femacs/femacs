@@ -1962,16 +1962,64 @@ unsafe fn compareseq (mut xoff: OFFSET! (), mut xlim: OFFSET! (), mut yoff: OFFS
   }
 }
 
-/* P-500: fill OUT[0..SIZE] with the characters of BUF's
-   [CHARPOS, CHARPOS + SIZE) range.  In the reference's loop every
-   character position is converted to a byte position and that one
-   character is decoded; for the gap-buffer representation this finds the
-   two byte boundaries once and walks forward.  Every write is bounded by
-   SIZE, every decoded step by the remaining segment bytes, and any
-   disagreeing boundary falls back to the reference loop before the next
-   write.  The Rope representation keeps the reference loop: its leaf
-   slices are an internal detail and its decoded length cannot be inferred
-   from the character code.  */
+#[inline(always)]
+fn fill_chars_from_bytes (
+  bytes: &[u8], multibyte: bool,
+  out: &mut core::slice::IterMut<'_, core::mem::MaybeUninit<c_int>>,
+) -> bool
+{
+  let mut offset = 0;
+  while offset < bytes.len () {
+    let Some (slot) = out.next () else { return false; };
+    let byte = bytes[offset] as c_int;
+    if multibyte {
+      let head = BYTES_BY_CHAR_HEAD (byte) as usize;
+      if !CHAR_HEAD_P (byte) || bytes.len () - offset < head {
+        return false;
+      }
+      let (character, used) = string_char_and_length_slice (&bytes[offset..]);
+      if used != head {
+        return false;
+      }
+      slot.write (character);
+      offset += used;
+    } else {
+      slot.write (UNIBYTE_TO_CHAR (byte));
+      offset += 1;
+    }
+  }
+  true
+}
+
+#[inline(never)]
+unsafe fn fill_chars_from_rope (buf: *mut buffer, charpos: ptrdiff_t,
+                                size: ptrdiff_t, out: *mut c_int) -> bool
+{
+  // SAFETY: The active VM thread owns BUF. The requested character range
+  // lies within the live buffer, and OUT has SIZE writable entries separate
+  // from its text. The Rope snapshot stays alive for every borrowed leaf.
+  unsafe {
+    let rope = crate::rope::ensure_rope_synced (buf);
+    let start_char = (charpos - BUF_BEG (buf)) as usize;
+    let start = rope.char_to_byte (start_char);
+    let end = rope.char_to_byte (start_char + size as usize);
+    let multibyte = !NILP (BVAR! (buf, enable_multibyte_characters_));
+    let mut chars = core::slice::from_raw_parts_mut
+      (out.cast::<core::mem::MaybeUninit<c_int>> (), size as usize).iter_mut ();
+    let mut next = start;
+    rope.for_each_chunk_in_range (start, end, |offset, bytes| {
+      if offset != next || !fill_chars_from_bytes (bytes, multibyte, &mut chars) {
+        return false;
+      }
+      next += bytes.len ();
+      true
+    });
+    next == end && chars.len () == 0
+  }
+}
+
+/* Fill the diff array using the flat gap or the active Rope.  Re-read the
+   range per character if either scan cannot finish.  */
 
 unsafe fn fill_chars_from_buffer (buf: *mut buffer, charpos: ptrdiff_t,
                                   size: ptrdiff_t, out: *mut c_int)
@@ -2032,9 +2080,10 @@ unsafe fn fill_chars_from_buffer (buf: *mut buffer, charpos: ptrdiff_t,
       if i == size && pos == end_byte
         { return; }
     }
+  else if fill_chars_from_rope (buf, charpos, size, out)
+    { return; }
 
-  /* The Rope representation, and any gap scan that did not land exactly on
-     the far boundary: use the reference's per-character conversion.  */
+  /* Restart if a segment could not be decoded independently.  */
   let mut i: ptrdiff_t = 0;
   while i < size
     {

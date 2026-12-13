@@ -18,6 +18,12 @@
 
 ## 0. 总则
 
+### P-513：Rope 缓冲区近点 char→byte 快路径（2026-12-13）
+
+`buf_bytepos_to_charpos` 已有 P-504 的近点 gap 快路径，但 `buf_charpos_to_bytepos` 在 Rope 激活时仍直接 `rope.char_to_byte`，Unicode 搜索里每次 `char-after (match-beginning …)` 都要走 Rope 叶扫描。现在镜像 P-504：Rope 激活且 gap 可读、目标 charpos 距 PT 不超过 50 字符时，从 PT 用 `buf_next_char_len`/`buf_prev_char_len` 前后走；远距或 `GAP_STALE` 仍走原 Rope 路径，不物化 gap。
+
+验收：ASCII/多字节、前后向、近点/远点、窄化、间接缓冲、stale gap 的 char↔byte 往返与 GNU/既有黄金一致；Unicode 搜索配对改善；五项 JIT 门、`compile`/`bytecode-assembly`、Seed 无回退。
+
 ### P-511：JIT 编译 `Bnumberp`（2026-12-13）
 
 字节码 0o247（`Bnumberp`）原先在 Tier 1 拒绝、在 OSR 解码时作为 `OsrBail`。现在解码为独立操作：fixnum 走标签快路径，float 和 bignum 调用现有 `NUMBERP` helper，其余标签直接返回 nil；解释器路径、JIT 阈值和其它 opcode 不动。`Bsymbolp` 单项试作仍触发 `lexical-funcall` 预算回归，已回滚，本批改用出现频率更低的 `Bnumberp`。

@@ -38,8 +38,8 @@ use super::runtime::{
     H_ARITH_BIN, H_ARITH_UN, H_ASET, H_BUFFER_OP0, H_BUFFER_OP1, H_CALL_IC_FULL, H_CALL_IC_MISS,
     H_CALL_N, H_CALL_SELF, H_CAR_SLOW, H_CDR_SLOW, H_CMP_SLOW, H_CONCAT_N, H_CONS, H_EQ_SLOW,
     H_EQUAL, H_FSET_FN, H_GET_PROP, H_INSERT_N, H_LENGTH, H_LIST_N, H_MEMQ, H_NTH, H_SAFEPOINT,
-    H_SAVE_EXCURSION, H_SET_FN, H_SUBSTRING, H_SWITCH_TARGET, H_SYMBOL_FUNCTION, H_SYMBOL_VALUE,
-    H_UNBIND,
+    H_SAVE_CURRENT_BUFFER, H_SAVE_EXCURSION, H_SAVE_RESTRICTION, H_SET_FN, H_SUBSTRING,
+    H_SWITCH_TARGET, H_SYMBOL_FUNCTION, H_SYMBOL_VALUE, H_UNBIND,
     H_VARBIND, H_VARREF, H_VARSET, IC_KIND_DYN_LEAF, IC_KIND_EMPTY, IC_KIND_FIXNUM_AND, IC_KIND_FIXNUM_OR,
     IC_KIND_FIXNUM_XOR, IC_KIND_GENERIC, IC_OFF_DYN_ARG_SYM, IC_OFF_DYN_SYM_SLOT_PTR,
     IC_OFF_EXPECTED_CALLEE, IC_OFF_EXPECTED_EPOCH, IC_OFF_KIND, IC_OFF_LEAF_ENTRY,
@@ -67,6 +67,8 @@ enum BcOp {
     Call(usize),
     Unbind(usize),
     SaveExcursion,
+    SaveCurrentBuffer,
+    SaveRestriction,
     Nth,
     Consp,
     Stringp,
@@ -134,6 +136,8 @@ impl BcOp {
             BcOp::Call(n) => (-(n as isize), None),
             BcOp::Unbind(_) => (0, None),
             BcOp::SaveExcursion => (0, None),
+            BcOp::SaveCurrentBuffer => (0, None),
+            BcOp::SaveRestriction => (0, None),
             BcOp::Nth => (-1, None),
             BcOp::Consp | BcOp::Stringp | BcOp::Listp | BcOp::Not => (0, None),
             BcOp::Eq | BcOp::Memq => (-1, None),
@@ -237,6 +241,8 @@ impl BcOp {
             BcOp::VarRef(_)
             | BcOp::Unbind(_)
             | BcOp::SaveExcursion
+            | BcOp::SaveCurrentBuffer
+            | BcOp::SaveRestriction
             | BcOp::BufOp0(_)
             | BcOp::Constant(_)
             | BcOp::Goto(_)
@@ -413,7 +419,8 @@ fn decode_and_verify(
             0o157 => BcOp::BufOp0(BUF_OP0_BOBP),
             0o160 => BcOp::BufOp0(BUF_OP0_CURRENT_BUFFER),
             0o161 => BcOp::BufOp1(BUF_OP1_SET_BUFFER),
-            0o162 | 0o164..=0o177 if allow_osr_bail => BcOp::OsrBail(start_pc),
+            0o162 => BcOp::SaveCurrentBuffer,
+            0o164..=0o177 if allow_osr_bail => BcOp::OsrBail(start_pc),
             0o201 => BcOp::Constant(decode_u16(code, &mut pc)?),
             0o202 => BcOp::Goto(decode_u16(code, &mut pc)?),
             0o203 => BcOp::GotoIfNil(decode_u16(code, &mut pc)?),
@@ -424,7 +431,8 @@ fn decode_and_verify(
             0o210 => BcOp::Discard,
             0o211 => BcOp::Dup,
             0o212 => BcOp::SaveExcursion,
-            0o213..=0o221 | 0o223..=0o231 | 0o233..=0o241 | 0o244 | 0o247..=0o250
+            0o214 => BcOp::SaveRestriction,
+            0o213 | 0o215..=0o221 | 0o223..=0o231 | 0o233..=0o241 | 0o244 | 0o247..=0o250
                 if allow_osr_bail =>
             {
                 BcOp::OsrBail(start_pc)
@@ -1688,6 +1696,30 @@ fn compile_body(
                     MemFlags::trusted(),
                     helpers_val,
                     H_SAVE_EXCURSION,
+                );
+                let _ = builder.ins().call_indirect(sig_ctx_1, fptr, &[ctx_val]);
+                let cont = builder.create_block();
+                check_unwind_or_deopt(&mut builder, cont, insn.next_pc, depth, None, true);
+            }
+            BcOp::SaveCurrentBuffer => {
+                spill_live(depth, &mut builder);
+                let fptr = builder.ins().load(
+                    types::I64,
+                    MemFlags::trusted(),
+                    helpers_val,
+                    H_SAVE_CURRENT_BUFFER,
+                );
+                let _ = builder.ins().call_indirect(sig_ctx_1, fptr, &[ctx_val]);
+                let cont = builder.create_block();
+                check_unwind_or_deopt(&mut builder, cont, insn.next_pc, depth, None, true);
+            }
+            BcOp::SaveRestriction => {
+                spill_live(depth, &mut builder);
+                let fptr = builder.ins().load(
+                    types::I64,
+                    MemFlags::trusted(),
+                    helpers_val,
+                    H_SAVE_RESTRICTION,
                 );
                 let _ = builder.ins().call_indirect(sig_ctx_1, fptr, &[ctx_val]);
                 let cont = builder.create_block();

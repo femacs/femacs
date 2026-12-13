@@ -193,6 +193,8 @@ pub struct JitHelperTable {
     pub varbind: unsafe extern "C" fn(*mut JitCallCtx, u64, u64) -> u64,
     pub unbind: unsafe extern "C" fn(*mut JitCallCtx, i64) -> u64,
     pub save_excursion: unsafe extern "C" fn(*mut JitCallCtx) -> u64,
+    pub save_current_buffer: unsafe extern "C" fn(*mut JitCallCtx) -> u64,
+    pub save_restriction: unsafe extern "C" fn(*mut JitCallCtx) -> u64,
     pub call_n: unsafe extern "C" fn(*mut JitCallCtx, *mut u64, i64) -> u64,
     pub call_self: unsafe extern "C" fn(*mut JitCallCtx, *mut u64, i64) -> u64,
     pub call_ic_miss: unsafe extern "C" fn(*mut JitCallCtx, u64, *mut u64, i64) -> u64,
@@ -230,6 +232,8 @@ pub const H_VARSET: i32 = offset_of!(JitHelperTable, varset) as i32;
 pub const H_VARBIND: i32 = offset_of!(JitHelperTable, varbind) as i32;
 pub const H_UNBIND: i32 = offset_of!(JitHelperTable, unbind) as i32;
 pub const H_SAVE_EXCURSION: i32 = offset_of!(JitHelperTable, save_excursion) as i32;
+pub const H_SAVE_CURRENT_BUFFER: i32 = offset_of!(JitHelperTable, save_current_buffer) as i32;
+pub const H_SAVE_RESTRICTION: i32 = offset_of!(JitHelperTable, save_restriction) as i32;
 pub const H_CALL_N: i32 = offset_of!(JitHelperTable, call_n) as i32;
 pub const H_CALL_SELF: i32 = offset_of!(JitHelperTable, call_self) as i32;
 pub const H_CALL_IC_MISS: i32 = offset_of!(JitHelperTable, call_ic_miss) as i32;
@@ -572,6 +576,32 @@ unsafe extern "C" fn helper_save_excursion(ctx: *mut JitCallCtx) -> u64 {
     unsafe {
         guard_jit_call(ctx, || {
             crate::eval::record_unwind_protect_excursion();
+            Qnil()
+        })
+    }
+}
+
+unsafe extern "C" fn helper_save_current_buffer(ctx: *mut JitCallCtx) -> u64 {
+    // SAFETY: Active Lisp thread; records the current-buffer restore entry
+    // exactly as the interpreter's `Bsave_current_buffer` does.
+    unsafe {
+        guard_jit_call(ctx, || {
+            crate::common::record_unwind_current_buffer();
+            Qnil()
+        })
+    }
+}
+
+unsafe extern "C" fn helper_save_restriction(ctx: *mut JitCallCtx) -> u64 {
+    // SAFETY: Active Lisp thread; records the restriction save/restore entry
+    // exactly as the interpreter's `Bsave_restriction` does.
+    unsafe {
+        guard_jit_call(ctx, || {
+            let data = crate::editfns::save_restriction_save();
+            crate::eval::record_unwind_protect(
+                Some(crate::editfns::save_restriction_restore),
+                data,
+            );
             Qnil()
         })
     }
@@ -1317,6 +1347,8 @@ static HELPER_TABLE: JitHelperTable = JitHelperTable {
     varbind: helper_varbind,
     unbind: helper_unbind,
     save_excursion: helper_save_excursion,
+    save_current_buffer: helper_save_current_buffer,
+    save_restriction: helper_save_restriction,
     call_n: helper_call_n,
     call_self: helper_call_self,
     call_ic_miss: helper_call_ic_miss,

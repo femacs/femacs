@@ -18,6 +18,12 @@
 
 ## 0. 总则
 
+### P-507：JIT 编译 `Bsave_restriction` 与 `Bsave_current_buffer`（2026-12-13）
+
+字节码 0o214（`save-restriction`）与 0o162（`save-current-buffer`）原先在 Tier 1/OSR 解码时作为 `OsrBail`，含这些形式的函数每次执行到它们都退回解释器。现在分别解码为独立操作，调用现有的 `save_restriction_save`/`record_unwind_protect(save_restriction_restore)` 与 `record_unwind_current_buffer` helper，保留精确的 specpdl 展开、非局部退出和 buffer/restriction 恢复语义；解释器路径、JIT 阈值和其它 opcode 不动。
+
+验收：JIT 下正常返回、buffer/point/restriction 恢复、20000 次热调用不泄漏 specpdl、20000 次非局部 `throw`；五项 JIT 门；`compile`/`bytecode-assembly`/Seed 配对无回退。
+
 ### P-506：JIT 编译 `Bsave_excursion`（2026-12-13）
 
 字节码 0o212 原先在 Tier 1/OSR 解码时一律作为 `OsrBail`，含 `save-excursion` 的函数每次执行到该指令都退回解释器；预编译真实编译的拒绝原因中它约占 32%。现在把它解码为独立操作，调用现有的 `record_unwind_protect_excursion` helper，保留精确的 specpdl 展开、非局部退出以及 point/当前 buffer 恢复语义；解释器路径、JIT 阈值和其它 opcode 不动。

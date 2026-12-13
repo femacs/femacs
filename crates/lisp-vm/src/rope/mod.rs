@@ -531,12 +531,17 @@ unsafe fn materialize_gap_slow(b: *mut buffer) {
     }
 }
 
-/// Fetch one byte at 1-based `bytepos` when `BUFFER_TEXT_GAP_STALE` is active (zero gap rebuild).
+/// Fetch a byte or the trailing NUL anchor from a buffer with a stale gap.
 #[inline]
 pub unsafe fn rope_fetch_byte(b: *mut buffer, bytepos_1based: isize) -> u8 {
-    // SAFETY: Caller verified `GAP_STALE` and `BEG_BYTE <= bytepos_1based < Z_BYTE`.
+    // SAFETY: Caller supplies a live buffer on the VM thread with `GAP_STALE`
+    // and `BEG_BYTE <= bytepos_1based <= Z_BYTE`.
     unsafe {
-        let key = (*b).text as usize;
+        let text = (*b).text;
+        if bytepos_1based == (*text).z_byte {
+            return 0;
+        }
+        let key = text as usize;
         let off = (bytepos_1based - BEG_BYTE as isize) as usize;
         let guard = registry().lock().expect("rope registry lock");
         if let Some(entry) = guard.get(&key) {

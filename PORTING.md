@@ -18,6 +18,10 @@
 
 ## 0. 总则
 
+### P-505：Rope 缓冲区末尾返回 NUL 哨兵（2026-12-13）
+
+`byte-to-position` 接受整个缓冲区的末尾字节位置。gap 非权威时，读这一位置会访问 Rope 中并不存在的末尾哨兵，导致叶切片越界。Rope 读字节入口在位置等于 `Z_BYTE` 时直接返回 0，保留平坦缓冲区的尾端契约，也不借此物化 gap。末尾之前的正文继续由 Rope 读取。
+
 ### P-504：字节位置在 point 附近时从 gap 前扫而不是进 Rope（2026-12-13）
 
 `buf_bytepos_to_charpos` 只要看到 Rope 生效就先进 Rope 做 `byte_to_char`，即使 gap 仍可读、请求就在 point 附近；这条路径在 528000 字节、396000 字符、517 个 chunk 的缓冲区上留下 `RopeText::byte_to_char`、AVX2 计数和快照锁的样本。现在在 Rope 分支之前加一个受限的近点分支：Rope 生效且 gap 未 stale 时，若请求字节位置与 `PT_BYTE` 的距离不超过既有的 `BYTECHAR_DISTANCE_INITIAL`，用现有 `buf_next_char_len`/`buf_prev_char_len` 从 point 起按实际码长前后扫（跨 gap 两段、byte8 由码长函数承担），保持原有的字符头校验与缓存写入；远距离或 `GAP_STALE` 仍走原 Rope 路径，不为扫描物化 gap。不改 char→byte 方向，也不在没有实测的情况下调整全局距离阈值。验收用同形缓冲区的近点/远点/跨 gap/byte8/窄化/间接 buffer 与 stale 两态，并对照采样中 `byte_to_char` 顶帧的消失情况和固定分支开销。

@@ -1235,6 +1235,14 @@ fn compile_body(
     let entry_block = builder.create_block();
     builder.append_block_params_for_function_params(entry_block);
     let abort_block = builder.create_block();
+    // One cold interpreter-resume exit shared by every deopt site of this
+    // function (Tier 1 and OSR use the same emitter). Sites jump here with the
+    // exact `(pc, depth)` the interpreter must continue at; the block records
+    // the exit and returns `nil`, exactly like the former per-site sequence.
+    let deopt_resume_blk = builder.create_block();
+    builder.append_block_param(deopt_resume_blk, types::I64); // resume pc
+    builder.append_block_param(deopt_resume_blk, types::I32); // resume depth
+    builder.set_cold_block(deopt_resume_blk);
 
     builder.switch_to_block(entry_block);
     let ctx_val = builder.block_params(entry_block)[0];
@@ -1416,16 +1424,29 @@ fn compile_body(
                 builder.ins().brif(can_fuse, fused, &[], native, &[]);
                 builder.switch_to_block(fused);
                 spill_live(depth, &mut builder);
-                emit_interpreter_resume(&mut builder, ctx_val, insn.pc, depth, nil_val);
+                jump_to_interpreter_resume(
+                    &mut builder,
+                    deopt_resume_blk,
+                    insn.pc,
+                    depth,
+                );
                 builder.switch_to_block(native);
             }
         }
 
+        // `prefix_spilled` records the invariant proven at every call site: its
+        // block already spilled the live prefix (`spill_live(d)` with
+        // `d >= base_depth`) immediately before the helper, and a helper cannot
+        // write the caller's `frame_base[0..max_stack]` (callees start at
+        // `frame_base + slot_count`, GC is non-moving, and no helper stores into
+        // `sp_slots`). The post-helper prefix spill is duplicate work; only the
+        // result slot and the exact resume pc/depth remain necessary.
         let check_unwind_or_deopt = |b: &mut FunctionBuilder,
                                      cont_blk: Block,
                                      post_pc: usize,
                                      base_depth: usize,
-                                     opt_res: Option<Value>| {
+                                     opt_res: Option<Value>,
+                                     prefix_spilled: bool| {
             let pend =
                 b.ins()
                     .load(types::I32, MemFlags::trusted(), ctx_val, CTX_OFF_UNWIND_PENDING);
@@ -1443,10 +1464,12 @@ fn compile_body(
             b.ins().brif(is_deopt, deopt_blk, &[], abort_block, &[]);
 
             b.switch_to_block(deopt_blk);
-            for s in 0..base_depth {
-                let v = b.use_var(stack_vars[s]);
-                b.ins()
-                    .store(MemFlags::trusted(), v, sp_slots_val, (s * 8) as i32);
+            if !prefix_spilled {
+                for s in 0..base_depth {
+                    let v = b.use_var(stack_vars[s]);
+                    b.ins()
+                        .store(MemFlags::trusted(), v, sp_slots_val, (s * 8) as i32);
+                }
             }
             let post_depth = if let Some(rv) = opt_res {
                 b.ins()
@@ -1458,7 +1481,7 @@ fn compile_body(
             let zero32 = b.ins().iconst(types::I32, 0);
             b.ins()
                 .store(MemFlags::trusted(), zero32, ctx_val, CTX_OFF_UNWIND_PENDING);
-            emit_interpreter_resume(b, ctx_val, post_pc, post_depth, nil_val);
+            jump_to_interpreter_resume(b, deopt_resume_blk, post_pc, post_depth);
 
             b.switch_to_block(cont_blk);
         };
@@ -1466,7 +1489,7 @@ fn compile_body(
         match insn.op {
             BcOp::OsrBail(bail_pc) => {
                 spill_live(depth, &mut builder);
-                emit_interpreter_resume(&mut builder, ctx_val, bail_pc, depth, nil_val);
+                jump_to_interpreter_resume(&mut builder, deopt_resume_blk, bail_pc, depth);
             }
             BcOp::StackRef(off) => {
                 let v = peek(depth, off, &mut builder);
@@ -1552,7 +1575,7 @@ fn compile_body(
                 let call = builder.ins().call_indirect(sig_ctx_2, fptr, &[ctx_val, sym]);
                 let res = builder.inst_results(call)[0];
                 let cont = builder.create_block();
-                check_unwind_or_deopt(&mut builder, cont, insn.next_pc, depth, Some(res));
+                check_unwind_or_deopt(&mut builder, cont, insn.next_pc, depth, Some(res), true);
                 builder.ins().jump(merge_blk, &[res.into()]);
 
                 builder.switch_to_block(merge_blk);
@@ -1615,7 +1638,7 @@ fn compile_body(
                     .ins()
                     .call_indirect(sig_ctx_3, fptr, &[ctx_val, sym, val]);
                 let cont = builder.create_block();
-                check_unwind_or_deopt(&mut builder, cont, insn.next_pc, depth, None);
+                check_unwind_or_deopt(&mut builder, cont, insn.next_pc, depth, None, true);
                 builder.ins().jump(merge_blk, &[]);
 
                 builder.switch_to_block(merge_blk);
@@ -1638,7 +1661,7 @@ fn compile_body(
                     .ins()
                     .call_indirect(sig_ctx_3, fptr, &[ctx_val, sym, val]);
                 let cont = builder.create_block();
-                check_unwind_or_deopt(&mut builder, cont, insn.next_pc, depth, None);
+                check_unwind_or_deopt(&mut builder, cont, insn.next_pc, depth, None, true);
             }
             BcOp::Unbind(cnt) => {
                 spill_live(depth, &mut builder);
@@ -1651,7 +1674,7 @@ fn compile_body(
                     .ins()
                     .call_indirect(sig_ctx_2, fptr, &[ctx_val, cnt_v]);
                 let cont = builder.create_block();
-                check_unwind_or_deopt(&mut builder, cont, insn.next_pc, depth, None);
+                check_unwind_or_deopt(&mut builder, cont, insn.next_pc, depth, None, true);
             }
             BcOp::Call(call_nargs) => {
                 let pre_call_depth = depth;
@@ -1742,7 +1765,7 @@ fn compile_body(
                         .call_indirect(sig_ctx_3, fptr_self, &[ctx_val, args_addr, nargs_v]);
                     let r_fast = builder.inst_results(c_fast)[0];
                     let cont_fast = builder.create_block();
-                    check_unwind_or_deopt(&mut builder, cont_fast, insn.next_pc, depth, Some(r_fast));
+                    check_unwind_or_deopt(&mut builder, cont_fast, insn.next_pc, depth, Some(r_fast), true);
                     builder.ins().jump(merge_blk, &[r_fast.into()]);
 
                     builder.switch_to_block(slow_blk);
@@ -1760,7 +1783,7 @@ fn compile_body(
                     );
                     let r_slow = builder.inst_results(c_slow)[0];
                     let cont_slow = builder.create_block();
-                    check_unwind_or_deopt(&mut builder, cont_slow, insn.next_pc, depth, Some(r_slow));
+                    check_unwind_or_deopt(&mut builder, cont_slow, insn.next_pc, depth, Some(r_slow), true);
                     builder.ins().jump(merge_blk, &[r_slow.into()]);
 
                     builder.switch_to_block(merge_blk);
@@ -2202,7 +2225,7 @@ fn compile_body(
                     );
                     let r_full = builder.inst_results(c_full)[0];
                     let cont_full = builder.create_block();
-                    check_unwind_or_deopt(&mut builder, cont_full, insn.next_pc, depth, Some(r_full));
+                    check_unwind_or_deopt(&mut builder, cont_full, insn.next_pc, depth, Some(r_full), true);
                     builder.ins().jump(merge_blk, &[r_full.into()]);
 
                     builder.switch_to_block(miss_blk);
@@ -2222,7 +2245,7 @@ fn compile_body(
                     );
                     let r_miss = builder.inst_results(c_miss)[0];
                     let cont_miss = builder.create_block();
-                    check_unwind_or_deopt(&mut builder, cont_miss, insn.next_pc, depth, Some(r_miss));
+                    check_unwind_or_deopt(&mut builder, cont_miss, insn.next_pc, depth, Some(r_miss), true);
                     builder.ins().jump(merge_blk, &[r_miss.into()]);
 
                     builder.switch_to_block(leaf_deopt_blk);
@@ -2242,7 +2265,7 @@ fn compile_body(
                     );
                     let r_slow = builder.inst_results(c_slow)[0];
                     let cont_deopt = builder.create_block();
-                    check_unwind_or_deopt(&mut builder, cont_deopt, insn.next_pc, depth, Some(r_slow));
+                    check_unwind_or_deopt(&mut builder, cont_deopt, insn.next_pc, depth, Some(r_slow), true);
                     builder.ins().jump(merge_blk, &[r_slow.into()]);
 
                     builder.switch_to_block(merge_blk);
@@ -2262,7 +2285,7 @@ fn compile_body(
                     );
                     let slow_r = builder.inst_results(call)[0];
                     let cont = builder.create_block();
-                    check_unwind_or_deopt(&mut builder, cont, insn.next_pc, depth, Some(slow_r));
+                    check_unwind_or_deopt(&mut builder, cont, insn.next_pc, depth, Some(slow_r), true);
                     slow_r
                 };
 
@@ -2312,7 +2335,7 @@ fn compile_body(
                     .call_indirect(sig_ctx_3, fptr, &[ctx_val, op_v, x]);
                 let slow_res = builder.inst_results(c)[0];
                 let cont = builder.create_block();
-                check_unwind_or_deopt(&mut builder, cont, insn.next_pc, depth, Some(slow_res));
+                check_unwind_or_deopt(&mut builder, cont, insn.next_pc, depth, Some(slow_res), true);
                 builder.ins().jump(merge_blk, &[slow_res.into()]);
 
                 builder.switch_to_block(merge_blk);
@@ -2394,7 +2417,7 @@ fn compile_body(
                     .call_indirect(sig_ctx_4, fptr, &[ctx_val, op_v, lhs, rhs]);
                 let slow_res = builder.inst_results(c)[0];
                 let cont = builder.create_block();
-                check_unwind_or_deopt(&mut builder, cont, insn.next_pc, depth, Some(slow_res));
+                check_unwind_or_deopt(&mut builder, cont, insn.next_pc, depth, Some(slow_res), true);
                 builder.ins().jump(merge_blk, &[slow_res.into()]);
 
                 builder.switch_to_block(merge_blk);
@@ -2420,7 +2443,7 @@ fn compile_body(
                     .call_indirect(sig_ctx_4, fptr, &[ctx_val, op_v, lhs, rhs]);
                 let res = builder.inst_results(c)[0];
                 let cont = builder.create_block();
-                check_unwind_or_deopt(&mut builder, cont, insn.next_pc, depth, Some(res));
+                check_unwind_or_deopt(&mut builder, cont, insn.next_pc, depth, Some(res), true);
                 push(&mut depth, &mut builder, res);
             }
             BcOp::Eqlsign | BcOp::Lss | BcOp::Gtr | BcOp::Leq | BcOp::Geq => {
@@ -2473,7 +2496,7 @@ fn compile_body(
                     .call_indirect(sig_ctx_4, fptr, &[ctx_val, op_v, lhs, rhs]);
                 let slow_res = builder.inst_results(c)[0];
                 let cont = builder.create_block();
-                check_unwind_or_deopt(&mut builder, cont, insn.next_pc, depth, Some(slow_res));
+                check_unwind_or_deopt(&mut builder, cont, insn.next_pc, depth, Some(slow_res), true);
                 builder.ins().jump(merge_blk, &[slow_res.into()]);
 
                 builder.switch_to_block(merge_blk);
@@ -2548,7 +2571,7 @@ fn compile_body(
                     .call_indirect(sig_ctx_3, fptr, &[ctx_val, lhs, rhs]);
                 let slow_res = builder.inst_results(c)[0];
                 let cont = builder.create_block();
-                check_unwind_or_deopt(&mut builder, cont, insn.next_pc, depth, Some(slow_res));
+                check_unwind_or_deopt(&mut builder, cont, insn.next_pc, depth, Some(slow_res), true);
                 builder.ins().jump(merge_blk, &[slow_res.into()]);
 
                 builder.switch_to_block(merge_blk);
@@ -2568,7 +2591,7 @@ fn compile_body(
                     .call_indirect(sig_ctx_3, fptr, &[ctx_val, lhs, rhs]);
                 let res = builder.inst_results(call)[0];
                 let cont = builder.create_block();
-                check_unwind_or_deopt(&mut builder, cont, insn.next_pc, depth, Some(res));
+                check_unwind_or_deopt(&mut builder, cont, insn.next_pc, depth, Some(res), true);
                 push(&mut depth, &mut builder, res);
             }
             BcOp::Car | BcOp::Cdr => {
@@ -2612,7 +2635,7 @@ fn compile_body(
                 let c = builder.ins().call_indirect(sig_ctx_2, fptr, &[ctx_val, x]);
                 let slow_res = builder.inst_results(c)[0];
                 let cont = builder.create_block();
-                check_unwind_or_deopt(&mut builder, cont, insn.next_pc, depth, Some(slow_res));
+                check_unwind_or_deopt(&mut builder, cont, insn.next_pc, depth, Some(slow_res), true);
                 builder.ins().jump(merge_blk, &[slow_res.into()]);
 
                 builder.switch_to_block(merge_blk);
@@ -2659,7 +2682,7 @@ fn compile_body(
                     .call_indirect(sig_ctx_3, fptr, &[ctx_val, car, cdr]);
                 let res = builder.inst_results(c)[0];
                 let cont = builder.create_block();
-                check_unwind_or_deopt(&mut builder, cont, insn.next_pc, depth, Some(res));
+                check_unwind_or_deopt(&mut builder, cont, insn.next_pc, depth, Some(res), true);
                 push(&mut depth, &mut builder, res);
             }
             BcOp::ListN(n) | BcOp::ConcatN(n) | BcOp::InsertN(n) => {
@@ -2683,7 +2706,7 @@ fn compile_body(
                     .call_indirect(sig_ctx_3, fptr, &[ctx_val, ptr_v, n_v]);
                 let res = builder.inst_results(c)[0];
                 let cont = builder.create_block();
-                check_unwind_or_deopt(&mut builder, cont, insn.next_pc, depth, Some(res));
+                check_unwind_or_deopt(&mut builder, cont, insn.next_pc, depth, Some(res), true);
                 push(&mut depth, &mut builder, res);
             }
             BcOp::Length | BcOp::SymbolValue | BcOp::SymbolFunction => {
@@ -2698,7 +2721,7 @@ fn compile_body(
                 let c = builder.ins().call_indirect(sig_ctx_2, fptr, &[ctx_val, x]);
                 let res = builder.inst_results(c)[0];
                 let cont = builder.create_block();
-                check_unwind_or_deopt(&mut builder, cont, insn.next_pc, depth, Some(res));
+                check_unwind_or_deopt(&mut builder, cont, insn.next_pc, depth, Some(res), true);
                 push(&mut depth, &mut builder, res);
             }
             BcOp::Aref | BcOp::Nth | BcOp::Memq | BcOp::Set | BcOp::Fset | BcOp::Get => {
@@ -2719,7 +2742,7 @@ fn compile_body(
                     .call_indirect(sig_ctx_3, fptr, &[ctx_val, arg1, arg2]);
                 let res = builder.inst_results(c)[0];
                 let cont = builder.create_block();
-                check_unwind_or_deopt(&mut builder, cont, insn.next_pc, depth, Some(res));
+                check_unwind_or_deopt(&mut builder, cont, insn.next_pc, depth, Some(res), true);
                 push(&mut depth, &mut builder, res);
             }
             BcOp::Aset | BcOp::Substring => {
@@ -2738,7 +2761,7 @@ fn compile_body(
                     .call_indirect(sig_ctx_4, fptr, &[ctx_val, a1, a2, a3]);
                 let res = builder.inst_results(c)[0];
                 let cont = builder.create_block();
-                check_unwind_or_deopt(&mut builder, cont, insn.next_pc, depth, Some(res));
+                check_unwind_or_deopt(&mut builder, cont, insn.next_pc, depth, Some(res), true);
                 push(&mut depth, &mut builder, res);
             }
             BcOp::BufOp0(op) => {
@@ -2755,7 +2778,7 @@ fn compile_body(
                     .call_indirect(sig_ctx_2, fptr, &[ctx_val, op_v]);
                 let res = builder.inst_results(c)[0];
                 let cont = builder.create_block();
-                check_unwind_or_deopt(&mut builder, cont, insn.next_pc, depth, Some(res));
+                check_unwind_or_deopt(&mut builder, cont, insn.next_pc, depth, Some(res), true);
                 push(&mut depth, &mut builder, res);
             }
             BcOp::BufOp1(op) => {
@@ -2773,7 +2796,7 @@ fn compile_body(
                     .call_indirect(sig_ctx_3, fptr, &[ctx_val, op_v, arg]);
                 let res = builder.inst_results(c)[0];
                 let cont = builder.create_block();
-                check_unwind_or_deopt(&mut builder, cont, insn.next_pc, depth, Some(res));
+                check_unwind_or_deopt(&mut builder, cont, insn.next_pc, depth, Some(res), true);
                 push(&mut depth, &mut builder, res);
             }
             BcOp::Goto(target_pc) => {
@@ -2782,6 +2805,7 @@ fn compile_body(
                 if target_pc <= insn.pc {
                     emit_backedge_safepoint(
                         &mut builder,
+                        deopt_resume_blk,
                         quit_counter,
                         ctx_val,
                         helpers_val,
@@ -2791,7 +2815,6 @@ fn compile_body(
                         &stack_vars,
                         sp_slots_val,
                         target_pc,
-                        nil_val,
                     );
                 }
                 builder.ins().jump(target_blk, &[]);
@@ -2829,12 +2852,13 @@ fn compile_body(
 
                 builder.switch_to_block(deopt_blk);
                 spill_live(depth, &mut builder);
-                emit_interpreter_resume(&mut builder, ctx_val, insn.pc, depth, nil_val);
+                jump_to_interpreter_resume(&mut builder, deopt_resume_blk, insn.pc, depth);
 
                 for (back_blk, target_blk, target_pc) in backedges {
                     builder.switch_to_block(back_blk);
                     emit_backedge_safepoint(
                         &mut builder,
+                        deopt_resume_blk,
                         quit_counter,
                         ctx_val,
                         helpers_val,
@@ -2844,7 +2868,6 @@ fn compile_body(
                         &stack_vars,
                         sp_slots_val,
                         target_pc,
-                        nil_val,
                     );
                     builder.ins().jump(target_blk, &[]);
                 }
@@ -2866,6 +2889,7 @@ fn compile_body(
                     builder.switch_to_block(back_blk);
                     emit_backedge_safepoint(
                         &mut builder,
+                        deopt_resume_blk,
                         quit_counter,
                         ctx_val,
                         helpers_val,
@@ -2875,7 +2899,6 @@ fn compile_body(
                         &stack_vars,
                         sp_slots_val,
                         target_pc,
-                        nil_val,
                     );
                     builder.ins().jump(target_blk, &[]);
                 } else {
@@ -2899,6 +2922,7 @@ fn compile_body(
                     builder.switch_to_block(back_blk);
                     emit_backedge_safepoint(
                         &mut builder,
+                        deopt_resume_blk,
                         quit_counter,
                         ctx_val,
                         helpers_val,
@@ -2908,7 +2932,6 @@ fn compile_body(
                         &stack_vars,
                         sp_slots_val,
                         target_pc,
-                        nil_val,
                     );
                     builder.ins().jump(target_blk, &[]);
                 } else {
@@ -2930,6 +2953,26 @@ fn compile_body(
             }
         }
     }
+
+    // Emit the shared cold exit once: record the interpreter continuation and
+    // return `nil` so the caller observes `OSR_EXIT_CONTINUE`.
+    builder.switch_to_block(deopt_resume_blk);
+    let resume_pc = builder.block_params(deopt_resume_blk)[0];
+    let resume_depth = builder.block_params(deopt_resume_blk)[1];
+    let kind_v = builder.ins().iconst(types::I32, OSR_EXIT_CONTINUE as i64);
+    builder
+        .ins()
+        .store(MemFlags::trusted(), kind_v, ctx_val, CTX_OFF_OSR_EXIT_KIND);
+    builder.ins().store(
+        MemFlags::trusted(),
+        resume_depth,
+        ctx_val,
+        CTX_OFF_OSR_EXIT_DEPTH,
+    );
+    builder
+        .ins()
+        .store(MemFlags::trusted(), resume_pc, ctx_val, CTX_OFF_OSR_EXIT_PC);
+    builder.ins().return_(&[nil_val]);
 
     builder.seal_all_blocks();
     builder.finalize();
@@ -3083,6 +3126,7 @@ pub fn compile_bytecode_to_object(
 #[allow(clippy::too_many_arguments)]
 fn emit_backedge_safepoint(
     builder: &mut FunctionBuilder,
+    deopt_resume_blk: Block,
     quit_counter: Variable,
     ctx_val: Value,
     helpers_val: Value,
@@ -3092,7 +3136,6 @@ fn emit_backedge_safepoint(
     stack_vars: &[Variable],
     sp_slots_val: Value,
     target_pc: usize,
-    nil_val: Value,
 ) {
     let qc = builder.use_var(quit_counter);
     let next_qc = builder.ins().iadd_imm(qc, 1);
@@ -3138,31 +3181,21 @@ fn emit_backedge_safepoint(
     builder
         .ins()
         .store(MemFlags::trusted(), zero32, ctx_val, CTX_OFF_UNWIND_PENDING);
-    emit_interpreter_resume(builder, ctx_val, target_pc, depth, nil_val);
+    jump_to_interpreter_resume(builder, deopt_resume_blk, target_pc, depth);
 
     builder.switch_to_block(after_blk);
 }
 
-fn emit_interpreter_resume(
+/// Jump to the function's shared cold interpreter-resume exit.
+fn jump_to_interpreter_resume(
     builder: &mut FunctionBuilder,
-    ctx: Value,
+    deopt_resume_blk: Block,
     pc: usize,
     depth: usize,
-    nil: Value,
 ) {
-    let kind_v = builder.ins().iconst(types::I32, OSR_EXIT_CONTINUE as i64);
-    let depth_v = builder.ins().iconst(types::I32, depth as i64);
     let pc_v = builder.ins().iconst(types::I64, pc as i64);
-    builder
-        .ins()
-        .store(MemFlags::trusted(), kind_v, ctx, CTX_OFF_OSR_EXIT_KIND);
-    builder
-        .ins()
-        .store(MemFlags::trusted(), depth_v, ctx, CTX_OFF_OSR_EXIT_DEPTH);
-    builder
-        .ins()
-        .store(MemFlags::trusted(), pc_v, ctx, CTX_OFF_OSR_EXIT_PC);
-    builder.ins().return_(&[nil]);
+    let depth_v = builder.ins().iconst(types::I32, depth as i64);
+    builder.ins().jump(deopt_resume_blk, &[pc_v.into(), depth_v.into()]);
 }
 
 fn make_sig(call_conv: CallConv, params: &[ir::Type], ret: ir::Type) -> ir::Signature {

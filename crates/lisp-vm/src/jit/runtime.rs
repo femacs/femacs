@@ -195,6 +195,8 @@ pub struct JitHelperTable {
     pub save_excursion: unsafe extern "C" fn(*mut JitCallCtx) -> u64,
     pub save_current_buffer: unsafe extern "C" fn(*mut JitCallCtx) -> u64,
     pub save_restriction: unsafe extern "C" fn(*mut JitCallCtx) -> u64,
+    pub setcar: unsafe extern "C" fn(*mut JitCallCtx, u64, u64) -> u64,
+    pub setcdr: unsafe extern "C" fn(*mut JitCallCtx, u64, u64) -> u64,
     pub call_n: unsafe extern "C" fn(*mut JitCallCtx, *mut u64, i64) -> u64,
     pub call_self: unsafe extern "C" fn(*mut JitCallCtx, *mut u64, i64) -> u64,
     pub call_ic_miss: unsafe extern "C" fn(*mut JitCallCtx, u64, *mut u64, i64) -> u64,
@@ -234,6 +236,8 @@ pub const H_UNBIND: i32 = offset_of!(JitHelperTable, unbind) as i32;
 pub const H_SAVE_EXCURSION: i32 = offset_of!(JitHelperTable, save_excursion) as i32;
 pub const H_SAVE_CURRENT_BUFFER: i32 = offset_of!(JitHelperTable, save_current_buffer) as i32;
 pub const H_SAVE_RESTRICTION: i32 = offset_of!(JitHelperTable, save_restriction) as i32;
+pub const H_SETCAR: i32 = offset_of!(JitHelperTable, setcar) as i32;
+pub const H_SETCDR: i32 = offset_of!(JitHelperTable, setcdr) as i32;
 pub const H_CALL_N: i32 = offset_of!(JitHelperTable, call_n) as i32;
 pub const H_CALL_SELF: i32 = offset_of!(JitHelperTable, call_self) as i32;
 pub const H_CALL_IC_MISS: i32 = offset_of!(JitHelperTable, call_ic_miss) as i32;
@@ -603,6 +607,27 @@ unsafe extern "C" fn helper_save_restriction(ctx: *mut JitCallCtx) -> u64 {
                 data,
             );
             Qnil()
+        })
+    }
+}
+
+unsafe extern "C" fn helper_setcar(ctx: *mut JitCallCtx, cell: u64, newval: u64) -> u64 {
+    // SAFETY: Active Lisp thread; `setcar` performs the interpreter's
+    // `CONSP` check and write barrier, and returns the new car value that
+    // `Bsetcar` leaves in place of the cons cell on the stack.
+    unsafe {
+        guard_jit_call(ctx, || {
+            crate::safe_data::setcar(obj_from_u64(cell), obj_from_u64(newval))
+        })
+    }
+}
+
+unsafe extern "C" fn helper_setcdr(ctx: *mut JitCallCtx, cell: u64, newval: u64) -> u64 {
+    // SAFETY: Active Lisp thread; same contract as `helper_setcar` for
+    // `Bsetcdr`, including the `CONSP` check and write barrier.
+    unsafe {
+        guard_jit_call(ctx, || {
+            crate::safe_data::setcdr(obj_from_u64(cell), obj_from_u64(newval))
         })
     }
 }
@@ -1349,6 +1374,8 @@ static HELPER_TABLE: JitHelperTable = JitHelperTable {
     save_excursion: helper_save_excursion,
     save_current_buffer: helper_save_current_buffer,
     save_restriction: helper_save_restriction,
+    setcar: helper_setcar,
+    setcdr: helper_setcdr,
     call_n: helper_call_n,
     call_self: helper_call_self,
     call_ic_miss: helper_call_ic_miss,

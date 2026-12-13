@@ -18,6 +18,12 @@
 
 ## 0. 总则
 
+### P-508：JIT 编译 `Bsetcar` 与 `Bsetcdr`（2026-12-13）
+
+字节码 0o240（`Bsetcar`）与 0o241（`Bsetcdr`）原先在 Tier 1 解码时直接报 `Bsetcar uses bytecode slow path`，在 OSR 解码时作为 `OsrBail`，含这两个指令的函数每次执行到它们都退回解释器。现在分别解码为独立操作，通过 helper 调用现有的 `setcar`/`setcdr`（保留 `CONSP` 检查、写屏障与返回新值语义），栈效应为弹出 `newval`、以返回值替换 `cell`；解释器路径、JIT 阈值和其它 opcode 不动。
+
+验收：JIT 下正常 `setcar`/`setcdr` 结果、20000 次热调用、类型错误经 `wrong-type-argument` 正确传播且 JIT 帧可继续、20000 次非局部 `throw`；五项 JIT 门；`compile`/`bytecode-assembly`/Seed 配对无回退。
+
 ### P-507：JIT 编译 `Bsave_restriction` 与 `Bsave_current_buffer`（2026-12-13）
 
 字节码 0o214（`save-restriction`）与 0o162（`save-current-buffer`）原先在 Tier 1/OSR 解码时作为 `OsrBail`，含这些形式的函数每次执行到它们都退回解释器。现在分别解码为独立操作，调用现有的 `save_restriction_save`/`record_unwind_protect(save_restriction_restore)` 与 `record_unwind_current_buffer` helper，保留精确的 specpdl 展开、非局部退出和 buffer/restriction 恢复语义；解释器路径、JIT 阈值和其它 opcode 不动。

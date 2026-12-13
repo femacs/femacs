@@ -38,8 +38,8 @@ use super::runtime::{
     H_ARITH_BIN, H_ARITH_UN, H_ASET, H_BUFFER_OP0, H_BUFFER_OP1, H_CALL_IC_FULL, H_CALL_IC_MISS,
     H_CALL_N, H_CALL_SELF, H_CAR_SLOW, H_CDR_SLOW, H_CMP_SLOW, H_CONCAT_N, H_CONS, H_EQ_SLOW,
     H_EQUAL, H_FSET_FN, H_GET_PROP, H_INSERT_N, H_LENGTH, H_LIST_N, H_MEMQ, H_NTH, H_SAFEPOINT,
-    H_SAVE_CURRENT_BUFFER, H_SAVE_EXCURSION, H_SAVE_RESTRICTION, H_SET_FN, H_SUBSTRING,
-    H_SWITCH_TARGET, H_SYMBOL_FUNCTION, H_SYMBOL_VALUE, H_UNBIND,
+    H_SAVE_CURRENT_BUFFER, H_SAVE_EXCURSION, H_SAVE_RESTRICTION, H_SET_FN, H_SETCAR, H_SETCDR,
+    H_SUBSTRING, H_SWITCH_TARGET, H_SYMBOL_FUNCTION, H_SYMBOL_VALUE, H_UNBIND,
     H_VARBIND, H_VARREF, H_VARSET, IC_KIND_DYN_LEAF, IC_KIND_EMPTY, IC_KIND_FIXNUM_AND, IC_KIND_FIXNUM_OR,
     IC_KIND_FIXNUM_XOR, IC_KIND_GENERIC, IC_OFF_DYN_ARG_SYM, IC_OFF_DYN_SYM_SLOT_PTR,
     IC_OFF_EXPECTED_CALLEE, IC_OFF_EXPECTED_EPOCH, IC_OFF_KIND, IC_OFF_LEAF_ENTRY,
@@ -69,6 +69,8 @@ enum BcOp {
     SaveExcursion,
     SaveCurrentBuffer,
     SaveRestriction,
+    Setcar,
+    Setcdr,
     Nth,
     Consp,
     Stringp,
@@ -138,6 +140,7 @@ impl BcOp {
             BcOp::SaveExcursion => (0, None),
             BcOp::SaveCurrentBuffer => (0, None),
             BcOp::SaveRestriction => (0, None),
+            BcOp::Setcar | BcOp::Setcdr => (-1, None),
             BcOp::Nth => (-1, None),
             BcOp::Consp | BcOp::Stringp | BcOp::Listp | BcOp::Not => (0, None),
             BcOp::Eq | BcOp::Memq => (-1, None),
@@ -208,6 +211,8 @@ impl BcOp {
             | BcOp::Quo
             | BcOp::Rem
             | BcOp::Switch(_)
+            | BcOp::Setcar
+            | BcOp::Setcdr
             | BcOp::Equal => 2,
             BcOp::Consp
             | BcOp::Stringp
@@ -432,13 +437,14 @@ fn decode_and_verify(
             0o211 => BcOp::Dup,
             0o212 => BcOp::SaveExcursion,
             0o214 => BcOp::SaveRestriction,
-            0o213 | 0o215..=0o221 | 0o223..=0o231 | 0o233..=0o241 | 0o244 | 0o247..=0o250
+            0o213 | 0o215..=0o221 | 0o223..=0o231 | 0o233..=0o237 | 0o244 | 0o247..=0o250
                 if allow_osr_bail =>
             {
                 BcOp::OsrBail(start_pc)
             }
             0o232 => BcOp::Equal,
-            0o240 => return Err("Bsetcar uses bytecode slow path".into()),
+            0o240 => BcOp::Setcar,
+            0o241 => BcOp::Setcdr,
             0o242 => BcOp::CarSafe,
             0o243 => BcOp::CdrSafe,
             0o245 => BcOp::Quo,
@@ -1722,6 +1728,28 @@ fn compile_body(
                     H_SAVE_RESTRICTION,
                 );
                 let _ = builder.ins().call_indirect(sig_ctx_1, fptr, &[ctx_val]);
+                let cont = builder.create_block();
+                check_unwind_or_deopt(&mut builder, cont, insn.next_pc, depth, None, true);
+            }
+            BcOp::Setcar | BcOp::Setcdr => {
+                let cell_slot = depth - 2;
+                let cell = builder.use_var(stack_vars[cell_slot]);
+                let newval = builder.use_var(stack_vars[cell_slot + 1]);
+                spill_live(depth, &mut builder);
+                let helper = match insn.op {
+                    BcOp::Setcar => H_SETCAR,
+                    _ => H_SETCDR,
+                };
+                let fptr =
+                    builder
+                        .ins()
+                        .load(types::I64, MemFlags::trusted(), helpers_val, helper);
+                let call = builder
+                    .ins()
+                    .call_indirect(sig_ctx_3, fptr, &[ctx_val, cell, newval]);
+                let res = builder.inst_results(call)[0];
+                builder.def_var(stack_vars[cell_slot], res);
+                depth -= 1;
                 let cont = builder.create_block();
                 check_unwind_or_deopt(&mut builder, cont, insn.next_pc, depth, None, true);
             }

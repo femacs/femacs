@@ -18,6 +18,12 @@
 
 ## 0. 总则
 
+### P-521：Rust 分派机制微基准（2026-12-13，诊断，无代码保留）
+
+GNU 参照的线程化分派是 `targets[256]` 计算跳转：`NEXT` 为 `goto *(targets[op = FETCH])`，每次 op 一次直接间接跳转，无调用/返回，也无 switch 边界检查。Rust 没有 label-as-value；可比的三种机制是 `ptrdiff_t` match、`u8` match、256 项函数指针表。
+
+同一 16-op 混合、40M op、best of 5 的隔离微基准：`match_usize 1.781 ns/op`、`match_u8 1.741`（-2.2%）、`fn_table 1.852`（+4.0%）。函数指针表每次 op 多一次间接调用和返回，抵消了表查找；`u8` match 只略优于 `ptrdiff_t` match。分派机制本身最多贡献约 0.04 ns/op，不能解释 `compile` 对 GNU 的 1.47×；P-520b 的 in-port `u8` 范围提示还因破坏当前 match 的代码生成而回退。结论：完整 handler 表重构不值得，P-03 的 switch 版保留；剩余差距在解释器主体/GC，不在分派。
+
 ### P-520：u8 分派表实验（2026-12-13，已回滚）
 
 GNU 参照的 `bytecode.c` 在 `__GNUC__ && !BYTE_CODE_SAFE && !BYTE_CODE_METER` 时定义 `BYTE_CODE_THREADED`：`targets[256]` 计算跳转，`NEXT` 为 `goto *(targets[op = FETCH])`，`FIRST` 为 `NEXT;`；回退路径是 `CASE(OP) case OP`、`NEXT break`、`FIRST switch (op)`、`CASE_DEFAULT case 255: default:`。本机 GNU 的 `system-configuration-options` 没有 `-DBYTE_CODE_SAFE`/`-DBYTE_CODE_METER`，源码默认 `BYTE_CODE_SAFE=false`、`BYTE_CODE_METER` 未定义，macOS Clang 定义 `__GNUC__`，故基准走线程化分派。

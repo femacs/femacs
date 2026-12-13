@@ -1085,58 +1085,55 @@ impl SafeJsonParser {
             || c == b'-' as c_int
     }
 
+    fn finish_literal(&mut self, suffix: &[u8]) {
+        if let JsonInputSource::Slice { bytes, .. } = &self.source {
+            let tail = &bytes[self.cursor..];
+            if tail.starts_with(suffix)
+                && !tail
+                    .get(suffix.len())
+                    .is_some_and(|&next| Self::is_token_char(next.into()))
+            {
+                self.cursor += suffix.len();
+                return;
+            }
+        }
+
+        // For buffer input and invalid literals, consume bytes individually so
+        // refilling the buffer and reporting the error position work as before.
+        for &expected in suffix {
+            if self.get_if_possible() != expected.into() {
+                self.signal_error(Qjson_parse_error());
+            }
+        }
+        let next = self.get_if_possible();
+        if Self::is_token_char(next) {
+            self.signal_error(Qjson_parse_error());
+        }
+        if next >= 0 {
+            self.put_back();
+        }
+    }
+
     fn parse_value(&mut self, c: c_int) -> Lisp_Object {
         match c as u8 {
-            b'{' => return self.parse_object(),
-            b'[' => return self.parse_array(),
-            b'"' => return self.parse_string(false, false),
-            b'0'..=b'9' | b'-' => return self.parse_number(c),
+            b'{' => self.parse_object(),
+            b'[' => self.parse_array(),
+            b'"' => self.parse_string(false, false),
+            b'0'..=b'9' | b'-' => self.parse_number(c),
             b't' => {
-                if self.get_if_possible() == b'r' as c_int
-                    && self.get_if_possible() == b'u' as c_int
-                    && self.get_if_possible() == b'e' as c_int
-                {
-                    let c2 = self.get_if_possible();
-                    if !Self::is_token_char(c2) {
-                        if c2 >= 0 {
-                            self.put_back();
-                        }
-                        return Qt();
-                    }
-                }
+                self.finish_literal(b"rue");
+                Qt()
             }
             b'f' => {
-                if self.get_if_possible() == b'a' as c_int
-                    && self.get_if_possible() == b'l' as c_int
-                    && self.get_if_possible() == b's' as c_int
-                    && self.get_if_possible() == b'e' as c_int
-                {
-                    let c2 = self.get_if_possible();
-                    if !Self::is_token_char(c2) {
-                        if c2 >= 0 {
-                            self.put_back();
-                        }
-                        return self.conf.false_object;
-                    }
-                }
+                self.finish_literal(b"alse");
+                self.conf.false_object
             }
             b'n' => {
-                if self.get_if_possible() == b'u' as c_int
-                    && self.get_if_possible() == b'l' as c_int
-                    && self.get_if_possible() == b'l' as c_int
-                {
-                    let c2 = self.get_if_possible();
-                    if !Self::is_token_char(c2) {
-                        if c2 >= 0 {
-                            self.put_back();
-                        }
-                        return self.conf.null_object;
-                    }
-                }
+                self.finish_literal(b"ull");
+                self.conf.null_object
             }
-            _ => {}
+            _ => self.signal_error(Qjson_parse_error()),
         }
-        self.signal_error(Qjson_parse_error());
     }
 
     fn parse(&mut self) -> Lisp_Object {

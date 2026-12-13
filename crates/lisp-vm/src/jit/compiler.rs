@@ -39,7 +39,8 @@ use super::runtime::{
     H_CALL_N, H_CALL_SELF, H_CAR_SLOW, H_CDR_SLOW, H_CMP_SLOW, H_CONCAT_N, H_CONS, H_EQ_SLOW,
     H_EQUAL, H_FSET_FN, H_GET_PROP, H_INSERT_N, H_LENGTH, H_LIST_N, H_MEMQ, H_NTH, H_SAFEPOINT,
     H_SAVE_CURRENT_BUFFER, H_SAVE_EXCURSION, H_SAVE_RESTRICTION, H_SET_FN, H_SETCAR, H_SETCDR,
-    H_SUBSTRING, H_SWITCH_TARGET, H_SYMBOL_FUNCTION, H_SYMBOL_VALUE, H_UNBIND,
+    H_NCONC, H_NREVERSE, H_SUBSTRING, H_SWITCH_TARGET, H_SYMBOL_FUNCTION, H_SYMBOL_VALUE,
+    H_UNBIND,
     H_VARBIND, H_VARREF, H_VARSET, IC_KIND_DYN_LEAF, IC_KIND_EMPTY, IC_KIND_FIXNUM_AND, IC_KIND_FIXNUM_OR,
     IC_KIND_FIXNUM_XOR, IC_KIND_GENERIC, IC_OFF_DYN_ARG_SYM, IC_OFF_DYN_SYM_SLOT_PTR,
     IC_OFF_EXPECTED_CALLEE, IC_OFF_EXPECTED_EPOCH, IC_OFF_KIND, IC_OFF_LEAF_ENTRY,
@@ -123,6 +124,8 @@ enum BcOp {
     Equal,
     CarSafe,
     CdrSafe,
+    Nreverse,
+    Nconc,
     StackSet(usize),
     DiscardN { count: usize, preserve_tos: bool },
     OsrBail(usize),
@@ -142,6 +145,8 @@ impl BcOp {
             BcOp::SaveRestriction => (0, None),
             BcOp::Setcar | BcOp::Setcdr => (-1, None),
             BcOp::Nth => (-1, None),
+            BcOp::Nreverse => (0, None),
+            BcOp::Nconc => (-1, None),
             BcOp::Consp | BcOp::Stringp | BcOp::Listp | BcOp::Not => (0, None),
             BcOp::Eq | BcOp::Memq => (-1, None),
             BcOp::Car | BcOp::Cdr | BcOp::CarSafe | BcOp::CdrSafe => (0, None),
@@ -213,11 +218,13 @@ impl BcOp {
             | BcOp::Switch(_)
             | BcOp::Setcar
             | BcOp::Setcdr
+            | BcOp::Nconc
             | BcOp::Equal => 2,
             BcOp::Consp
             | BcOp::Stringp
             | BcOp::Listp
             | BcOp::Not
+            | BcOp::Nreverse
             | BcOp::Car
             | BcOp::Cdr
             | BcOp::CarSafe
@@ -437,12 +444,14 @@ fn decode_and_verify(
             0o211 => BcOp::Dup,
             0o212 => BcOp::SaveExcursion,
             0o214 => BcOp::SaveRestriction,
-            0o213 | 0o215..=0o221 | 0o223..=0o231 | 0o233..=0o237 | 0o244 | 0o247..=0o250
+            0o213 | 0o215..=0o221 | 0o223..=0o231 | 0o233..=0o236 | 0o247..=0o250
                 if allow_osr_bail =>
             {
                 BcOp::OsrBail(start_pc)
             }
             0o232 => BcOp::Equal,
+            0o237 => BcOp::Nreverse,
+            0o244 => BcOp::Nconc,
             0o240 => BcOp::Setcar,
             0o241 => BcOp::Setcdr,
             0o242 => BcOp::CarSafe,
@@ -2745,6 +2754,51 @@ fn compile_body(
                 builder.switch_to_block(merge_blk);
                 let final_v = builder.block_params(merge_blk)[0];
                 push(&mut depth, &mut builder, final_v);
+            }
+            BcOp::Nreverse => {
+                let x = pop(&mut depth, &mut builder);
+                builder
+                    .ins()
+                    .store(MemFlags::trusted(), x, sp_slots_val, (depth * 8) as i32);
+                spill_live(depth, &mut builder);
+                let ptr = builder.ins().iadd_imm(sp_slots_val, (depth * 8) as i64);
+                let fptr =
+                    builder
+                        .ins()
+                        .load(types::I64, MemFlags::trusted(), helpers_val, H_NREVERSE);
+                let call = builder
+                    .ins()
+                    .call_indirect(sig_ctx_2, fptr, &[ctx_val, ptr]);
+                let res = builder.inst_results(call)[0];
+                let cont = builder.create_block();
+                check_unwind_or_deopt(&mut builder, cont, insn.next_pc, depth, Some(res), true);
+                push(&mut depth, &mut builder, res);
+            }
+            BcOp::Nconc => {
+                let b = pop(&mut depth, &mut builder);
+                let a = pop(&mut depth, &mut builder);
+                builder
+                    .ins()
+                    .store(MemFlags::trusted(), a, sp_slots_val, (depth * 8) as i32);
+                builder.ins().store(
+                    MemFlags::trusted(),
+                    b,
+                    sp_slots_val,
+                    ((depth + 1) * 8) as i32,
+                );
+                spill_live(depth, &mut builder);
+                let ptr = builder.ins().iadd_imm(sp_slots_val, (depth * 8) as i64);
+                let fptr =
+                    builder
+                        .ins()
+                        .load(types::I64, MemFlags::trusted(), helpers_val, H_NCONC);
+                let call = builder
+                    .ins()
+                    .call_indirect(sig_ctx_2, fptr, &[ctx_val, ptr]);
+                let res = builder.inst_results(call)[0];
+                let cont = builder.create_block();
+                check_unwind_or_deopt(&mut builder, cont, insn.next_pc, depth, Some(res), true);
+                push(&mut depth, &mut builder, res);
             }
             BcOp::Cons => {
                 spill_live(depth, &mut builder);

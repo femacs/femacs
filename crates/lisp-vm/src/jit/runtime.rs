@@ -197,6 +197,8 @@ pub struct JitHelperTable {
     pub save_restriction: unsafe extern "C" fn(*mut JitCallCtx) -> u64,
     pub setcar: unsafe extern "C" fn(*mut JitCallCtx, u64, u64) -> u64,
     pub setcdr: unsafe extern "C" fn(*mut JitCallCtx, u64, u64) -> u64,
+    pub nreverse: unsafe extern "C" fn(*mut JitCallCtx, *mut u64) -> u64,
+    pub nconc: unsafe extern "C" fn(*mut JitCallCtx, *mut u64) -> u64,
     pub call_n: unsafe extern "C" fn(*mut JitCallCtx, *mut u64, i64) -> u64,
     pub call_self: unsafe extern "C" fn(*mut JitCallCtx, *mut u64, i64) -> u64,
     pub call_ic_miss: unsafe extern "C" fn(*mut JitCallCtx, u64, *mut u64, i64) -> u64,
@@ -238,6 +240,8 @@ pub const H_SAVE_CURRENT_BUFFER: i32 = offset_of!(JitHelperTable, save_current_b
 pub const H_SAVE_RESTRICTION: i32 = offset_of!(JitHelperTable, save_restriction) as i32;
 pub const H_SETCAR: i32 = offset_of!(JitHelperTable, setcar) as i32;
 pub const H_SETCDR: i32 = offset_of!(JitHelperTable, setcdr) as i32;
+pub const H_NREVERSE: i32 = offset_of!(JitHelperTable, nreverse) as i32;
+pub const H_NCONC: i32 = offset_of!(JitHelperTable, nconc) as i32;
 pub const H_CALL_N: i32 = offset_of!(JitHelperTable, call_n) as i32;
 pub const H_CALL_SELF: i32 = offset_of!(JitHelperTable, call_self) as i32;
 pub const H_CALL_IC_MISS: i32 = offset_of!(JitHelperTable, call_ic_miss) as i32;
@@ -628,6 +632,26 @@ unsafe extern "C" fn helper_setcdr(ctx: *mut JitCallCtx, cell: u64, newval: u64)
     unsafe {
         guard_jit_call(ctx, || {
             crate::safe_data::setcdr(obj_from_u64(cell), obj_from_u64(newval))
+        })
+    }
+}
+
+unsafe extern "C" fn helper_nreverse(ctx: *mut JitCallCtx, slot: *mut u64) -> u64 {
+    // SAFETY: `slot` points at the caller's live stack word, which stays
+    // rooted while `Fnreverse` allocates.
+    unsafe {
+        guard_jit_call(ctx, || {
+            crate::common::Fnreverse(*(slot as *mut Lisp_Object))
+        })
+    }
+}
+
+unsafe extern "C" fn helper_nconc(ctx: *mut JitCallCtx, slots: *mut u64) -> u64 {
+    // SAFETY: `slots` points at two live stack words in the caller's frame.
+    unsafe {
+        guard_jit_call(ctx, || {
+            let args = core::slice::from_raw_parts_mut(slots as *mut Lisp_Object, 2);
+            crate::common::Fnconc_slice(args)
         })
     }
 }
@@ -1376,6 +1400,8 @@ static HELPER_TABLE: JitHelperTable = JitHelperTable {
     save_restriction: helper_save_restriction,
     setcar: helper_setcar,
     setcdr: helper_setcdr,
+    nreverse: helper_nreverse,
+    nconc: helper_nconc,
     call_n: helper_call_n,
     call_self: helper_call_self,
     call_ic_miss: helper_call_ic_miss,

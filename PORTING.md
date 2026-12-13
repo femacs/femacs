@@ -18,6 +18,12 @@
 
 ## 0. 总则
 
+### P-509：JIT 编译 `Bnreverse` 与 `Bnconc`（2026-12-13）
+
+字节码 0o237（`Bnreverse`）与 0o244（`Bnconc`）原先在 Tier 1 拒绝、在 OSR 解码时作为 `OsrBail`，`byte-compile-lapcode` 等列表操作密集的函数会因此退回解释器。现在分别解码为独立操作，通过现有 `Fnreverse`/`Fnconc` helper，并把操作数留在已扫描的 JIT 栈槽中，保留分配期间的 GC 根与 `nconc` 的破坏性/点对尾部语义。解释器路径、JIT 阈值和其它 opcode 不动。
+
+验收：JIT 下 `nreverse`/`nconc` 的结果、破坏性语义、nil/点对尾部、类型错误传播、20000 次热调用；五项 JIT 门；`compile`/`bytecode-assembly`/Seed 配对无回退。
+
 ### P-508：JIT 编译 `Bsetcar` 与 `Bsetcdr`（2026-12-13）
 
 字节码 0o240（`Bsetcar`）与 0o241（`Bsetcdr`）原先在 Tier 1 解码时直接报 `Bsetcar uses bytecode slow path`，在 OSR 解码时作为 `OsrBail`，含这两个指令的函数每次执行到它们都退回解释器。现在分别解码为独立操作，通过 helper 调用现有的 `setcar`/`setcdr`（保留 `CONSP` 检查、写屏障与返回新值语义），栈效应为弹出 `newval`、以返回值替换 `cell`；解释器路径、JIT 阈值和其它 opcode 不动。

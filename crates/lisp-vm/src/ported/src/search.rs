@@ -1363,9 +1363,9 @@ pub fn search_buffer_safe (
   trt: Lisp_Object,
   inverse_trt: Lisp_Object,
   posix: bool,
-) -> EMACS_INT {
+) -> (EMACS_INT, ptrdiff_t) {
   /* SAFETY: caller validated `STRINGP(string)` and `[BEGV, ZV]` bounds on `current_buffer`. */
-  unsafe { search_buffer (string, pos, pos_byte, lim, lim_byte, n, re, trt, inverse_trt, posix) }
+  unsafe { search_buffer_position (string, pos, pos_byte, lim, lim_byte, n, re, trt, inverse_trt, posix) }
 }
 
 pub fn search_regs_num_regs () -> ptrdiff_t {
@@ -1553,7 +1553,7 @@ static search_regs_1: VmGlobal<re_registers> = VmGlobal::<re_registers>::new (//
 unsafe fn search_buffer_re (string: Lisp_Object, pos: ptrdiff_t, pos_byte: ptrdiff_t,   // C 1157-1296
 			    lim: ptrdiff_t, lim_byte: ptrdiff_t, n: EMACS_INT,
 			    trt: Lisp_Object, inverse_trt: Lisp_Object, posix: bool)
-  -> EMACS_INT
+  -> (EMACS_INT, ptrdiff_t)
 {
   // SAFETY: low-level VM/OS subsystem boundary; caller upholds active Lisp thread ownership, tagged `Lisp_Object` / buffer pointer validity, and `NonLocalExit` error propagation.
   unsafe {
@@ -1646,7 +1646,7 @@ unsafe fn search_buffer_re (string: Lisp_Object, pos: ptrdiff_t, pos_byte: ptrdi
       else
 	{
 	  unbind_to (count, Qnil ());
-	  return n;
+	  return (n, -1);
 	}
       n += 1;
       maybe_quit ();
@@ -1694,13 +1694,13 @@ unsafe fn search_buffer_re (string: Lisp_Object, pos: ptrdiff_t, pos_byte: ptrdi
       else
 	{
 	  unbind_to (count, Qnil ());
-	  return 0 - n;
+	  return (0 - n, -1);
 	}
       n -= 1;
       maybe_quit ();
     }
   unbind_to (count, Qnil ());
-  return pos;
+  return (pos, pos_byte);
 
   }
 }
@@ -1709,7 +1709,7 @@ unsafe fn search_buffer_non_re (string: Lisp_Object, pos: ptrdiff_t,   // C 1298
 				pos_byte: ptrdiff_t, lim: ptrdiff_t, lim_byte: ptrdiff_t,
 				n: EMACS_INT, RE: bool, trt: Lisp_Object,
 				inverse_trt: Lisp_Object, posix: bool)
-  -> EMACS_INT
+  -> (EMACS_INT, ptrdiff_t)
 {
   // SAFETY: low-level VM/OS subsystem boundary; caller upholds active Lisp thread ownership, tagged `Lisp_Object` / buffer pointer validity, and `NonLocalExit` error propagation.
   unsafe {
@@ -1934,14 +1934,14 @@ unsafe fn search_buffer_non_re (string: Lisp_Object, pos: ptrdiff_t,   // C 1298
 		      set_search_regs (mbeg, len_byte);
 		      let res_char = BYTE_TO_CHAR (cur_b);
 		      SAFE_FREE! (sa_count, sa_mark);
-		      return res_char;
+		      return (res_char, cur_b);
 		    }
 		  maybe_quit ();
 		}
 	      else
 		{
 		  SAFE_FREE! (sa_count, sa_mark);
-		  return -rem;
+		  return (-rem, -1);
 		}
 	    }
 	}
@@ -1961,14 +1961,14 @@ unsafe fn search_buffer_non_re (string: Lisp_Object, pos: ptrdiff_t,   // C 1298
 		      set_search_regs (mbeg, len_byte);
 		      let res_char = BYTE_TO_CHAR (mbeg);
 		      SAFE_FREE! (sa_count, sa_mark);
-		      return res_char;
+		      return (res_char, mbeg);
 		    }
 		  maybe_quit ();
 		}
 	      else
 		{
 		  SAFE_FREE! (sa_count, sa_mark);
-		  return -rem;
+		  return (-rem, -1);
 		}
 	    }
 	}
@@ -1980,7 +1980,41 @@ unsafe fn search_buffer_non_re (string: Lisp_Object, pos: ptrdiff_t,   // C 1298
     else
       { simple_search (n, pat, raw_pattern_size, len_byte, trt, pos, pos_byte, lim, lim_byte) };
   SAFE_FREE! (sa_count, sa_mark);
-  return result;
+  return (result, -1);
+
+  }
+}
+
+/* P-501: the search's character position plus the byte position of that
+   same position when the executed path already computed it; -1 means the
+   caller must convert.  The reference's `search_buffer` returns only the
+   character position, and the safe wrapper then recomputed the byte
+   position through `set_point`.  */
+
+unsafe fn search_buffer_position (string: Lisp_Object, pos: ptrdiff_t,
+				  pos_byte: ptrdiff_t, lim: ptrdiff_t,
+				  lim_byte: ptrdiff_t, n: EMACS_INT, RE: bool,
+				  trt: Lisp_Object, inverse_trt: Lisp_Object,
+				  posix: bool)
+  -> (EMACS_INT, ptrdiff_t)
+{
+  // SAFETY: low-level VM/OS subsystem boundary; caller upholds active Lisp thread ownership, tagged `Lisp_Object` / buffer pointer validity, and `NonLocalExit` error propagation.
+  unsafe {
+  if (*running_asynch_code.as_mut_ptr ())
+    { save_search_regs (); }
+
+  /* Searching 0 times means don't move.  */
+  /* Null string is found at starting position.  */
+  if n == 0 || SCHARS (string) == 0
+    {
+      set_search_regs (pos_byte, 0);
+      return (pos, pos_byte);
+    }
+
+  if RE && !(trivial_regexp_p (string) && NILP ((*Vsearch_spaces_regexp.as_mut_ptr ())))
+    { search_buffer_re (string, pos, pos_byte, lim, lim_byte, n, trt, inverse_trt, posix) }
+  else
+    { search_buffer_non_re (string, pos, pos_byte, lim, lim_byte, n, RE, trt, inverse_trt, posix) }
 
   }
 }
@@ -2013,25 +2047,7 @@ pub unsafe extern "C-unwind" fn search_buffer (string: Lisp_Object, pos: ptrdiff
 {
   // SAFETY: low-level VM/OS subsystem boundary; caller upholds active Lisp thread ownership, tagged `Lisp_Object` / buffer pointer validity, and `NonLocalExit` error propagation.
   unsafe {
-  let mut pos = pos;
-
-  if (*running_asynch_code.as_mut_ptr ())
-    { save_search_regs (); }
-
-  /* Searching 0 times means don't move.  */
-  /* Null string is found at starting position.  */
-  if n == 0 || SCHARS (string) == 0
-    {
-      set_search_regs (pos_byte, 0);
-      return pos;
-    }
-
-  if RE && !(trivial_regexp_p (string) && NILP ((*Vsearch_spaces_regexp.as_mut_ptr ())))
-    { pos = search_buffer_re (string, pos, pos_byte, lim, lim_byte, n, trt, inverse_trt, posix); }
-  else
-    { pos = search_buffer_non_re (string, pos, pos_byte, lim, lim_byte, n, RE, trt, inverse_trt, posix); }
-
-  return pos;
+  search_buffer_position (string, pos, pos_byte, lim, lim_byte, n, RE, trt, inverse_trt, posix).0
 
   }
 }

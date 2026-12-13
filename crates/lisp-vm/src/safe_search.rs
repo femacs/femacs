@@ -56,7 +56,17 @@ pub fn search_command(
     set_char_table_extras(canon_tab, 2, eqv_tab);
 
     let fold = !NILP(Vcase_fold_search.get());
-    let np = crate::search::search_buffer_safe(
+    // Keep the existing point calculation for a one-byte range. If the
+    // search supplies a byte position for a multibyte range, check that
+    // callbacks from maybe_quit did not invalidate it.
+    let searched_buffer = (zv != zv_byte).then(|| {
+        (
+            current_buffer_object(),
+            current_buffer_chars_modiff(),
+            current_buffer_multibyte_p(),
+        )
+    });
+    let (np, np_byte) = crate::search::search_buffer_safe(
         string,
         pt,
         pt_byte,
@@ -85,7 +95,16 @@ pub fn search_command(
     let cur_begv = current_buffer_begv();
     let cur_zv = current_buffer_zv();
     eassert!(cur_begv <= np && np <= cur_zv);
-    SET_PT(np);
+    if np_byte > 0
+        && let Some((buffer, chars_modiff, multibyte)) = searched_buffer
+        && BASE_EQ(current_buffer_object(), buffer)
+        && current_buffer_chars_modiff() == chars_modiff
+        && current_buffer_multibyte_p() == multibyte
+    {
+        SET_PT_BOTH(np, np_byte);
+    } else {
+        SET_PT(np);
+    }
     make_fixnum(np)
 }
 

@@ -282,6 +282,41 @@ pub unsafe extern "C-unwind" fn buf_bytepos_to_charpos (b: *mut c_void, bytepos:
       return bytepos;
     }
 
+    /* P-504: with a readable gap, a request close to point is cheaper to
+       reach by walking the existing byte-length functions from PT than by
+       entering the Rope.  Distant positions and GAP_STALE keep the Rope
+       path below; the gap is never materialized for the scan.  */
+    if ((*(*b).text).bits & BUFFER_TEXT_ROPE_ACTIVE) != 0
+      && ((*(*b).text).bits & BUFFER_TEXT_GAP_STALE) == 0
+    {
+      let pt_byte: ptrdiff_t = BUF_PT_BYTE (b);
+      let diff: ptrdiff_t = bytepos - pt_byte;
+      let near_distance: ptrdiff_t = BYTECHAR_DISTANCE_INITIAL as ptrdiff_t;
+      if -near_distance <= diff && diff <= near_distance
+        {
+          eassert! (bytepos >= BUF_Z_BYTE! (b)
+                    || CHAR_HEAD_P (BUF_FETCH_BYTE (b, bytepos) as c_int));
+          let mut pos: ptrdiff_t = BUF_PT (b);
+          let mut pos_byte: ptrdiff_t = pt_byte;
+          while pos_byte < bytepos
+            {
+              pos_byte += buf_next_char_len (b, pos_byte) as ptrdiff_t;
+              pos += 1;
+            }
+          while pos_byte > bytepos
+            {
+              pos_byte -= buf_prev_char_len (b, pos_byte) as ptrdiff_t;
+              pos -= 1;
+            }
+          byte_char_debug_check! (b, pos, bytepos);
+          cached_buffer.set (b);
+          cached_modiff.set (BUF_MODIFF! (b));
+          cached_charpos.set (pos);
+          cached_bytepos.set (bytepos);
+          return pos;
+        }
+    }
+
     if ((*(*b).text).bits & (BUFFER_TEXT_ROPE_ACTIVE | BUFFER_TEXT_GAP_STALE)) != 0 {
       let rope = crate::rope::ensure_rope_synced (b);
       let cpos = rope.byte_to_char ((bytepos - BUF_BEG_BYTE (b)).max (0) as usize) as ptrdiff_t

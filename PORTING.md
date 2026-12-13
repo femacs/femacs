@@ -18,6 +18,16 @@
 
 ## 0. 总则
 
+### P-522：GNU threaded/switch 同源两臂在当前 compile 负载上的对照（2026-12-13，诊断，无代码保留）
+
+按 P-193 方法在隔离 out-of-tree 构建中重建同源 GNU `temacs`：默认臂走 `BYTE_CODE_THREADED` 计算跳转；只重编 `bytecode.o` 加 `-DBYTE_CODE_SAFE=1` 得到 switch 臂（该宏使 `BYTE_CODE_THREADED` 不成立）。两臂同一 `compile` 负载、同一 `EMACSLOADPATH`、交替 10 轮 × 2 组：
+
+- 第一组：threaded 中位 141.6 ms、switch 182.1 ms，threaded/switch **0.778**。
+- 第二组：threaded 142.4 ms、switch 207.2 ms，**0.687**。
+- 正常 GNU（最终验收参照）中位 125.2 ms；它带 dump/预载，绝对值不与 undumped `temacs` 直接比。
+
+结论：当前 `compile` 的派发形状贡献约 **22–31%**，P-193 的 `bc-loop` 2× 是紧循环上限。端口 switch match 在 P-193 已快于 C-switch（0.70–0.79×），因此 `compile` 对 threaded GNU 的 1.47× 主要是**构建臂差异**，剩余非派发差距约 1.14×（按 22% 因子）到 1.01×（按 31% 因子），在 1.15 内。Rust stable 无 computed goto；函数指针表微基准慢 4%（P-521），P-325 asm 热叶在真实 VM 上慢 1.4–2.4×，故安全 Rust 等价物不可得。P-03 影响：switch 版对 threaded GNU 有可量化劣势，但对 C-switch 更快；是否接受该臂差或走 nightly/asm 需用户决定。
+
 ### P-521：Rust 分派机制微基准（2026-12-13，诊断，无代码保留）
 
 GNU 参照的线程化分派是 `targets[256]` 计算跳转：`NEXT` 为 `goto *(targets[op = FETCH])`，每次 op 一次直接间接跳转，无调用/返回，也无 switch 边界检查。Rust 没有 label-as-value；可比的三种机制是 `ptrdiff_t` match、`u8` match、256 项函数指针表。

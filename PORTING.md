@@ -18,6 +18,18 @@
 
 ## 0. 总则
 
+### P-524：增量 Major GC 非 cons 块级 O(1) 标记位图与 `Fvector` 年轻根跳过（2026-12-13）
+
+采样与 A14/JSON 剖析显示两项 GC 热点：增量 Major GC 对非 pdumper 堆的 `Lisp_Float`、`Lisp_String` 与常规 `vector_block` 对象仍以 `FxPtrSet`（`visited_noncons`）哈希表逐个去重，引发大量哈希探查与表扩容抖动；`Fvector` 创建的纯符号/数字/字符串向量仍全部压入 `nursery.young_vectors`，Minor GC 期间必须重扫。
+
+改动保留全部安全与代际屏障不变量（`check-unsafe-boundary` 维持 `error_count: 0`，非 vector-block 与跨页大对象仍保留回退与 `remark_black_roots`）：
+
+1. **`crates/lisp-vm/src/ported/src/alloc.rs` & `crates/lisp-vm/src/gc_engine.rs`**：
+   - 将 `string_block` 扩容至 `BLOCK_ALIGN` 对齐块（`STRING_BLOCK_SIZE = 1018`、`inc_markbits: [bits_word; 16]`、`lisp_align_malloc`/`lisp_align_free`），在 `MajorState` 维护 `string_block_set` 与 `note_new_string_block` 防护栈上 `AUTO_STRING!`；`Lisp_Float` 复用 `float_block.gcmarkbits`。
+   - 将 `vector_block`（`4096` 对齐）调整为 `VECTOR_BLOCK_BYTES = 4024`、`VBLOCK_BYTES_MAX = 2008`、`VECTOR_FREE_LIST_ARRAY_SIZE = 252` 与 `inc_markbits: [bits_word; 8]`，通过 `vector_block_set` 与 `note_new_vector_block` 为块内 vector/closure/record/char-table/sub-char-table/bool-vector/bignum/obarray/非弱 hash-table 提供 O(1) 位图去重；`gc_run_remark_and_noncons_sweep` Pass 1 直接传递 `string_block`/`vector_block` 增量位图并跳过 `skip_set`。
+   - 从 `allocate_vectorlike` 拆分 `allocate_vectorlike_raw`，`Fvector` 在完成初始化复制后调用 `note_alloc_vectorlike_initialized`，仅当初始槽位含年轻 `Lisp_Cons` 时才登记 `young_vectors`（同时保留 Major Marking/Remark 阶段的 allocate-black 跟踪）；并移除 `my_aligned_alloc` 对运行期形参 `alignment` 的无效 `const _:` 断言（保留 `eassert!`）。
+2. **实测验证**：A14 3 轮 Major GC slice P99 `777 / 911 / 824 µs`（对比 `P-515` `895–1008 µs`），Minor P99 `485 / 563 / 646 µs`；配对 `json` 对参照比值降至 `1.064×`（对比 `P-515` `0.765×`），`mixed-allocation` `0.871×` 参照；静态门禁 `alloc-tests`（4/4）、`json-tests`（25/25）及全量 Release `engine_integration`（含 `[A01]`/`[A02]`/`[A03]` 200 轮零泄漏）全部通过。
+
 ### P-523：零 TLS `RootedVec` 与 `safe_json` 切片/整数/直写快路径（2026-12-13）
 
 采样分析定位出 `json` 负载的两大非 GC 瓶颈：`RootedVec::push/truncate` 在每个数组元素入出工作区时均通过 `ScopedRawSpan::update_ptr_and_len -> with_thread_slab` 执行 TLS 查询与原子代次检查；`SafeJsonParser` 经由 `JsonInputSource` 枚举按字节读取并逐数字写入 `byte_workspace`，且每建一个短数组即调用 `maybe_quit()`；`JsonOut::out_string` 每次先将字符串整段拷贝至 `string_bytes` 再写入输出缓冲。

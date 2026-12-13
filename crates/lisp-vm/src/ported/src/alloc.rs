@@ -1425,10 +1425,7 @@ unsafe fn my_aligned_alloc (alignment: size_t, size: size_t) -> *mut c_void
 {
   /* POSIX says the alignment must be a power-of-2 multiple of sizeof (void *).
      Verify this for all arguments this function is given.  */
-  const _: () = core::assert! (! (BLOCK_ALIGN % std::mem::size_of::<*mut c_void> () == 0)
-                       || ((BLOCK_ALIGN / std::mem::size_of::<*mut c_void> ())
-			   & (BLOCK_ALIGN / std::mem::size_of::<*mut c_void> () - 1)) == 0);
-  eassert! (alignment == BLOCK_ALIGN);
+  eassert! (alignment.is_power_of_two () && alignment >= std::mem::size_of::<*mut c_void> ());
 
   /* C 981 declares `void *p;` and lets `posix_memalign` write it.  Rust needs an initial value
      before the read (E0381), and the call writes it on every path that reads it.  */
@@ -1977,22 +1974,36 @@ const _: () = core::assert! (std::mem::size_of::<sblock> () == 16);
 
 /* Number of Lisp strings in a string_block structure.  */
 
-pub const STRING_BLOCK_SIZE: usize =
-  (MALLOC_SIZE_NEAR! (1024) as usize - std::mem::size_of::<*mut string_block> ())
-  / std::mem::size_of::<Lisp_String> ();
-const _: () = core::assert! (STRING_BLOCK_SIZE == 31);
+pub const STRING_BLOCK_SIZE: usize = 1018;
+pub const STRING_BLOCK_MARK_WORDS: usize = 16;
+const _: () = core::assert! (STRING_BLOCK_MARK_WORDS * (BITS_PER_BITS_WORD as usize) >= STRING_BLOCK_SIZE);
 
 /* Structure describing a block from which Lisp_String structures
-   are allocated.  */
+   are allocated (aligned to BLOCK_ALIGN for O(1) incremental mark bitmaps).  */
 
 #[repr(C)]
 pub struct string_block
 {
   /* Place `strings' first, to preserve alignment.  */
   pub strings: [Lisp_String; STRING_BLOCK_SIZE],
+  pub inc_markbits: [bits_word; STRING_BLOCK_MARK_WORDS],
   pub next: *mut string_block,
 }
-const _: () = core::assert! (std::mem::size_of::<string_block> () == 1000);
+const _: () = core::assert! (std::mem::size_of::<string_block> () <= BLOCK_BYTES);
+const _: () = core::assert! (std::mem::size_of::<Lisp_String> () == 32);
+
+macro_rules! STRING_BLOCK {
+  ($sptr:expr) => {
+    (($sptr as uintptr_t) & !(BLOCK_ALIGN as uintptr_t - 1)) as *mut string_block
+  };
+}
+
+macro_rules! STRING_INDEX {
+  ($sptr:expr) => {
+    ((($sptr as uintptr_t) & (BLOCK_ALIGN as uintptr_t - 1))
+     / std::mem::size_of::<Lisp_String> () as uintptr_t) as usize
+  };
+}
 
 /* Head and tail of the list of sblock structures holding Lisp string
    data.  We always allocate from current_sblock.  The NEXT pointers
@@ -2238,12 +2249,14 @@ unsafe fn allocate_string () -> *mut Lisp_String
      add all the Lisp_Strings in it to the free-list.  */
   if (*string_free_list.as_mut_ptr ()).is_null ()
     {
-      let b = lisp_malloc (std::mem::size_of::<string_block> () as ptrdiff_t, false,
-			   mem_type::MEM_TYPE_STRING) as *mut string_block;
+      let b = lisp_align_malloc (std::mem::size_of::<string_block> () as ptrdiff_t,
+				 mem_type::MEM_TYPE_STRING) as *mut string_block;
       let mut i: c_int;
 
+      (*b).inc_markbits = [0; STRING_BLOCK_MARK_WORDS];
       (*b).next = (*string_blocks.as_mut_ptr ());
       (*string_blocks.as_mut_ptr ()) = b;
+      crate::gc_engine::note_new_string_block (b as usize);
 
       i = STRING_BLOCK_SIZE as c_int - 1;
       while i >= 0
@@ -2503,7 +2516,8 @@ unsafe fn sweep_strings ()
       if nfree == STRING_BLOCK_SIZE as c_int
 	  && (*gcstat.as_mut_ptr ()).total_free_strings > STRING_BLOCK_SIZE as intptr_t
 	{
-	  lisp_free (b as *mut c_void);
+	  if !pdumper_object_p (b as *const c_void)
+	    { lisp_align_free (b as *mut c_void); }
 	  (*string_free_list.as_mut_ptr ()) = free_list_before;
 	}
       else
@@ -3638,9 +3652,14 @@ macro_rules! vroundup {
 
 /* Rounding helps to maintain alignment constraints if USE_LSB_TAG.  */
 
+pub const VECTOR_BLOCK_MARK_WORDS: usize = 8;
+
 pub const VECTOR_BLOCK_BYTES: isize =
-  VECTOR_BLOCK_SIZE as isize - vroundup_ct! (std::mem::size_of::<*mut c_void> () as isize);
-const _: () = core::assert! (VECTOR_BLOCK_BYTES == 4088);
+  VECTOR_BLOCK_SIZE as isize
+  - (VECTOR_BLOCK_MARK_WORDS * std::mem::size_of::<bits_word> ()) as isize
+  - vroundup_ct! (std::mem::size_of::<*mut c_void> () as isize);
+const _: () = core::assert! (VECTOR_BLOCK_BYTES == 4024);
+const _: () = core::assert! (VECTOR_BLOCK_MARK_WORDS * (BITS_PER_BITS_WORD as usize) * (roundup_size as usize) >= VECTOR_BLOCK_BYTES as usize);
 
 /* The current code expects to be able to represent an unused block by
    a single PVEC_FREE object, whose size is limited by the header word.
@@ -3657,14 +3676,14 @@ const _: () = core::assert! (VBLOCK_BYTES_MIN == 16);
 /* Size of the largest vector allocated from block.  */
 
 pub const VBLOCK_BYTES_MAX: isize = vroundup_ct! ((VECTOR_BLOCK_BYTES / 2) - word_size);
-const _: () = core::assert! (VBLOCK_BYTES_MAX == 2040);
+const _: () = core::assert! (VBLOCK_BYTES_MAX == 2008);
 
 /* We maintain one free list for each possible block-allocated
    vector size, one for blocks one word bigger,
    and one for all free vectors larger than that.  */
 pub const VECTOR_FREE_LIST_ARRAY_SIZE: isize =
   (VBLOCK_BYTES_MAX - VBLOCK_BYTES_MIN) / roundup_size + 1 + 2;
-const _: () = core::assert! (VECTOR_FREE_LIST_ARRAY_SIZE == 256);
+const _: () = core::assert! (VECTOR_FREE_LIST_ARRAY_SIZE == 252);
 
 /* Common shortcut to advance vector pointer over a block data.  */
 
@@ -3725,9 +3744,11 @@ unsafe fn large_vector_vec (p: *mut large_vector) -> *mut Lisp_Vector
 pub struct vector_block
 {
   pub data: [c_char; VECTOR_BLOCK_BYTES as usize],
+  pub inc_markbits: [bits_word; VECTOR_BLOCK_MARK_WORDS],
   pub next: *mut vector_block,
 }
 const _: () = core::assert! (std::mem::size_of::<vector_block> () == 4096);
+const _: () = core::assert! (std::mem::offset_of! (vector_block, inc_markbits) == 4024);
 const _: () = core::assert! (std::mem::offset_of! (vector_block, next) == 4088);
 
 /* Chain of vector blocks.  */
@@ -3798,7 +3819,12 @@ unsafe fn allocate_vector_block () -> *mut vector_block
 {
   // SAFETY: VM GC heap, tagged `Lisp_Object` layout, or conservative stack/alloca boundary; executed on the owning Lisp thread under the VM global lock with valid object/block pointers.
   unsafe {
-  let block = xmalloc (std::mem::size_of::<vector_block> ()) as *mut vector_block;
+  let block = aligned_alloc! (VECTOR_BLOCK_SIZE as usize,
+			      std::mem::size_of::<vector_block> ()) as *mut vector_block;
+  if block.is_null ()
+    { memory_full (std::mem::size_of::<vector_block> ()); }
+
+  (*block).inc_markbits = [0; VECTOR_BLOCK_MARK_WORDS];
 
   /* C 2944-2948 (`#ifndef GC_MALLOC_CHECK`) is live.  */
   mem_insert (std::ptr::addr_of_mut! ((*block).data) as *mut c_void,
@@ -3808,6 +3834,7 @@ unsafe fn allocate_vector_block () -> *mut vector_block
 
   (*block).next = (*vector_blocks.as_mut_ptr ());
   (*vector_blocks.as_mut_ptr ()) = block;
+  crate::gc_engine::note_new_vector_block (block as usize);
   return block;
 
   }
@@ -4334,7 +4361,7 @@ const _: () = core::assert! (VECTOR_ELTS_MAX == 1152921504606846973);
    at most VECTOR_ELTS_MAX.  */
 
 #[inline(always)]
-unsafe fn allocate_vectorlike (len: ptrdiff_t, clearit: bool) -> *mut Lisp_Vector
+unsafe fn allocate_vectorlike_raw (len: ptrdiff_t, clearit: bool) -> *mut Lisp_Vector
 {
   // SAFETY: VM GC heap, tagged `Lisp_Object` layout, or conservative stack/alloca boundary; executed on the owning Lisp thread under the VM global lock with valid object/block pointers.
   unsafe {
@@ -4367,10 +4394,18 @@ unsafe fn allocate_vectorlike (len: ptrdiff_t, clearit: bool) -> *mut Lisp_Vecto
 
   tally_consing (nbytes);
   (*vector_cells_consed.as_mut_ptr ()) += len;
-  crate::gc_engine::note_alloc_vectorlike (p);
-
   return p;
+  }
+}
 
+#[inline(always)]
+unsafe fn allocate_vectorlike (len: ptrdiff_t, clearit: bool) -> *mut Lisp_Vector
+{
+  // SAFETY: VM GC heap, tagged `Lisp_Object` layout, or conservative stack/alloca boundary; executed on the owning Lisp thread under the VM global lock with valid object/block pointers.
+  unsafe {
+  let p = allocate_vectorlike_raw (len, clearit);
+  crate::gc_engine::note_alloc_vectorlike (p);
+  return p;
   }
 }
 
@@ -4541,10 +4576,15 @@ DEFUN! ("vector", Fvector, Svector, 0, MANY, 0,
        doc: "Return a newly created vector with specified arguments as elements.\nAllows any number of arguments, including zero.\nusage: (vector &rest OBJECTS)  ",
        (nargs: isize, args: *mut Lisp_Object),
        {
-  let val: Lisp_Object = make_uninit_vector (nargs);
-  let p: *mut Lisp_Vector = XVECTOR (val);
+  if nargs == 0
+    { return *zero_vector.as_mut_ptr (); }
+  if VECTOR_ELTS_MAX < nargs
+    { memory_full_up (); }
+  let p: *mut Lisp_Vector = allocate_vectorlike_raw (nargs, false);
+  (*p).header.size = nargs;
   std::ptr::copy_nonoverlapping (args, (*p).contents.as_mut_ptr (), nargs as usize);
-  return val;
+  crate::gc_engine::note_alloc_vectorlike_initialized (p, args, nargs);
+  return make_lisp_ptr (p as *mut c_void, Lisp_Type::Lisp_Vectorlike);
 });
 
 DEFUN! ("make-byte-code", Fmake_byte_code, Smake_byte_code, 4, MANY, 0,
@@ -10223,12 +10263,14 @@ pub(crate) fn teardown_isolate_heap ()
       lv = next;
     }
 
-    // 4. String blocks & string data blocks (`lisp_malloc`).
+    // 4. String blocks (`lisp_align_malloc`) & string data blocks (`lisp_malloc`).
     let mut stb = *string_blocks.as_ptr ();
     *string_blocks.as_mut_ptr () = std::ptr::null_mut ();
     while !stb.is_null () {
       let next = (*stb).next;
-      lisp_free (stb as *mut c_void);
+      if !pdumper_object_p (stb as *const c_void) {
+        lisp_align_free (stb as *mut c_void);
+      }
       stb = next;
     }
 
@@ -10362,6 +10404,130 @@ pub(crate) unsafe fn gc_unregister_nursery_block (ptr: *mut c_void) {
     {
       mem_delete (node);
     }
+  }
+}
+
+/// Clear `float_block.gcmarkbits` across all non-pdumper float blocks before or after incremental major marking.
+pub(crate) unsafe fn gc_clear_all_float_markbits () {
+  // SAFETY: VM lock held during single-threaded safepoint.
+  unsafe {
+    let mut fblk = *float_block.as_mut_ptr ();
+    while !fblk.is_null () {
+      let next = (*fblk).next;
+      if !pdumper_object_p (fblk as *const c_void) {
+        (*fblk).gcmarkbits.fill (0);
+      }
+      fblk = next;
+    }
+  }
+}
+
+/// Test-and-set mark bit in `float_block.gcmarkbits`; returns `true` if ALREADY marked.
+#[inline(always)]
+pub(crate) unsafe fn gc_test_and_set_float_mark (f: *mut Lisp_Float) -> bool {
+  // SAFETY: `f` is a non-pdumper heap `Lisp_Float` inside an aligned `float_block`.
+  unsafe {
+    if XFLOAT_MARKED_P! (f) {
+      return true;
+    }
+    XFLOAT_MARK! (f);
+    false
+  }
+}
+
+/// Zero `string_block.inc_markbits` across all non-pdumper blocks and register them in `set`.
+pub(crate) unsafe fn gc_prepare_string_blocks_for_major (set: &mut crate::gc_engine::FxPtrSet) {
+  // SAFETY: VM lock held during single-threaded safepoint.
+  unsafe {
+    let mut sb = *string_blocks.as_mut_ptr ();
+    while !sb.is_null () {
+      if !pdumper_object_p (sb as *const c_void) {
+        (*sb).inc_markbits.fill (0);
+        let _ = set.insert (sb as usize);
+      }
+      sb = (*sb).next;
+    }
+  }
+}
+
+/// Clear incremental mark bitmaps on all non-pdumper `string_block`s.
+pub(crate) unsafe fn gc_clear_all_string_inc_markbits () {
+  // SAFETY: VM lock held during single-threaded safepoint.
+  unsafe {
+    let mut sb = *string_blocks.as_mut_ptr ();
+    while !sb.is_null () {
+      if !pdumper_object_p (sb as *const c_void) {
+        (*sb).inc_markbits.fill (0);
+      }
+      sb = (*sb).next;
+    }
+  }
+}
+
+/// Test-and-set incremental mark bit for a non-pdumper `Lisp_String` inside `string_block`.
+#[inline(always)]
+pub(crate) unsafe fn gc_test_and_set_string_inc_mark (s: *mut Lisp_String) -> bool {
+  // SAFETY: `s` is a non-pdumper heap `Lisp_String` allocated in an aligned `string_block`.
+  unsafe {
+    let b = STRING_BLOCK! (s);
+    let idx = STRING_INDEX! (s);
+    let word = idx / (BITS_PER_BITS_WORD as usize);
+    let mask: bits_word = (1 as bits_word) << (idx % (BITS_PER_BITS_WORD as usize));
+    if ((*b).inc_markbits[word] & mask) != 0 {
+      return true;
+    }
+    (*b).inc_markbits[word] |= mask;
+    false
+  }
+}
+
+/// Zero `vector_block.inc_markbits` across all non-pdumper blocks and register them in `set`.
+pub(crate) unsafe fn gc_prepare_vector_blocks_for_major (set: &mut crate::gc_engine::FxPtrSet) {
+  // SAFETY: VM lock held during single-threaded safepoint.
+  unsafe {
+    let mut vb = *vector_blocks.as_mut_ptr ();
+    while !vb.is_null () {
+      if !pdumper_object_p (vb as *const c_void) {
+        (*vb).inc_markbits.fill (0);
+        let _ = set.insert (vb as usize);
+      }
+      vb = (*vb).next;
+    }
+  }
+}
+
+/// Clear `vector_block.inc_markbits` on abort before full GC.
+pub(crate) unsafe fn gc_clear_all_vector_inc_markbits () {
+  // SAFETY: VM lock held during single-threaded safepoint.
+  unsafe {
+    let mut vb = *vector_blocks.as_mut_ptr ();
+    while !vb.is_null () {
+      if !pdumper_object_p (vb as *const c_void) {
+        (*vb).inc_markbits.fill (0);
+      }
+      vb = (*vb).next;
+    }
+  }
+}
+
+/// Test-and-set incremental mark bit for a vector inside a `4096`-aligned `vector_block`.
+#[inline(always)]
+pub(crate) unsafe fn gc_test_and_set_vector_block_mark (
+  blk_addr: usize,
+  vec: *mut Lisp_Vector,
+) -> bool {
+  // SAFETY: Caller verified `blk_addr` belongs to active `vector_block`s and `vec` starts at an
+  // 8-byte aligned offset within that block.
+  unsafe {
+    let slot = ((vec as usize) & (VECTOR_BLOCK_SIZE as usize - 1)) >> 3;
+    let word = slot / (BITS_PER_BITS_WORD as usize);
+    let mask: bits_word = (1 as bits_word) << (slot % (BITS_PER_BITS_WORD as usize));
+    let blk = blk_addr as *mut vector_block;
+    if ((*blk).inc_markbits[word] & mask) != 0 {
+      return true;
+    }
+    (*blk).inc_markbits[word] |= mask;
+    false
   }
 }
 
@@ -10591,8 +10757,74 @@ pub(crate) unsafe fn gc_run_remark_and_noncons_sweep (
       let _ = skip_set.insert (o as usize);
     }
 
-    // Pass 1: Mark already-traced non-pdumper heap objects in `visited` directly without
-    // re-pushing child slots, skipping `skip_set` so Pass 2 traces newly populated slots.
+    // Pass 1: Transfer O(1) incremental mark bits from aligned `string_block`s and
+    // `vector_block`s directly without re-pushing child slots, plus remaining `visited` objects,
+    // skipping `skip_set` so Pass 2 traces newly populated/remark slots cleanly.
+    let mut sb = *string_blocks.as_mut_ptr ();
+    while !sb.is_null () {
+      if !pdumper_object_p (sb as *const c_void) {
+        for word_idx in 0..STRING_BLOCK_MARK_WORDS {
+          let mut w = (*sb).inc_markbits[word_idx];
+          if w == 0 {
+            continue;
+          }
+          (*sb).inc_markbits[word_idx] = 0;
+          while w != 0 {
+            let bit = w.trailing_zeros () as usize;
+            w &= w - 1;
+            let s_idx = word_idx * (BITS_PER_BITS_WORD as usize) + bit;
+            if s_idx < STRING_BLOCK_SIZE {
+              let ptr = &raw mut (*sb).strings[s_idx];
+              if !(*ptr).u.s.data.is_null () {
+                if (*ptr).u.s.intervals.is_null () {
+                  XMARK_STRING! (ptr);
+                } else {
+                  let sobj = make_lisp_ptr (ptr as *mut c_void, Lisp_Type::Lisp_String);
+                  if !skip_set.contains (sobj as usize) {
+                    mark_object (sobj);
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+      sb = (*sb).next;
+    }
+
+    let mut vb = *vector_blocks.as_mut_ptr ();
+    while !vb.is_null () {
+      if !pdumper_object_p (vb as *const c_void) {
+        for word_idx in 0..VECTOR_BLOCK_MARK_WORDS {
+          let mut w = (*vb).inc_markbits[word_idx];
+          if w == 0 {
+            continue;
+          }
+          (*vb).inc_markbits[word_idx] = 0;
+          while w != 0 {
+            let bit = w.trailing_zeros () as usize;
+            w &= w - 1;
+            let slot = word_idx * (BITS_PER_BITS_WORD as usize) + bit;
+            if slot * 8 < VECTOR_BLOCK_BYTES as usize {
+              let ptr = (vb as *mut u8).add (slot * 8) as *mut Lisp_Vector;
+              let vobj = make_lisp_ptr (ptr as *mut c_void, Lisp_Type::Lisp_Vectorlike);
+              if !skip_set.contains (vobj as usize) {
+                let sz = (*ptr).header.size;
+                if (sz & PSEUDOVECTOR_FLAG) != 0
+                  && PSEUDOVECTOR_TYPE (ptr) == pvec_type::PVEC_BOOL_VECTOR
+                {
+                  XMARK_VECTOR! (ptr);
+                } else {
+                  set_vector_marked (ptr);
+                }
+              }
+            }
+          }
+        }
+      }
+      vb = (*vb).next;
+    }
+
     for raw_obj in visited.iter () {
       if skip_set.contains (raw_obj) {
         continue;

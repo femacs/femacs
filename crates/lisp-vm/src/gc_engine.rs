@@ -315,6 +315,8 @@ unsafe fn sync_nursery_fast_list_to_state(gc: &mut IsolateGcState) {
 struct MajorState {
     gray_stack: Vec<Lisp_Object>,
     visited_noncons: FxPtrSet,
+    string_block_set: FxPtrSet,
+    vector_block_set: FxPtrSet,
     remark_black_roots: Vec<Lisp_Object>,
     new_allocs_in_marking: Vec<Lisp_Object>,
     major_seed_active: bool,
@@ -335,6 +337,8 @@ impl MajorState {
         Self {
             gray_stack: Vec::new(),
             visited_noncons: FxPtrSet::new(),
+            string_block_set: FxPtrSet::new(),
+            vector_block_set: FxPtrSet::new(),
             remark_black_roots: Vec::new(),
             new_allocs_in_marking: Vec::new(),
             major_seed_active: false,
@@ -1081,6 +1085,38 @@ pub fn note_raw_cons_escape(cell: Lisp_Object) {
     }
 }
 
+/// Track newly allocated `string_block` during incremental major marking.
+#[inline]
+pub(crate) fn note_new_string_block(blk_addr: usize) {
+    if blk_addr == 0 {
+        return;
+    }
+    // SAFETY: Short-scoped access to active isolate's GC state on owning Lisp thread.
+    unsafe {
+        let gc = &mut *current_gc_ptr();
+        let p = gc.major_phase;
+        if p == MajorGcPhase::Marking as u8 || p == MajorGcPhase::Remark as u8 {
+            let _ = gc.major.string_block_set.insert(blk_addr);
+        }
+    }
+}
+
+/// Track newly allocated `vector_block` during incremental major marking.
+#[inline]
+pub(crate) fn note_new_vector_block(blk_addr: usize) {
+    if blk_addr == 0 {
+        return;
+    }
+    // SAFETY: Short-scoped access to active isolate's GC state on owning Lisp thread.
+    unsafe {
+        let gc = &mut *current_gc_ptr();
+        let p = gc.major_phase;
+        if p == MajorGcPhase::Marking as u8 || p == MajorGcPhase::Remark as u8 {
+            let _ = gc.major.vector_block_set.insert(blk_addr);
+        }
+    }
+}
+
 /// Track newly allocated `Lisp_Vector` / pseudovector for nursery minor roots and allocate-black.
 #[inline(always)]
 pub fn note_alloc_vectorlike(v: *mut Lisp_Vector) {
@@ -1095,6 +1131,43 @@ pub fn note_alloc_vectorlike(v: *mut Lisp_Vector) {
             gc.nursery.new_young_vectors += 1;
             if gc.nursery.new_young_vectors >= MINOR_TRIGGER_NEW_VECTORS {
                 gc.minor_pending = true;
+            }
+        }
+        let p = gc.major_phase;
+        if p == MajorGcPhase::Marking as u8 || p == MajorGcPhase::Remark as u8 {
+            let obj = make_lisp_ptr(v as *mut c_void, Lisp_Type::Lisp_Vectorlike);
+            gc.major.new_allocs_in_marking.push(obj);
+        }
+    }
+}
+
+/// Track newly allocated `Lisp_Vector` whose `slots[0..len]` are already initialized.
+/// Skips `young_vectors` unless at least one initialized element points into the nursery.
+#[inline(always)]
+pub unsafe fn note_alloc_vectorlike_initialized(
+    v: *mut Lisp_Vector,
+    slots: *const Lisp_Object,
+    len: ptrdiff_t,
+) {
+    if v.is_null() {
+        return;
+    }
+    // SAFETY: Short-scoped access to active isolate's GC state; caller ensures `slots[0..len]` is valid.
+    unsafe {
+        let gc = &mut *current_gc_ptr();
+        if gc.nursery.initialized {
+            let base = gc.nursery.base;
+            if base != 0 && len > 0 {
+                let slice = core::slice::from_raw_parts(slots, len as usize);
+                if slice.iter().any(|&elt| {
+                    CONSP(elt) && (elt as usize).wrapping_sub(base) < NURSERY_SPAN_BYTES
+                }) {
+                    gc.nursery.young_vectors.push(v as usize);
+                    gc.nursery.new_young_vectors += 1;
+                    if gc.nursery.new_young_vectors >= MINOR_TRIGGER_NEW_VECTORS {
+                        gc.minor_pending = true;
+                    }
+                }
             }
         }
         let p = gc.major_phase;
@@ -1673,6 +1746,7 @@ unsafe fn start_incremental_major() {
         block_input();
         *gc_in_progress.as_mut_ptr() = true;
         crate::alloc::gc_clear_all_cons_markbits();
+        crate::alloc::gc_clear_all_float_markbits();
         pdumper_clear_current_marks_only();
         {
             let gc = &mut *current_gc_ptr();
@@ -1695,6 +1769,10 @@ unsafe fn start_incremental_major() {
             }
             gc.major.gray_stack.clear();
             gc.major.visited_noncons.clear();
+            gc.major.string_block_set.clear();
+            crate::alloc::gc_prepare_string_blocks_for_major(&mut gc.major.string_block_set);
+            gc.major.vector_block_set.clear();
+            crate::alloc::gc_prepare_vector_blocks_for_major(&mut gc.major.vector_block_set);
             gc.major.remark_black_roots.clear();
             gc.major.new_allocs_in_marking.clear();
             gc.major.major_seed_active = true;
@@ -1892,14 +1970,28 @@ unsafe fn step_major_mark_slice() {
                                     }
                                 }
                             }
-                        } else if gc.major.visited_noncons.insert(obj as usize) {
+                        } else {
+                            let blk_addr = (vec as usize) & !(crate::alloc::VECTOR_BLOCK_SIZE as usize - 1);
+                            let in_vblock = (vec as usize).is_multiple_of(8)
+                                && gc.major.vector_block_set.contains(blk_addr);
                             if (sz & PSEUDOVECTOR_FLAG) == 0 {
-                                if sz > 1_000_000 {
-                                    gc.major.remark_black_roots.push(obj);
-                                } else if sz > 0 {
-                                    let contents = fam_base(core::ptr::addr_of_mut!((*vec).contents));
-                                    for i in 0..sz {
-                                        gc.major.gray_stack.push(*contents.offset(i));
+                                if sz <= 1_000_000 && in_vblock {
+                                    if !crate::alloc::gc_test_and_set_vector_block_mark(blk_addr, vec)
+                                        && sz > 0
+                                    {
+                                        let contents = fam_base(core::ptr::addr_of_mut!((*vec).contents));
+                                        for i in 0..sz {
+                                            gc.major.gray_stack.push(*contents.offset(i));
+                                        }
+                                    }
+                                } else if gc.major.visited_noncons.insert(obj as usize) {
+                                    if sz > 1_000_000 {
+                                        gc.major.remark_black_roots.push(obj);
+                                    } else if sz > 0 {
+                                        let contents = fam_base(core::ptr::addr_of_mut!((*vec).contents));
+                                        for i in 0..sz {
+                                            gc.major.gray_stack.push(*contents.offset(i));
+                                        }
                                     }
                                 }
                             } else {
@@ -1909,44 +2001,77 @@ unsafe fn step_major_mark_slice() {
                                     pvec_type::PVEC_CLOSURE
                                     | pvec_type::PVEC_RECORD
                                     | pvec_type::PVEC_CHAR_TABLE => {
-                                        if nslots > 1_000_000 {
-                                            gc.major.remark_black_roots.push(obj);
-                                        } else if nslots > 0 {
-                                            let contents =
-                                                fam_base(core::ptr::addr_of_mut!((*vec).contents));
-                                            for i in 0..nslots {
-                                                gc.major.gray_stack.push(*contents.offset(i));
+                                        if nslots <= 1_000_000 && in_vblock {
+                                            if !crate::alloc::gc_test_and_set_vector_block_mark(blk_addr, vec)
+                                                && nslots > 0
+                                            {
+                                                let contents = fam_base(core::ptr::addr_of_mut!((*vec).contents));
+                                                for i in 0..nslots {
+                                                    gc.major.gray_stack.push(*contents.offset(i));
+                                                }
+                                            }
+                                        } else if gc.major.visited_noncons.insert(obj as usize) {
+                                            if nslots > 1_000_000 {
+                                                gc.major.remark_black_roots.push(obj);
+                                            } else if nslots > 0 {
+                                                let contents = fam_base(core::ptr::addr_of_mut!((*vec).contents));
+                                                for i in 0..nslots {
+                                                    gc.major.gray_stack.push(*contents.offset(i));
+                                                }
                                             }
                                         }
                                     }
                                     pvec_type::PVEC_SUB_CHAR_TABLE => {
                                         let start = SUB_CHAR_TABLE_OFFSET as isize;
-                                        if nslots > 1_000_000 {
-                                            gc.major.remark_black_roots.push(obj);
-                                        } else if nslots > start {
-                                            let contents =
-                                                fam_base(core::ptr::addr_of_mut!((*vec).contents));
-                                            for i in start..nslots {
-                                                gc.major.gray_stack.push(*contents.offset(i));
+                                        if nslots <= 1_000_000 && in_vblock {
+                                            if !crate::alloc::gc_test_and_set_vector_block_mark(blk_addr, vec)
+                                                && nslots > start
+                                            {
+                                                let contents = fam_base(core::ptr::addr_of_mut!((*vec).contents));
+                                                for i in start..nslots {
+                                                    gc.major.gray_stack.push(*contents.offset(i));
+                                                }
+                                            }
+                                        } else if gc.major.visited_noncons.insert(obj as usize) {
+                                            if nslots > 1_000_000 {
+                                                gc.major.remark_black_roots.push(obj);
+                                            } else if nslots > start {
+                                                let contents = fam_base(core::ptr::addr_of_mut!((*vec).contents));
+                                                for i in start..nslots {
+                                                    gc.major.gray_stack.push(*contents.offset(i));
+                                                }
                                             }
                                         }
                                     }
-                                    pvec_type::PVEC_BOOL_VECTOR | pvec_type::PVEC_BIGNUM => {}
+                                    pvec_type::PVEC_BOOL_VECTOR | pvec_type::PVEC_BIGNUM => {
+                                        if in_vblock {
+                                            let _ = crate::alloc::gc_test_and_set_vector_block_mark(blk_addr, vec);
+                                        } else {
+                                            let _ = gc.major.visited_noncons.insert(obj as usize);
+                                        }
+                                    }
                                     pvec_type::PVEC_SUBR => {
                                         #[cfg(feature = "have_native_comp")]
-                                        {
+                                        if gc.major.visited_noncons.insert(obj as usize) {
                                             gc.major.remark_black_roots.push(obj);
                                         }
                                     }
                                     pvec_type::PVEC_OBARRAY => {
-                                        let ob = vec as *mut Lisp_Obarray;
-                                        let nbuckets = obarray_size(ob);
-                                        let buckets = (*ob).buckets;
-                                        if !buckets.is_null() {
-                                            for i in 0..nbuckets {
-                                                let sym = *buckets.offset(i);
-                                                if !NILP(sym) {
-                                                    gc.major.gray_stack.push(sym);
+                                        let newly_marked = if in_vblock {
+                                            !crate::alloc::gc_test_and_set_vector_block_mark(blk_addr, vec)
+                                        } else {
+                                            gc.major.visited_noncons.insert(obj as usize)
+                                        };
+                                        if newly_marked {
+                                            let ob = vec as *mut Lisp_Obarray;
+                                            let nbuckets = obarray_size(ob);
+                                            let buckets = (*ob).buckets;
+                                            if !buckets.is_null() {
+                                                for i in 0..nbuckets {
+                                                    let sym = *buckets.offset(i);
+                                                    if !NILP(sym) {
+                                                        gc.major.gray_stack.push(sym);
+                                                    }
                                                 }
                                             }
                                         }
@@ -1954,7 +2079,12 @@ unsafe fn step_major_mark_slice() {
                                     pvec_type::PVEC_HASH_TABLE => {
                                         let h = vec as *mut Lisp_Hash_Table;
                                         if ((*h).bits & HASH_WEAKNESS_MASK) == Weak_None as u8 {
-                                            if !(*h).key_and_value.is_null() {
+                                            let newly_marked = if in_vblock {
+                                                !crate::alloc::gc_test_and_set_vector_block_mark(blk_addr, vec)
+                                            } else {
+                                                gc.major.visited_noncons.insert(obj as usize)
+                                            };
+                                            if newly_marked && !(*h).key_and_value.is_null() {
                                                 let slots = 2 * (*h).table_size as isize;
                                                 for i in 0..slots {
                                                     let v = *(*h).key_and_value.offset(i);
@@ -1963,12 +2093,14 @@ unsafe fn step_major_mark_slice() {
                                                     }
                                                 }
                                             }
-                                        } else {
+                                        } else if gc.major.visited_noncons.insert(obj as usize) {
                                             gc.major.remark_black_roots.push(obj);
                                         }
                                     }
                                     _ => {
-                                        gc.major.remark_black_roots.push(obj);
+                                        if gc.major.visited_noncons.insert(obj as usize) {
+                                            gc.major.remark_black_roots.push(obj);
+                                        }
                                     }
                                 }
                             }
@@ -1985,8 +2117,17 @@ unsafe fn step_major_mark_slice() {
                                 } else if gc.major.visited_noncons.insert(obj as usize) {
                                     gc.major.remark_black_roots.push(obj);
                                 }
-                            } else if gc.major.visited_noncons.insert(obj as usize) {
-                                if !(*s).u.s.intervals.is_null() {
+                            } else {
+                                let blk_addr = (s as usize) & !(crate::alloc::BLOCK_ALIGN - 1);
+                                if gc.major.string_block_set.contains(blk_addr) {
+                                    if !crate::alloc::gc_test_and_set_string_inc_mark(s)
+                                        && !(*s).u.s.intervals.is_null()
+                                    {
+                                        gc.major.remark_black_roots.push(obj);
+                                    }
+                                } else if !(*s).u.s.intervals.is_null()
+                                    && gc.major.visited_noncons.insert(obj as usize)
+                                {
                                     gc.major.remark_black_roots.push(obj);
                                 }
                             }
@@ -1995,7 +2136,7 @@ unsafe fn step_major_mark_slice() {
                     Lisp_Type::Lisp_Float => {
                         let f = XFLOAT(obj);
                         if !f.is_null() && !pdumper_object_p(f as *const c_void) {
-                            let _ = gc.major.visited_noncons.insert(obj as usize);
+                            let _ = crate::alloc::gc_test_and_set_float_mark(f);
                         }
                     }
                     _ => {}
@@ -2037,6 +2178,8 @@ unsafe fn step_major_remark_slice() {
             gc.nursery.remembered_containers.clear();
             gc.nursery.new_dirty_old_conses = 0;
             gc.nursery.new_young_vectors = 0;
+            gc.major.string_block_set.clear();
+            gc.major.vector_block_set.clear();
             (
                 core::mem::take(&mut gc.major.remark_black_roots),
                 core::mem::take(&mut gc.major.visited_noncons),
@@ -2264,6 +2407,9 @@ pub unsafe fn prepare_for_full_gc() {
             }
         } else if phase == MajorGcPhase::Marking || phase == MajorGcPhase::Remark {
             crate::alloc::gc_clear_all_cons_markbits();
+            crate::alloc::gc_clear_all_float_markbits();
+            crate::alloc::gc_clear_all_string_inc_markbits();
+            crate::alloc::gc_clear_all_vector_inc_markbits();
             pdumper_clear_current_marks_only();
         }
         let pending_ns = {
@@ -2287,6 +2433,8 @@ pub unsafe fn prepare_for_full_gc() {
             }
             gc.major.gray_stack.clear();
             gc.major.visited_noncons.clear();
+            gc.major.string_block_set.clear();
+            gc.major.vector_block_set.clear();
             gc.major.remark_black_roots.clear();
             gc.major.new_allocs_in_marking.clear();
             gc.major.major_seed_active = false;

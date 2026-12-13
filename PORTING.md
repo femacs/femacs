@@ -18,6 +18,12 @@
 
 ## 0. 总则
 
+### P-519：搜索前 case-table extras 无变化时跳过写屏障（2026-12-13，已回滚）
+
+`search_command` 每次搜索都调用 `set_char_table_extras(canon_tab, 2, eqv_tab)`，即使 extras[2] 已经是 `eqv_tab` 也会走写屏障。实验先比较 extras[2] 与 `eqv_tab`，只有不同才写；regex 读取的仍是同一个表值，case-fold 语义、buffer-local 表切换和 GC 根不变。
+
+结果：Unicode 搜索对 P-515 `1.1465×`（慢 14.7%），`char_table_extra` 读取加分支比原写屏障更贵；未进入完整矩阵，已回滚，`set_char_table_extras` 恢复无条件写入。
+
 ### P-518：解释器分派 opcode 直方图（2026-12-13，诊断，无代码保留）
 
 `compile` 20 轮临时直方图（计数与 DEFUN 已回滚）：`Bdup 13.2M`、`Bstack_ref2 12.7M`、`Bstack_ref1 10.8M`、`Bgotoifnil 7.8M`、`Bmemq 5.4M`、`Bconstant2 4.6M`、`Bstack_set 4.5M`、`Breturn 3.8M`、`Beq 3.6M`。前三都是简单栈操作，且现有 `Bdup`/`Bstack_ref` 已带 `Bdup+Bstack_refN+Blss+Bgoto...` 的融合快路径；继续只能改 computed-goto/函数指针分派，属结构改造，不是安全单点。诊断计数已回滚，不保留运行时开销；`compile` 仍由解释器本体主导。

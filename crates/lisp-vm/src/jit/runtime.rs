@@ -200,6 +200,7 @@ pub struct JitHelperTable {
     pub nreverse: unsafe extern "C" fn(*mut JitCallCtx, *mut u64) -> u64,
     pub nconc: unsafe extern "C" fn(*mut JitCallCtx, *mut u64) -> u64,
     pub integerp: unsafe extern "C" fn(*mut JitCallCtx, u64) -> u64,
+    pub numberp: unsafe extern "C" fn(*mut JitCallCtx, u64) -> u64,
     pub call_n: unsafe extern "C" fn(*mut JitCallCtx, *mut u64, i64) -> u64,
     pub call_self: unsafe extern "C" fn(*mut JitCallCtx, *mut u64, i64) -> u64,
     pub call_ic_miss: unsafe extern "C" fn(*mut JitCallCtx, u64, *mut u64, i64) -> u64,
@@ -244,6 +245,7 @@ pub const H_SETCDR: i32 = offset_of!(JitHelperTable, setcdr) as i32;
 pub const H_NREVERSE: i32 = offset_of!(JitHelperTable, nreverse) as i32;
 pub const H_NCONC: i32 = offset_of!(JitHelperTable, nconc) as i32;
 pub const H_INTEGERP: i32 = offset_of!(JitHelperTable, integerp) as i32;
+pub const H_NUMBERP: i32 = offset_of!(JitHelperTable, numberp) as i32;
 pub const H_CALL_N: i32 = offset_of!(JitHelperTable, call_n) as i32;
 pub const H_CALL_SELF: i32 = offset_of!(JitHelperTable, call_self) as i32;
 pub const H_CALL_IC_MISS: i32 = offset_of!(JitHelperTable, call_ic_miss) as i32;
@@ -663,6 +665,19 @@ unsafe extern "C" fn helper_integerp(ctx: *mut JitCallCtx, x: u64) -> u64 {
     unsafe {
         guard_jit_call(ctx, || {
             if crate::common::INTEGERP(obj_from_u64(x)) {
+                Qt()
+            } else {
+                Qnil()
+            }
+        })
+    }
+}
+
+unsafe extern "C" fn helper_numberp(ctx: *mut JitCallCtx, x: u64) -> u64 {
+    // SAFETY: Active Lisp thread; floats and bignums reach this slow path.
+    unsafe {
+        guard_jit_call(ctx, || {
+            if crate::common::NUMBERP(obj_from_u64(x)) {
                 Qt()
             } else {
                 Qnil()
@@ -1418,6 +1433,7 @@ static HELPER_TABLE: JitHelperTable = JitHelperTable {
     nreverse: helper_nreverse,
     nconc: helper_nconc,
     integerp: helper_integerp,
+    numberp: helper_numberp,
     call_n: helper_call_n,
     call_self: helper_call_self,
     call_ic_miss: helper_call_ic_miss,

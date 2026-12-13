@@ -18,6 +18,12 @@
 
 ## 0. 总则
 
+### P-520：u8 分派表实验（2026-12-13，已回滚）
+
+GNU 参照的 `bytecode.c` 在 `__GNUC__ && !BYTE_CODE_SAFE && !BYTE_CODE_METER` 时定义 `BYTE_CODE_THREADED`：`targets[256]` 计算跳转，`NEXT` 为 `goto *(targets[op = FETCH])`，`FIRST` 为 `NEXT;`；回退路径是 `CASE(OP) case OP`、`NEXT break`、`FIRST switch (op)`、`CASE_DEFAULT case 255: default:`。本机 GNU 的 `system-configuration-options` 没有 `-DBYTE_CODE_SAFE`/`-DBYTE_CODE_METER`，源码默认 `BYTE_CODE_SAFE=false`、`BYTE_CODE_METER` 未定义，macOS Clang 定义 `__GNUC__`，故基准走线程化分派。
+
+Rust 没有 label-as-value；先尝试 `match` 的 `u8` 模式（内联 const 模式被编译器拒绝），再退到最小等价实验：保留 `ptrdiff_t` match，只把 `FETCH!` 结果经 `u8` 回写，给优化器 0–255 范围信息。结果：`compile` 对 P-515 `1.5298×`（慢 53%）、`hot-bitwise 1.2753×`（慢 27.5%）、`bytecode-assembly 1.0348×`；当前 `ptrdiff_t` match 的代码生成已优于该提示，改动破坏了分派/内联。已回滚，不保留。真正的线程化分派需要 handler 表/函数指针重构，属 P-03 结构改造，需单独决策。
+
 ### P-519：搜索前 case-table extras 无变化时跳过写屏障（2026-12-13，已回滚）
 
 `search_command` 每次搜索都调用 `set_char_table_extras(canon_tab, 2, eqv_tab)`，即使 extras[2] 已经是 `eqv_tab` 也会走写屏障。实验先比较 extras[2] 与 `eqv_tab`，只有不同才写；regex 读取的仍是同一个表值，case-fold 语义、buffer-local 表切换和 GC 根不变。

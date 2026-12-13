@@ -192,6 +192,7 @@ pub struct JitHelperTable {
     pub varset: unsafe extern "C" fn(*mut JitCallCtx, u64, u64) -> u64,
     pub varbind: unsafe extern "C" fn(*mut JitCallCtx, u64, u64) -> u64,
     pub unbind: unsafe extern "C" fn(*mut JitCallCtx, i64) -> u64,
+    pub save_excursion: unsafe extern "C" fn(*mut JitCallCtx) -> u64,
     pub call_n: unsafe extern "C" fn(*mut JitCallCtx, *mut u64, i64) -> u64,
     pub call_self: unsafe extern "C" fn(*mut JitCallCtx, *mut u64, i64) -> u64,
     pub call_ic_miss: unsafe extern "C" fn(*mut JitCallCtx, u64, *mut u64, i64) -> u64,
@@ -228,6 +229,7 @@ pub const H_VARREF: i32 = offset_of!(JitHelperTable, varref) as i32;
 pub const H_VARSET: i32 = offset_of!(JitHelperTable, varset) as i32;
 pub const H_VARBIND: i32 = offset_of!(JitHelperTable, varbind) as i32;
 pub const H_UNBIND: i32 = offset_of!(JitHelperTable, unbind) as i32;
+pub const H_SAVE_EXCURSION: i32 = offset_of!(JitHelperTable, save_excursion) as i32;
 pub const H_CALL_N: i32 = offset_of!(JitHelperTable, call_n) as i32;
 pub const H_CALL_SELF: i32 = offset_of!(JitHelperTable, call_self) as i32;
 pub const H_CALL_IC_MISS: i32 = offset_of!(JitHelperTable, call_ic_miss) as i32;
@@ -558,6 +560,18 @@ unsafe extern "C" fn helper_unbind(ctx: *mut JitCallCtx, count_n: i64) -> u64 {
         guard_jit_call(ctx, || {
             let count_ref = specpdl_ref_add(SPECPDL_INDEX(), -(count_n as ptrdiff_t));
             unbind_to(count_ref, Qnil());
+            Qnil()
+        })
+    }
+}
+
+unsafe extern "C" fn helper_save_excursion(ctx: *mut JitCallCtx) -> u64 {
+    // SAFETY: Active Lisp thread; records one unwind-protect entry that the
+    // enclosing bytecode function or its caller unwinds on normal and
+    // nonlocal exits, exactly as the interpreter's `Bsave_excursion` does.
+    unsafe {
+        guard_jit_call(ctx, || {
+            crate::eval::record_unwind_protect_excursion();
             Qnil()
         })
     }
@@ -1302,6 +1316,7 @@ static HELPER_TABLE: JitHelperTable = JitHelperTable {
     varset: helper_varset,
     varbind: helper_varbind,
     unbind: helper_unbind,
+    save_excursion: helper_save_excursion,
     call_n: helper_call_n,
     call_self: helper_call_self,
     call_ic_miss: helper_call_ic_miss,

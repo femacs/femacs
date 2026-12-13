@@ -18,6 +18,12 @@
 
 ## 0. 总则
 
+### P-506：JIT 编译 `Bsave_excursion`（2026-12-13）
+
+字节码 0o212 原先在 Tier 1/OSR 解码时一律作为 `OsrBail`，含 `save-excursion` 的函数每次执行到该指令都退回解释器；预编译真实编译的拒绝原因中它约占 32%。现在把它解码为独立操作，调用现有的 `record_unwind_protect_excursion` helper，保留精确的 specpdl 展开、非局部退出以及 point/当前 buffer 恢复语义；解释器路径、JIT 阈值和其它 opcode 不动。
+
+验收：JIT 下 `save-excursion` 的正常返回、point/当前 buffer 恢复、20000 次热调用不泄漏 specpdl、20000 次非局部 `throw`；五项 JIT 门；`compile` 与 `bytecode-assembly` 配对无回退。
+
 ### P-496：JIT 冷去优化出口收敛与重复前缀 spill 消除（2026-12-13）
 
 Tier 1 与 OSR 的每条去优化路径原先各自内联“记录退出状态并返回”的机器码。改为每个被编译函数只发射一个共享的冷退出块：各站点以精确的 `(pc, depth)` 跳入，块统一写入 `OSR_EXIT_CONTINUE`、深度与 pc 后返回 `nil`。非局部退出仍走原有 abort 路径；helper 返回值在跳转前写入结果槽；异步字节码修改仍使用操作后的精确 pc/depth。

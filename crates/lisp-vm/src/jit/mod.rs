@@ -90,6 +90,46 @@ impl ClosureFastMeta {
     };
 }
 
+pub(crate) const JIT_FAST_UNKNOWN: u8 = 0;
+pub(crate) const JIT_FAST_REJECTED: u8 = 1;
+pub(crate) const JIT_FAST_COMPILED: u8 = 2;
+pub(crate) const JIT_FAST_COUNTING: u8 = 3;
+
+pub(crate) const CLOSURE_CACHE_LEN: usize = 512;
+pub(crate) const CLOSURE_CACHE_MASK: usize = CLOSURE_CACHE_LEN - 1;
+
+#[inline(always)]
+pub(crate) fn closure_cache_index(fun: Lisp_Object) -> usize {
+    (((fun as usize) >> 4) ^ ((fun as usize) >> 13)) & CLOSURE_CACHE_MASK
+}
+
+/// Direct-mapped 64-byte per-slot JIT state aligned with `closure_meta[cm_idx]`.
+#[repr(C, align(64))]
+#[derive(Clone, Copy)]
+pub(crate) struct ClosureJitFast {
+    pub full_entry: *const u8,
+    pub leaf_entry: *const u8,
+    pub call_ics: *mut c_void,
+    pub max_stack: usize,
+    pub count: u32,
+    pub code_len: u32,
+    pub status: u8,
+}
+
+const _: () = core::assert!(core::mem::size_of::<ClosureJitFast>() == 64);
+
+impl ClosureJitFast {
+    pub(crate) const EMPTY: Self = Self {
+        full_entry: core::ptr::null(),
+        leaf_entry: core::ptr::null(),
+        call_ics: core::ptr::null_mut(),
+        max_stack: 0,
+        count: 0,
+        code_len: 0,
+        status: JIT_FAST_UNKNOWN,
+    };
+}
+
 /// Classify compact, pure lexical closures shared by bytecode dispatch and native call-site caches.
 /// Constants are indexed by slot so in-place `(aset (aref f 2) ...)` updates apply live.
 #[inline]
@@ -179,6 +219,7 @@ fn env_threshold_override() -> Option<u64> {
 #[cfg(feature = "cranelift_jit")]
 #[derive(Clone, Copy)]
 enum AutomaticCompileKind {
+    TinyLeaf,
     Call,
     Loop,
 }
@@ -260,7 +301,6 @@ struct CompiledDispatchEntry {
     leaf_shape: u8,
     leaf_param: i64,
     code_len: usize,
-    vectorp: *const u64,
     max_stack: usize,
     call_ics: Option<Box<[runtime::JitCallSiteIc]>>,
 }
@@ -279,6 +319,7 @@ struct DispatchSlot {
     bytestr_obj: Lisp_Object,
     vector_obj: Lisp_Object,
     args_template: isize,
+    const_len: usize,
     state: DispatchSlotState,
 }
 
@@ -289,6 +330,7 @@ impl DispatchSlot {
             bytestr_obj: 0 as Lisp_Object,
             vector_obj: 0 as Lisp_Object,
             args_template: 0,
+            const_len: 0,
             state: DispatchSlotState::Empty,
         }
     }
@@ -300,6 +342,7 @@ struct JitDispatchTable {
     occupied: usize,
     tombstones: usize,
     compiled_count: usize,
+    has_switch_entries: bool,
 }
 
 #[cfg(feature = "cranelift_jit")]
@@ -310,6 +353,7 @@ impl JitDispatchTable {
             occupied: 0,
             tombstones: 0,
             compiled_count: 0,
+            has_switch_entries: false,
         }
     }
 
@@ -330,9 +374,12 @@ impl JitDispatchTable {
                 DispatchSlotState::Compiled(_) => self.compiled_count += 1,
                 DispatchSlotState::Counting(_) | DispatchSlotState::Rejected => {}
             }
-            let mut idx =
-                mix_ptr3(slot.bytestr_obj as usize, slot.vector_obj as usize, slot.args_template as usize)
-                    & mask;
+            let mut idx = mix_ptr4(
+                slot.bytestr_obj as usize,
+                slot.vector_obj as usize,
+                slot.args_template as usize,
+                slot.const_len,
+            ) & mask;
             loop {
                 if matches!(new_slots[idx].state, DispatchSlotState::Empty) {
                     new_slots[idx] = slot;
@@ -345,13 +392,23 @@ impl JitDispatchTable {
         self.slots = new_slots;
     }
 
-    fn find_slot_index(&self, bytestr_obj: Lisp_Object, vector_obj: Lisp_Object, args_template: isize) -> Option<usize> {
+    fn find_slot_index(
+        &self,
+        bytestr_obj: Lisp_Object,
+        vector_obj: Lisp_Object,
+        args_template: isize,
+        const_len: usize,
+    ) -> Option<usize> {
         if self.slots.is_empty() {
             return None;
         }
         let mask = self.slots.len() - 1;
-        let mut idx =
-            mix_ptr3(bytestr_obj as usize, vector_obj as usize, args_template as usize) & mask;
+        let mut idx = mix_ptr4(
+            bytestr_obj as usize,
+            vector_obj as usize,
+            args_template as usize,
+            const_len,
+        ) & mask;
         loop {
             let slot = &self.slots[idx];
             match slot.state {
@@ -361,6 +418,7 @@ impl JitDispatchTable {
                     if slot.bytestr_obj == bytestr_obj
                         && slot.vector_obj == vector_obj
                         && slot.args_template == args_template
+                        && slot.const_len == const_len
                     {
                         return Some(idx);
                     }
@@ -375,11 +433,17 @@ impl JitDispatchTable {
         bytestr_obj: Lisp_Object,
         vector_obj: Lisp_Object,
         args_template: isize,
+        const_len: usize,
     ) -> usize {
         if self.slots.is_empty() {
             self.rehash(256);
         }
-        let hash = mix_ptr3(bytestr_obj as usize, vector_obj as usize, args_template as usize);
+        let hash = mix_ptr4(
+            bytestr_obj as usize,
+            vector_obj as usize,
+            args_template as usize,
+            const_len,
+        );
         let mut mask = self.slots.len() - 1;
         let mut idx = hash & mask;
         let mut first_tomb: Option<usize> = None;
@@ -402,6 +466,7 @@ impl JitDispatchTable {
                     self.slots[target].bytestr_obj = bytestr_obj;
                     self.slots[target].vector_obj = vector_obj;
                     self.slots[target].args_template = args_template;
+                    self.slots[target].const_len = const_len;
                     self.slots[target].state = DispatchSlotState::Counting(0);
                     self.occupied += 1;
                     return target;
@@ -415,6 +480,7 @@ impl JitDispatchTable {
                     if slot.bytestr_obj == bytestr_obj
                         && slot.vector_obj == vector_obj
                         && slot.args_template == args_template
+                        && slot.const_len == const_len
                     {
                         return idx;
                     }
@@ -438,6 +504,7 @@ impl JitDispatchTable {
         self.occupied = 0;
         self.tombstones = 0;
         self.compiled_count = 0;
+        self.has_switch_entries = false;
     }
 
     fn clear_counts_and_rejected(&mut self) {
@@ -471,7 +538,11 @@ impl JitDispatchTable {
             }
             // SAFETY: Caller invokes before `sweep_strings`/`sweep_vectors` so mark bits are valid.
             let live = unsafe {
-                crate::alloc::is_jit_bytecode_and_vector_live(slot.bytestr_obj, slot.vector_obj)
+                if slot.vector_obj == 0 as Lisp_Object {
+                    crate::alloc::is_jit_bytecode_live(slot.bytestr_obj)
+                } else {
+                    crate::alloc::is_jit_bytecode_and_vector_live(slot.bytestr_obj, slot.vector_obj)
+                }
             };
             if !live {
                 if let DispatchSlotState::Compiled(ref mut entry) = slot.state {
@@ -550,7 +621,7 @@ struct OsrCompiledEntry {
 enum OsrSlotState {
     Empty,
     Tombstone,
-    Observed,
+    Observed(u8),
     Compiled(OsrCompiledEntry),
     Rejected,
 }
@@ -561,6 +632,7 @@ struct OsrSlot {
     vector_obj: Lisp_Object,
     loop_header_pc: usize,
     entry_depth: usize,
+    const_len: usize,
     state: OsrSlotState,
 }
 
@@ -572,6 +644,7 @@ impl OsrSlot {
             vector_obj: 0 as Lisp_Object,
             loop_header_pc: 0,
             entry_depth: 0,
+            const_len: 0,
             state: OsrSlotState::Empty,
         }
     }
@@ -626,7 +699,7 @@ impl OsrDispatchTable {
             let mut idx = mix_ptr4(
                 slot.bytestr_obj as usize,
                 slot.vector_obj as usize,
-                slot.loop_header_pc,
+                slot.loop_header_pc ^ slot.const_len.rotate_left(17),
                 slot.entry_depth,
             ) & mask;
             loop {
@@ -647,6 +720,7 @@ impl OsrDispatchTable {
         vector_obj: Lisp_Object,
         loop_header_pc: usize,
         entry_depth: usize,
+        const_len: usize,
     ) -> Option<usize> {
         if self.slots.is_empty() {
             return None;
@@ -655,7 +729,7 @@ impl OsrDispatchTable {
         let mut idx = mix_ptr4(
             bytestr_obj as usize,
             vector_obj as usize,
-            loop_header_pc,
+            loop_header_pc ^ const_len.rotate_left(17),
             entry_depth,
         ) & mask;
         loop {
@@ -668,6 +742,7 @@ impl OsrDispatchTable {
                         && slot.vector_obj == vector_obj
                         && slot.loop_header_pc == loop_header_pc
                         && slot.entry_depth == entry_depth
+                        && slot.const_len == const_len
                     {
                         return Some(idx);
                     }
@@ -683,6 +758,7 @@ impl OsrDispatchTable {
         vector_obj: Lisp_Object,
         loop_header_pc: usize,
         entry_depth: usize,
+        const_len: usize,
         state: OsrSlotState,
     ) {
         self.ensure_capacity();
@@ -690,7 +766,7 @@ impl OsrDispatchTable {
         let mut idx = mix_ptr4(
             bytestr_obj as usize,
             vector_obj as usize,
-            loop_header_pc,
+            loop_header_pc ^ const_len.rotate_left(17),
             entry_depth,
         ) & mask;
         let mut first_tomb: Option<usize> = None;
@@ -707,6 +783,7 @@ impl OsrDispatchTable {
                         vector_obj,
                         loop_header_pc,
                         entry_depth,
+                        const_len,
                         state,
                     };
                     self.occupied += 1;
@@ -722,6 +799,7 @@ impl OsrDispatchTable {
                         && slot.vector_obj == vector_obj
                         && slot.loop_header_pc == loop_header_pc
                         && slot.entry_depth == entry_depth
+                        && slot.const_len == const_len
                     {
                         self.slots[idx].state = state;
                         return;
@@ -778,7 +856,11 @@ impl OsrDispatchTable {
             }
             // SAFETY: Caller invokes before `sweep_strings`/`sweep_vectors` so mark bits are valid.
             let live = unsafe {
-                crate::alloc::is_jit_bytecode_and_vector_live(slot.bytestr_obj, slot.vector_obj)
+                if slot.vector_obj == 0 as Lisp_Object {
+                    crate::alloc::is_jit_bytecode_live(slot.bytestr_obj)
+                } else {
+                    crate::alloc::is_jit_bytecode_and_vector_live(slot.bytestr_obj, slot.vector_obj)
+                }
             };
             if !live {
                 if let OsrSlotState::Compiled(ref mut entry) = slot.state {
@@ -1115,6 +1197,8 @@ pub(crate) struct IsolateJitState {
     pub(crate) enabled: bool,
     threshold_override: Option<u64>,
     #[cfg(feature = "cranelift_jit")]
+    tiny_leaf_budget: AutomaticCompileBudget,
+    #[cfg(feature = "cranelift_jit")]
     call_compile_budget: AutomaticCompileBudget,
     #[cfg(feature = "cranelift_jit")]
     loop_compile_budget: AutomaticCompileBudget,
@@ -1131,7 +1215,8 @@ pub(crate) struct IsolateJitState {
     pub(crate) osr_hits: u64,
     pub(crate) ic_misses: u64,
     pub(crate) active_jit_frames: u32,
-    pub(crate) closure_meta: Box<[ClosureFastMeta; 64]>,
+    pub(crate) closure_meta: Box<[ClosureFastMeta; CLOSURE_CACHE_LEN]>,
+    pub(crate) closure_jit: Box<[ClosureJitFast; CLOSURE_CACHE_LEN]>,
     #[cfg(feature = "cranelift_jit")]
     pub(crate) slab: mem::JitCodeSlab,
     #[cfg(feature = "cranelift_jit")]
@@ -1163,9 +1248,11 @@ impl IsolateJitState {
             enabled: env_jit_enabled(),
             threshold_override: env_threshold_override(),
             #[cfg(feature = "cranelift_jit")]
-            call_compile_budget: AutomaticCompileBudget::new(10, 40),
+            tiny_leaf_budget: AutomaticCompileBudget::new(4, 48),
             #[cfg(feature = "cranelift_jit")]
-            loop_compile_budget: AutomaticCompileBudget::new(4, 128),
+            call_compile_budget: AutomaticCompileBudget::new(4, 64),
+            #[cfg(feature = "cranelift_jit")]
+            loop_compile_budget: AutomaticCompileBudget::new(4, 96),
             hits: 0,
             compiles: 0,
             bailouts: 0,
@@ -1179,7 +1266,8 @@ impl IsolateJitState {
             osr_hits: 0,
             ic_misses: 0,
             active_jit_frames: 0,
-            closure_meta: Box::new([ClosureFastMeta::EMPTY; 64]),
+            closure_meta: Box::new([ClosureFastMeta::EMPTY; CLOSURE_CACHE_LEN]),
+            closure_jit: Box::new([ClosureJitFast::EMPTY; CLOSURE_CACHE_LEN]),
             #[cfg(feature = "cranelift_jit")]
             slab: mem::JitCodeSlab::new(),
             #[cfg(feature = "cranelift_jit")]
@@ -1201,6 +1289,7 @@ impl IsolateJitState {
     #[cfg(feature = "cranelift_jit")]
     fn automatic_compile_budget(&mut self, kind: AutomaticCompileKind) -> &mut AutomaticCompileBudget {
         match kind {
+            AutomaticCompileKind::TinyLeaf => &mut self.tiny_leaf_budget,
             AutomaticCompileKind::Call => &mut self.call_compile_budget,
             AutomaticCompileKind::Loop => &mut self.loop_compile_budget,
         }
@@ -1225,6 +1314,7 @@ impl IsolateJitState {
     /// Idempotently tear down compiled caches, ICs, and mapped executable W^X slabs.
     pub(crate) fn teardown(&mut self) {
         self.closure_meta.fill(ClosureFastMeta::EMPTY);
+        self.closure_jit.fill(ClosureJitFast::EMPTY);
         self.cached_bytecode_strings.clear();
         self.function_def_epoch = self.function_def_epoch.saturating_add(1);
         self.bytestr_mutation_epoch = self.bytestr_mutation_epoch.wrapping_add(1);
@@ -1233,6 +1323,7 @@ impl IsolateJitState {
             self.dispatch.clear_all(self.active_jit_frames, &mut self.retired_call_ics);
             self.osr_table.clear_all(self.active_jit_frames, &mut self.retired_call_ics);
             self.dyn_leaf_table.clear_all();
+            self.tiny_leaf_budget.clear();
             self.call_compile_budget.clear();
             self.loop_compile_budget.clear();
             if self.active_jit_frames == 0 {
@@ -1266,6 +1357,7 @@ pub(crate) unsafe fn finish_headless_cold_bootstrap() {
         // SAFETY: The caller has exclusive access to the active VM; these writes
         // do not run Lisp or invalidate any compiled code or telemetry.
         unsafe {
+            (*jit).tiny_leaf_budget.clear();
             (*jit).call_compile_budget.clear();
             (*jit).loop_compile_budget.clear();
         }
@@ -1341,9 +1433,10 @@ pub(crate) unsafe fn teardown_current_isolate_jit() {
 #[inline(never)]
 unsafe fn invalidate_mutated_bytestr(jit: &mut IsolateJitState, str_obj: Lisp_Object) {
     let target = str_obj as usize;
-    for cm in jit.closure_meta.iter_mut() {
+    for (idx, cm) in jit.closure_meta.iter_mut().enumerate() {
         if cm.fun != 0 && cm.bytestr == target {
             *cm = ClosureFastMeta::EMPTY;
+            jit.closure_jit[idx] = ClosureJitFast::EMPTY;
         }
     }
     #[cfg(feature = "cranelift_jit")]
@@ -1388,6 +1481,7 @@ pub(crate) unsafe fn on_gc_before_sweep() {
         let jit = &mut *current_jit_ptr();
         jit.function_def_epoch = jit.function_def_epoch.wrapping_add(1);
         jit.closure_meta.fill(ClosureFastMeta::EMPTY);
+        jit.closure_jit.fill(ClosureJitFast::EMPTY);
         jit.cached_bytecode_strings.clear();
         #[cfg(feature = "cranelift_jit")]
         {
@@ -1406,11 +1500,43 @@ pub(crate) unsafe fn on_gc_before_sweep() {
 
 #[cfg(feature = "cranelift_jit")]
 #[inline(always)]
+pub(crate) unsafe fn enter_active_jit_frame_with_state(jit: *mut IsolateJitState) {
+    // SAFETY: Caller supplies live active isolate `IsolateJitState` pointer.
+    unsafe {
+        (*jit).active_jit_frames = (*jit).active_jit_frames.saturating_add(1);
+    }
+}
+
+#[cfg(feature = "cranelift_jit")]
+#[inline(always)]
+pub(crate) unsafe fn leave_active_jit_frame_with_state(jit: *mut IsolateJitState) {
+    // SAFETY: Balanced with `enter_active_jit_frame_with_state` on active VM thread.
+    unsafe {
+        let state = &mut *jit;
+        state.active_jit_frames = state.active_jit_frames.saturating_sub(1);
+        if state.active_jit_frames == 0 && !state.retired_call_ics.is_empty() {
+            state.retired_call_ics.clear();
+        }
+    }
+}
+
+#[cfg(feature = "cranelift_jit")]
+#[inline(always)]
+pub(crate) unsafe fn record_leaf_hit_with_state(jit: *mut IsolateJitState) {
+    // SAFETY: Mutates active isolate telemetry counters on active VM thread.
+    unsafe {
+        let state = &mut *jit;
+        state.hits = state.hits.saturating_add(1);
+        state.leaf_hits = state.leaf_hits.saturating_add(1);
+    }
+}
+
+#[cfg(feature = "cranelift_jit")]
+#[inline(always)]
 pub(crate) fn enter_active_jit_frame() {
     // SAFETY: Invoked on active VM thread; tracks active JIT/OSR frame nesting for IC deferral.
     unsafe {
-        let jit = &mut *current_jit_ptr();
-        jit.active_jit_frames = jit.active_jit_frames.saturating_add(1);
+        enter_active_jit_frame_with_state(current_jit_ptr());
     }
 }
 
@@ -1419,11 +1545,7 @@ pub(crate) fn enter_active_jit_frame() {
 pub(crate) fn leave_active_jit_frame() {
     // SAFETY: Balanced with `enter_active_jit_frame` on unwind/return via `ActiveJitFrameGuard`.
     unsafe {
-        let jit = &mut *current_jit_ptr();
-        jit.active_jit_frames = jit.active_jit_frames.saturating_sub(1);
-        if jit.active_jit_frames == 0 && !jit.retired_call_ics.is_empty() {
-            jit.retired_call_ics.clear();
-        }
+        leave_active_jit_frame_with_state(current_jit_ptr());
     }
 }
 
@@ -1441,9 +1563,7 @@ pub(crate) fn record_ic_miss() {
 pub(crate) fn record_leaf_hit() {
     // SAFETY: Mutates active isolate telemetry counter on active VM thread.
     unsafe {
-        let jit = &mut *current_jit_ptr();
-        jit.hits = jit.hits.saturating_add(1);
-        jit.leaf_hits = jit.leaf_hits.saturating_add(1);
+        record_leaf_hit_with_state(current_jit_ptr());
     }
 }
 
@@ -1498,6 +1618,20 @@ pub(crate) fn bytestr_mutation_epoch_ptr() -> *const u64 {
 }
 
 #[inline(always)]
+pub(crate) unsafe fn is_jit_enabled_with_state(jit: *mut IsolateJitState) -> bool {
+    #[cfg(not(feature = "cranelift_jit"))]
+    {
+        let _ = jit;
+        false
+    }
+    #[cfg(feature = "cranelift_jit")]
+    {
+        // SAFETY: Caller supplies live active isolate `IsolateJitState` pointer.
+        env_jit_enabled() && unsafe { (*jit).enabled }
+    }
+}
+
+#[inline(always)]
 pub fn is_jit_enabled() -> bool {
     #[cfg(not(feature = "cranelift_jit"))]
     {
@@ -1515,7 +1649,126 @@ fn hot_threshold(jit: &IsolateJitState) -> u64 {
     jit.threshold_override.unwrap_or(DEFAULT_HOT_THRESHOLD)
 }
 
-/// Fast-path lookup & auto-Tier-1 dispatch for fixed-arity lexical bytecode closures.
+#[inline(always)]
+fn hot_threshold_for_len(jit: &IsolateJitState, code_len: usize) -> u64 {
+    if let Some(ov) = jit.threshold_override {
+        ov
+    } else if code_len > 128 {
+        2048
+    } else if code_len > 32 {
+        512
+    } else {
+        DEFAULT_HOT_THRESHOLD
+    }
+}
+
+/// Zero-TLS Tier-1 lookup & dispatch using caller's pre-verified `ClosureFastMeta[cm_idx]`.
+#[inline(always)]
+pub(crate) unsafe fn try_execute_closure_fast(
+    jit: *mut IsolateJitState,
+    cm_idx: usize,
+    fun: Lisp_Object,
+    args_template: ptrdiff_t,
+    nargs: ptrdiff_t,
+    args: *mut Lisp_Object,
+    sym_hint: Option<Lisp_Object>,
+) -> Option<Lisp_Object> {
+    #[cfg(not(feature = "cranelift_jit"))]
+    {
+        let _ = (jit, cm_idx, fun, args_template, nargs, args, sym_hint);
+        None
+    }
+    #[cfg(feature = "cranelift_jit")]
+    {
+        // SAFETY: Caller verified `CLOSUREP(fun)` and `closure_meta[cm_idx].fun == fun as usize`.
+        unsafe {
+            let min_args = args_template & 0x7f;
+            let has_rest = (args_template & 0x80) != 0;
+            let max_args = args_template >> 8;
+            if max_args < 0 || max_args >= 128 || nargs < min_args || (!has_rest && nargs > max_args) {
+                return None;
+            }
+            let fixed_arity = !has_rest && min_args == max_args;
+            if !is_jit_enabled_with_state(jit) {
+                return None;
+            }
+            let state = &mut *jit;
+            let thresh_ov = state.threshold_override;
+            let vectorp = state.closure_meta[cm_idx].vectorp as *const u64;
+            let caller_max_stack = state.closure_meta[cm_idx].max_stack as usize;
+            let cj = &mut state.closure_jit[cm_idx];
+            match cj.status {
+                JIT_FAST_REJECTED => None,
+                JIT_FAST_COMPILED => {
+                    if fixed_arity && !cj.leaf_entry.is_null() {
+                        if let Some(res) = runtime::invoke_leaf_entry_with_state(
+                            jit,
+                            cj.leaf_entry as usize,
+                            args,
+                            nargs,
+                            vectorp,
+                        ) {
+                            return Some(res);
+                        }
+                    }
+                    let full_entry = cj.full_entry;
+                    let call_ics = cj.call_ics as *mut runtime::JitCallSiteIc;
+                    let max_stack = cj.max_stack.max(caller_max_stack);
+                    state.hits = state.hits.saturating_add(1);
+                    let entry: JitEntryFn = core::mem::transmute(full_entry);
+                    Some(runtime::invoke_jit_entry_with_state(
+                        jit,
+                        entry,
+                        fun,
+                        vectorp,
+                        max_stack,
+                        args_template,
+                        nargs,
+                        args,
+                        if fixed_arity { sym_hint } else { None },
+                        call_ics,
+                    ))
+                }
+                JIT_FAST_COUNTING => {
+                    let next_cnt = cj.count.saturating_add(1);
+                    cj.count = next_cnt;
+                    let thresh = thresh_ov.unwrap_or(if cj.code_len > 128 {
+                        2048
+                    } else if cj.code_len > 32 {
+                        512
+                    } else {
+                        DEFAULT_HOT_THRESHOLD
+                    });
+                    if (next_cnt as u64) < thresh {
+                        return None;
+                    }
+                    try_execute_closure_with_state(
+                        jit,
+                        Some(cm_idx),
+                        Some(next_cnt as u64),
+                        fun,
+                        args_template,
+                        nargs,
+                        args,
+                        sym_hint,
+                    )
+                }
+                _ => try_execute_closure_with_state(
+                    jit,
+                    Some(cm_idx),
+                    None,
+                    fun,
+                    args_template,
+                    nargs,
+                    args,
+                    sym_hint,
+                ),
+            }
+        }
+    }
+}
+
+/// Fast-path lookup & auto-Tier-1 dispatch for fixed/optional/rest lexical bytecode closures.
 ///
 /// Returns `Some(result)` if executed via Cranelift JIT (or `None` to stay on bytecode VM).
 #[inline(always)]
@@ -1536,93 +1789,276 @@ pub unsafe fn try_execute_closure(
     }
     #[cfg(feature = "cranelift_jit")]
     {
-        let min_args = args_template & 0x7f;
-        let has_rest = (args_template & 0x80) != 0;
-        let max_args = (args_template >> 8) & 0x7f;
-        if has_rest || min_args != max_args || nargs != max_args {
-            return None;
-        }
-        // SAFETY: Caller supplies a valid lexical closure `CLOSUREP(fun)` on active Lisp thread.
-        // Every mutable borrow of `IsolateJitState` ends before compiling or invoking machine code.
+        // SAFETY: Active Lisp thread owns `current_jit_ptr()`.
         unsafe {
-            let bytestr = AREF(fun, CLOSURE_CODE as isize);
-            let vector = AREF(fun, CLOSURE_CONSTANTS as isize);
-
-            let mut hit_full: *const u8 = core::ptr::null();
-            let mut hit_leaf: *const u8 = core::ptr::null();
-            let mut hit_vectorp: *const u64 = core::ptr::null();
-            let mut hit_ics: *mut runtime::JitCallSiteIc = core::ptr::null_mut();
-            let mut need_compile = false;
-
-            {
-                let jit = &mut *current_jit_ptr();
-                let thresh = hot_threshold(jit);
-                let idx = jit.dispatch.find_or_insert_index(bytestr, vector, args_template);
-                match &mut jit.dispatch.slots[idx].state {
-                    DispatchSlotState::Compiled(entry) => {
-                        hit_full = entry.full_entry;
-                        hit_leaf = entry.leaf_entry;
-                        hit_vectorp = entry.vectorp;
-                        hit_ics = entry
-                            .call_ics
-                            .as_mut()
-                            .map_or(core::ptr::null_mut(), |b| b.as_mut_ptr());
-                    }
-                    DispatchSlotState::Rejected => return None,
-                    DispatchSlotState::Counting(cnt) => {
-                        let first_call = *cnt == 0;
-                        *cnt = cnt.saturating_add(1);
-                        need_compile = *cnt >= thresh;
-                        if first_call {
-                            jit.register_bytecode_string(bytestr);
-                        }
-                        if !need_compile {
-                            return None;
-                        }
-                    }
-                    DispatchSlotState::Empty | DispatchSlotState::Tombstone => unreachable!(),
-                }
-            }
-
-            if need_compile {
-                let max_stack = XFIXNAT(AREF(fun, CLOSURE_STACK_DEPTH as isize)) as usize;
-                let code_len = SCHARS(bytestr) as usize;
-                let code_slice = core::slice::from_raw_parts(SDATA(bytestr) as *const u8, code_len);
-                let meta = compile_and_insert(
-                    bytestr,
-                    vector,
-                    args_template,
-                    code_slice,
-                    max_args as usize,
-                    max_stack,
-                    sym_hint,
-                )?;
-                hit_full = meta.full_entry;
-                hit_leaf = meta.leaf_entry;
-                hit_vectorp = meta.vectorp;
-                hit_ics = meta.call_ics_ptr;
-            }
-
-            if !hit_leaf.is_null() {
-                if let Some(res) =
-                    runtime::invoke_leaf_entry(hit_leaf as usize, args, nargs, hit_vectorp)
-                {
-                    return Some(res);
-                }
-            }
-
-            (*current_jit_ptr()).hits += 1;
-            let entry: JitEntryFn = core::mem::transmute(hit_full);
-            Some(runtime::invoke_jit_entry(
-                entry,
+            try_execute_closure_with_state(
+                current_jit_ptr(),
+                None,
+                None,
                 fun,
                 args_template,
                 nargs,
                 args,
                 sym_hint,
-                hit_ics,
-            ))
+            )
         }
+    }
+}
+
+#[cfg(feature = "cranelift_jit")]
+unsafe fn try_execute_closure_with_state(
+    jit_ptr: *mut IsolateJitState,
+    cm_idx_opt: Option<usize>,
+    min_count: Option<u64>,
+    fun: Lisp_Object,
+    args_template: ptrdiff_t,
+    nargs: ptrdiff_t,
+    args: *mut Lisp_Object,
+    sym_hint: Option<Lisp_Object>,
+) -> Option<Lisp_Object> {
+    let min_args = args_template & 0x7f;
+    let has_rest = (args_template & 0x80) != 0;
+    let max_args = args_template >> 8;
+    if max_args < 0 || max_args >= 128 || nargs < min_args || (!has_rest && nargs > max_args) {
+        return None;
+    }
+    let fixed_arity = !has_rest && min_args == max_args;
+    let entry_slots = (max_args + if has_rest { 1 } else { 0 }) as usize;
+    // SAFETY: Caller supplies a valid lexical closure `CLOSUREP(fun)` on active Lisp thread.
+    // Every mutable borrow of `IsolateJitState` ends before compiling or invoking machine code.
+    unsafe {
+        let bytestr = AREF(fun, CLOSURE_CODE as isize);
+        let vector = AREF(fun, CLOSURE_CONSTANTS as isize);
+        if !STRINGP(bytestr) || STRING_MULTIBYTE(bytestr) || !VECTORP(vector) {
+            return None;
+        }
+        let code_len = SCHARS(bytestr) as usize;
+        let const_len = ASIZE(vector) as usize;
+        let caller_vectorp =
+            fam_base(core::ptr::addr_of_mut!((*XVECTOR(vector)).contents)) as *const u64;
+        let caller_max_stack = XFIXNAT(AREF(fun, CLOSURE_STACK_DEPTH as isize)) as usize;
+
+        let mut hit_full: *const u8 = core::ptr::null();
+        let mut hit_leaf: *const u8 = core::ptr::null();
+        let mut hit_ics: *mut runtime::JitCallSiteIc = core::ptr::null_mut();
+        let mut hit_max_stack = 0usize;
+        let mut need_compile = false;
+
+        {
+            let jit = &mut *jit_ptr;
+            let thresh = hot_threshold_for_len(jit, code_len);
+            let idx = if jit.dispatch.has_switch_entries {
+                jit.dispatch
+                    .find_slot_index(bytestr, vector, args_template, const_len)
+                    .unwrap_or_else(|| {
+                        jit.dispatch.find_or_insert_index(
+                            bytestr,
+                            0 as Lisp_Object,
+                            args_template,
+                            const_len,
+                        )
+                    })
+            } else {
+                jit.dispatch.find_or_insert_index(
+                    bytestr,
+                    0 as Lisp_Object,
+                    args_template,
+                    const_len,
+                )
+            };
+            match &mut jit.dispatch.slots[idx].state {
+                DispatchSlotState::Compiled(entry) => {
+                    hit_full = entry.full_entry;
+                    hit_leaf = entry.leaf_entry;
+                    hit_max_stack = entry.max_stack.max(caller_max_stack);
+                    hit_ics = entry
+                        .call_ics
+                        .as_mut()
+                        .map_or(core::ptr::null_mut(), |b| b.as_mut_ptr());
+                    if let Some(cm_idx) = cm_idx_opt {
+                        jit.closure_jit[cm_idx] = ClosureJitFast {
+                            full_entry: hit_full,
+                            leaf_entry: hit_leaf,
+                            call_ics: hit_ics as *mut c_void,
+                            max_stack: hit_max_stack,
+                            count: 0,
+                            code_len: code_len as u32,
+                            status: JIT_FAST_COMPILED,
+                        };
+                    }
+                }
+                DispatchSlotState::Rejected => {
+                    if let Some(cm_idx) = cm_idx_opt {
+                        jit.closure_jit[cm_idx].status = JIT_FAST_REJECTED;
+                    }
+                    return None;
+                }
+                DispatchSlotState::Counting(cnt) => {
+                    let first_call = *cnt == 0;
+                    let next = (*cnt).saturating_add(1).max(min_count.unwrap_or(0));
+                    *cnt = next;
+                    need_compile = next >= thresh;
+                    if first_call {
+                        jit.register_bytecode_string(bytestr);
+                    }
+                    if !need_compile {
+                        if let Some(cm_idx) = cm_idx_opt {
+                            let cj = &mut jit.closure_jit[cm_idx];
+                            cj.count = next as u32;
+                            cj.code_len = code_len as u32;
+                            cj.status = JIT_FAST_COUNTING;
+                        }
+                        return None;
+                    }
+                }
+                DispatchSlotState::Empty | DispatchSlotState::Tombstone => unreachable!(),
+            }
+        }
+
+        if need_compile {
+            let code_slice = core::slice::from_raw_parts(SDATA(bytestr) as *const u8, code_len);
+            let meta_opt = compile_and_insert(
+                jit_ptr,
+                bytestr,
+                vector,
+                args_template,
+                code_slice,
+                entry_slots,
+                caller_max_stack,
+                fixed_arity,
+                if fixed_arity { sym_hint } else { None },
+            );
+            let Some(meta) = meta_opt else {
+                if let Some(cm_idx) = cm_idx_opt {
+                    let jit = &mut *jit_ptr;
+                    if let Some(slot_idx) = jit.dispatch.find_slot_index(
+                        bytestr,
+                        0 as Lisp_Object,
+                        args_template,
+                        const_len,
+                    ) {
+                        match jit.dispatch.slots[slot_idx].state {
+                            DispatchSlotState::Rejected => {
+                                jit.closure_jit[cm_idx].status = JIT_FAST_REJECTED;
+                            }
+                            DispatchSlotState::Counting(c) => {
+                                let cj = &mut jit.closure_jit[cm_idx];
+                                cj.count = c as u32;
+                                cj.code_len = code_len as u32;
+                                cj.status = JIT_FAST_COUNTING;
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                return None;
+            };
+            hit_full = meta.full_entry;
+            hit_leaf = meta.leaf_entry;
+            hit_ics = meta.call_ics_ptr;
+            hit_max_stack = meta.max_stack.max(caller_max_stack);
+            if let Some(cm_idx) = cm_idx_opt {
+                (*jit_ptr).closure_jit[cm_idx] = ClosureJitFast {
+                    full_entry: hit_full,
+                    leaf_entry: hit_leaf,
+                    call_ics: hit_ics as *mut c_void,
+                    max_stack: hit_max_stack,
+                    count: 0,
+                    code_len: code_len as u32,
+                    status: JIT_FAST_COMPILED,
+                };
+            }
+        }
+
+        if fixed_arity && !hit_leaf.is_null() {
+            if let Some(res) = runtime::invoke_leaf_entry_with_state(
+                jit_ptr,
+                hit_leaf as usize,
+                args,
+                nargs,
+                caller_vectorp,
+            ) {
+                return Some(res);
+            }
+        }
+
+        (*jit_ptr).hits = (*jit_ptr).hits.saturating_add(1);
+        let entry: JitEntryFn = core::mem::transmute(hit_full);
+        Some(runtime::invoke_jit_entry_with_state(
+            jit_ptr,
+            entry,
+            fun,
+            caller_vectorp,
+            hit_max_stack,
+            args_template,
+            nargs,
+            args,
+            if fixed_arity { sym_hint } else { None },
+            hit_ics,
+        ))
+    }
+}
+
+/// Zero-TLS IC target lookup using caller's `jit_ptr`.
+#[cfg(feature = "cranelift_jit")]
+pub(crate) unsafe fn lookup_compiled_for_ic_with_state(
+    jit_ptr: *mut IsolateJitState,
+    fun: Lisp_Object,
+    args_template: ptrdiff_t,
+) -> IcCompileLookup {
+    if jit_ptr.is_null() {
+        return IcCompileLookup::Pending;
+    }
+    // SAFETY: Caller supplies a live lexical `CLOSUREP(fun)` and active `jit_ptr`.
+    unsafe {
+        let jit = &mut *jit_ptr;
+        if !jit.enabled {
+            return IcCompileLookup::Pending;
+        }
+        let bytestr = AREF(fun, CLOSURE_CODE as isize);
+        let vector = AREF(fun, CLOSURE_CONSTANTS as isize);
+        if !STRINGP(bytestr) || STRING_MULTIBYTE(bytestr) || !VECTORP(vector) {
+            return IcCompileLookup::Pending;
+        }
+        let const_len = ASIZE(vector) as usize;
+        let idx_opt = if jit.dispatch.has_switch_entries {
+            jit.dispatch
+                .find_slot_index(bytestr, vector, args_template, const_len)
+                .or_else(|| {
+                    jit.dispatch.find_slot_index(
+                        bytestr,
+                        0 as Lisp_Object,
+                        args_template,
+                        const_len,
+                    )
+                })
+        } else {
+            jit.dispatch
+                .find_slot_index(bytestr, 0 as Lisp_Object, args_template, const_len)
+        };
+        let Some(idx) = idx_opt else {
+            return IcCompileLookup::Pending;
+        };
+        let entry = match &mut jit.dispatch.slots[idx].state {
+            DispatchSlotState::Compiled(entry) => entry,
+            DispatchSlotState::Rejected => return IcCompileLookup::Rejected,
+            _ => return IcCompileLookup::Pending,
+        };
+        let vectorp =
+            fam_base(core::ptr::addr_of_mut!((*XVECTOR(vector)).contents)) as *const u64;
+        let caller_max_stack = XFIXNAT(AREF(fun, CLOSURE_STACK_DEPTH as isize)) as usize;
+        IcCompileLookup::Compiled(IcCompileMeta {
+            full_entry: entry.full_entry,
+            leaf_entry: entry.leaf_entry,
+            call_ics_ptr: entry
+                .call_ics
+                .as_mut()
+                .map_or(core::ptr::null_mut(), |b| b.as_mut_ptr()),
+            vectorp,
+            max_stack: entry.max_stack.max(caller_max_stack),
+            leaf_shape: entry.leaf_shape,
+            leaf_param: entry.leaf_param,
+        })
     }
 }
 
@@ -1635,32 +2071,8 @@ pub(crate) unsafe fn lookup_compiled_for_ic(
     if !is_jit_enabled() {
         return IcCompileLookup::Pending;
     }
-    // SAFETY: Caller supplies a live fixed-arity lexical `CLOSUREP(fun)` on active Lisp thread.
-    unsafe {
-        let bytestr = AREF(fun, CLOSURE_CODE as isize);
-        let vector = AREF(fun, CLOSURE_CONSTANTS as isize);
-        let jit = &mut *current_jit_ptr();
-        let Some(idx) = jit.dispatch.find_slot_index(bytestr, vector, args_template) else {
-            return IcCompileLookup::Pending;
-        };
-        let entry = match &mut jit.dispatch.slots[idx].state {
-            DispatchSlotState::Compiled(entry) => entry,
-            DispatchSlotState::Rejected => return IcCompileLookup::Rejected,
-            _ => return IcCompileLookup::Pending,
-        };
-        IcCompileLookup::Compiled(IcCompileMeta {
-            full_entry: entry.full_entry,
-            leaf_entry: entry.leaf_entry,
-            call_ics_ptr: entry
-                .call_ics
-                .as_mut()
-                .map_or(core::ptr::null_mut(), |b| b.as_mut_ptr()),
-            vectorp: entry.vectorp,
-            max_stack: entry.max_stack,
-            leaf_shape: entry.leaf_shape,
-            leaf_param: entry.leaf_param,
-        })
-    }
+    // SAFETY: Active Lisp thread owns `current_jit_ptr()`.
+    unsafe { lookup_compiled_for_ic_with_state(current_jit_ptr(), fun, args_template) }
 }
 
 /// Compile or retrieve a 1-arg dynamic-binding bytecode closure leaf entry for `IC_KIND_DYN_LEAF`.
@@ -1777,15 +2189,38 @@ pub unsafe fn try_execute_osr(
             }
             let entry_depth = depth_signed as usize;
 
+            let code_len = SCHARS(bytestr) as usize;
+            let code_slice = core::slice::from_raw_parts(bytestr_data, code_len);
+            let const_len = ASIZE(vector) as usize;
+            let osr_vec_key = if code_slice.contains(&0o225) {
+                vector
+            } else {
+                0 as Lisp_Object
+            };
+
             let mut hit_entry: *const u8 = core::ptr::null();
             let mut hit_max_stack = 0usize;
             let mut hit_ics: *mut runtime::JitCallSiteIc = core::ptr::null_mut();
             {
                 let jit = &mut *current_jit_ptr();
-                if let Some(idx) =
-                    jit.osr_table
-                        .find_slot_index(bytestr, vector, loop_header_pc, entry_depth)
-                {
+                if jit.threshold_override.is_none() && code_len > 512 {
+                    jit.osr_table.insert_state(
+                        bytestr,
+                        osr_vec_key,
+                        loop_header_pc,
+                        entry_depth,
+                        const_len,
+                        OsrSlotState::Rejected,
+                    );
+                    return None;
+                }
+                if let Some(idx) = jit.osr_table.find_slot_index(
+                    bytestr,
+                    osr_vec_key,
+                    loop_header_pc,
+                    entry_depth,
+                    const_len,
+                ) {
                     match &mut jit.osr_table.slots[idx].state {
                         OsrSlotState::Compiled(entry) => {
                             hit_entry = entry.entry;
@@ -1796,29 +2231,49 @@ pub unsafe fn try_execute_osr(
                                 .map_or(core::ptr::null_mut(), |b| b.as_mut_ptr());
                         }
                         OsrSlotState::Rejected => return None,
-                        OsrSlotState::Observed | OsrSlotState::Empty | OsrSlotState::Tombstone => {}
+                        OsrSlotState::Observed(probes) => {
+                            if jit.threshold_override.is_none() && *probes < 2 {
+                                *probes += 1;
+                                return None;
+                            }
+                        }
+                        OsrSlotState::Empty | OsrSlotState::Tombstone => {}
                     }
                 } else if jit.threshold_override.is_none() {
-                    // Require a second backedge probe for this loop. The first probe
-                    // can belong to a different loop sharing the frame's quit counter.
+                    // Require 3 backedge probes for this loop (~3072 backedges) before auto OSR compile.
                     jit.register_bytecode_string(bytestr);
                     jit.osr_table.insert_state(
                         bytestr,
-                        vector,
+                        osr_vec_key,
                         loop_header_pc,
                         entry_depth,
-                        OsrSlotState::Observed,
+                        const_len,
+                        OsrSlotState::Observed(1),
                     );
                     return None;
                 }
             }
 
             if hit_entry.is_null() {
-                let t0 = (&mut *current_jit_ptr()).start_automatic_compile(AutomaticCompileKind::Loop)?;
-                let code_len = SCHARS(bytestr) as usize;
-                let code_slice = core::slice::from_raw_parts(bytestr_data, code_len);
-                let const_len = ASIZE(vector) as usize;
                 let constants = core::slice::from_raw_parts(vectorp.cast::<u64>(), const_len);
+                if (*current_jit_ptr()).threshold_override.is_none() {
+                    let (bw_buf, bw_len) = collect_bitwise_syms(constants);
+                    let (_has_loop, _calls, non_inline_calls, _calls_self) =
+                        compiler::analyze_profitability(code_slice, constants, None, &bw_buf[..bw_len]);
+                    if non_inline_calls > 2 && code_len < non_inline_calls * 48 {
+                        let jit = &mut *current_jit_ptr();
+                        jit.osr_table.insert_state(
+                            bytestr,
+                            osr_vec_key,
+                            loop_header_pc,
+                            entry_depth,
+                            const_len,
+                            OsrSlotState::Rejected,
+                        );
+                        return None;
+                    }
+                }
+                let t0 = (&mut *current_jit_ptr()).start_automatic_compile(AutomaticCompileKind::Loop)?;
                 let max_stack = XFIXNAT(AREF(fun, CLOSURE_STACK_DEPTH as isize)).max(1) as usize;
                 let res = compiler::compile_bytecode_osr(
                     code_slice,
@@ -1838,9 +2293,10 @@ pub unsafe fn try_execute_osr(
                         jit.bailouts += 1;
                         jit.osr_table.insert_state(
                             bytestr,
-                            vector,
+                            osr_vec_key,
                             loop_header_pc,
                             entry_depth,
+                            const_len,
                             OsrSlotState::Rejected,
                         );
                         return None;
@@ -1853,9 +2309,10 @@ pub unsafe fn try_execute_osr(
                         jit.bailouts += 1;
                         jit.osr_table.insert_state(
                             bytestr,
-                            vector,
+                            osr_vec_key,
                             loop_header_pc,
                             entry_depth,
+                            const_len,
                             OsrSlotState::Rejected,
                         );
                         return None;
@@ -1875,9 +2332,10 @@ pub unsafe fn try_execute_osr(
                 jit.osr_compiles += 1;
                 jit.osr_table.insert_state(
                     bytestr,
-                    vector,
+                    osr_vec_key,
                     loop_header_pc,
                     entry_depth,
+                    const_len,
                     OsrSlotState::Compiled(OsrCompiledEntry {
                         entry: ptr,
                         code_len: code_size,
@@ -1906,24 +2364,118 @@ pub unsafe fn try_execute_osr(
     }
 }
 
+unsafe fn collect_bitwise_syms(constants_raw: &[u64]) -> ([u64; 4], usize) {
+    type ManyFn = unsafe extern "C-unwind" fn(isize, *mut Lisp_Object) -> Lisp_Object;
+    let mut syms = [0u64; 4];
+    let mut len = 0usize;
+    // SAFETY: Caller passes raw Lisp_Object constants from a live closure vector on the VM thread.
+    unsafe {
+        let logand_p = (crate::common::Flogand as ManyFn) as usize;
+        let logior_p = (crate::common::Flogior as ManyFn) as usize;
+        let logxor_p = (crate::common::Flogxor as ManyFn) as usize;
+        for &raw in constants_raw {
+            let obj = raw as usize as Lisp_Object;
+            if BARE_SYMBOL_P(obj) {
+                let fn_obj = (*XBARE_SYMBOL(obj)).u.s.function;
+                if SUBRP(fn_obj) && !NATIVE_COMP_FUNCTION_DYNP(fn_obj) {
+                    let subr = XSUBR(fn_obj);
+                    if (*subr).max_args as isize == MANY {
+                        if let Some(f) = (*subr).function.aMANY {
+                            let p = f as usize;
+                            if p == logand_p || p == logior_p || p == logxor_p {
+                                if !syms[..len].contains(&raw) {
+                                    syms[len] = raw;
+                                    len += 1;
+                                    if len == syms.len() {
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    (syms, len)
+}
+
 #[cfg(feature = "cranelift_jit")]
 unsafe fn compile_and_insert(
+    jit_ptr: *mut IsolateJitState,
     bytestr: Lisp_Object,
     vector: Lisp_Object,
     args_template: isize,
     code_slice: &[u8],
-    nargs: usize,
+    entry_slots: usize,
     max_stack: usize,
+    fixed_arity: bool,
     sym_hint: Option<Lisp_Object>,
 ) -> Option<IcCompileMeta> {
-    // SAFETY: Update the owning isolate's budget without holding the state across compilation.
-    let t0 = unsafe { (&mut *current_jit_ptr()).start_automatic_compile(AutomaticCompileKind::Call) }?;
     // SAFETY: `vector` is a live `Lisp_Vector` on the active Lisp thread; no `IsolateJitState`
     // borrow is active while compiling.
-    let (const_len, vectorp, constants_raw): (usize, *const u64, Vec<u64>) = unsafe {
+    let (const_len, vectorp, constants_slice): (usize, *const u64, &[u64]) = unsafe {
         let len = ASIZE(vector) as usize;
         let ptr = fam_base(core::ptr::addr_of_mut!((*XVECTOR(vector)).contents)) as *const u64;
-        (len, ptr, core::slice::from_raw_parts(ptr, len).to_vec())
+        (len, ptr, core::slice::from_raw_parts(ptr, len))
+    };
+    // Automatic cost-benefit admission: skip large/call-heavy/straight-line glue before spending budget.
+    // Explicit `force_compile_closure` and `FEMACS_JIT_THRESHOLD=...` always bypass this check.
+    if unsafe { (*jit_ptr).threshold_override.is_none() } {
+        let (bw_buf, bw_len) = unsafe { collect_bitwise_syms(constants_slice) };
+        let (has_loop, _call_count, non_inline_calls, calls_self) = compiler::analyze_profitability(
+            code_slice,
+            constants_slice,
+            if fixed_arity { sym_hint.map(|s| s as u64) } else { None },
+            &bw_buf[..bw_len],
+        );
+        let profitable = if code_slice.len() > 512 {
+            false
+        } else if non_inline_calls == 0 && code_slice.len() <= 256 {
+            true
+        } else if calls_self && code_slice.len() <= 256 && non_inline_calls <= 2 {
+            true
+        } else {
+            has_loop && (non_inline_calls <= 2 || code_slice.len() >= non_inline_calls * 48)
+        };
+        if !profitable {
+            // SAFETY: Owning Lisp thread has exclusive access to `jit_ptr`.
+            unsafe {
+                let jit = &mut *jit_ptr;
+                let idx = jit.dispatch.find_or_insert_index(
+                    bytestr,
+                    0 as Lisp_Object,
+                    args_template,
+                    const_len,
+                );
+                jit.dispatch.slots[idx].state = DispatchSlotState::Rejected;
+            }
+            return None;
+        }
+    }
+    let compile_kind = if code_slice.len() <= 32 {
+        AutomaticCompileKind::TinyLeaf
+    } else {
+        AutomaticCompileKind::Call
+    };
+    // SAFETY: Update the owning isolate's budget without holding the state across compilation.
+    let Some(t0) = (unsafe { (&mut *jit_ptr).start_automatic_compile(compile_kind) }) else {
+        // Reset hotness counter on deferral so hot closures don't hammer the budget on every call.
+        // SAFETY: Owning Lisp thread has exclusive access to `jit_ptr`.
+        unsafe {
+            let jit = &mut *jit_ptr;
+            if let Some(idx) = jit.dispatch.find_slot_index(
+                bytestr,
+                0 as Lisp_Object,
+                args_template,
+                const_len,
+            ) {
+                if let DispatchSlotState::Counting(ref mut cnt) = jit.dispatch.slots[idx].state {
+                    *cnt = 0;
+                }
+            }
+        }
+        return None;
     };
     // SAFETY: Executed on the owning Lisp thread under VM lock where static symbol `Qt` is initialized.
     let qt_raw = unsafe { Qt() as u64 };
@@ -1934,10 +2486,10 @@ unsafe fn compile_and_insert(
     let res = compiler::compile_bytecode(
         code_slice,
         const_len,
-        &constants_raw,
-        nargs,
+        constants_slice,
+        entry_slots,
         max_stack,
-        sym_hint.map(|s| s as u64),
+        if fixed_arity { sym_hint.map(|s| s as u64) } else { None },
         qt_raw,
         true,
         None,
@@ -1945,15 +2497,20 @@ unsafe fn compile_and_insert(
     let elapsed = t0.elapsed();
 
     // SAFETY: Owning Lisp thread holds exclusive access to the active isolate's JIT state; no other borrow is live here.
-    let jit = unsafe { &mut *current_jit_ptr() };
-    jit.record_automatic_compile(AutomaticCompileKind::Call, t0, elapsed);
+    let jit = unsafe { &mut *jit_ptr };
+    jit.record_automatic_compile(compile_kind, t0, elapsed);
     jit.register_bytecode_string(bytestr);
 
     let artifact = match res {
         Ok(art) => art,
         Err(_err) => {
             jit.bailouts += 1;
-            let idx = jit.dispatch.find_or_insert_index(bytestr, vector, args_template);
+            let idx = jit.dispatch.find_or_insert_index(
+                bytestr,
+                0 as Lisp_Object,
+                args_template,
+                const_len,
+            );
             if matches!(jit.dispatch.slots[idx].state, DispatchSlotState::Compiled(_)) {
                 jit.dispatch.compiled_count = jit.dispatch.compiled_count.saturating_sub(1);
             }
@@ -1967,13 +2524,22 @@ unsafe fn compile_and_insert(
         Ok(p) => p,
         Err(_err) => {
             jit.bailouts += 1;
-            let idx = jit.dispatch.find_or_insert_index(bytestr, vector, args_template);
+            let idx = jit.dispatch.find_or_insert_index(
+                bytestr,
+                0 as Lisp_Object,
+                args_template,
+                const_len,
+            );
             jit.dispatch.slots[idx].state = DispatchSlotState::Rejected;
             return None;
         }
     };
-    let leaf_entry = if let Some(ref leaf_bytes) = artifact.leaf_code {
-        jit.slab.allocate(leaf_bytes).unwrap_or(core::ptr::null())
+    let leaf_entry = if fixed_arity {
+        if let Some(ref leaf_bytes) = artifact.leaf_code {
+            jit.slab.allocate(leaf_bytes).unwrap_or(core::ptr::null())
+        } else {
+            core::ptr::null()
+        }
     } else {
         core::ptr::null()
     };
@@ -1992,20 +2558,36 @@ unsafe fn compile_and_insert(
         jit.leaf_compiles += 1;
     }
 
-    let idx = jit.dispatch.find_or_insert_index(bytestr, vector, args_template);
+    let idx = jit.dispatch.find_or_insert_index(
+        bytestr,
+        0 as Lisp_Object,
+        args_template,
+        const_len,
+    );
     if !matches!(jit.dispatch.slots[idx].state, DispatchSlotState::Compiled(_)) {
         jit.dispatch.compiled_count += 1;
     }
+    let leaf_shape = if !leaf_entry.is_null() {
+        artifact.leaf_shape
+    } else {
+        runtime::TINY_LEAF_NONE
+    };
+    let leaf_param = if !leaf_entry.is_null() {
+        artifact.leaf_param
+    } else {
+        0
+    };
     jit.dispatch.slots[idx].state = DispatchSlotState::Compiled(Box::new(CompiledDispatchEntry {
         full_entry,
         leaf_entry,
-        leaf_shape: artifact.leaf_shape,
-        leaf_param: artifact.leaf_param,
+        leaf_shape,
+        leaf_param,
         code_len,
-        vectorp,
         max_stack,
         call_ics: call_ics_box,
     }));
+    // Upgrade existing `IC_KIND_BC_CLOSURE` call sites on their next invocation.
+    jit.function_def_epoch = jit.function_def_epoch.wrapping_add(1);
 
     Some(IcCompileMeta {
         full_entry,
@@ -2013,8 +2595,8 @@ unsafe fn compile_and_insert(
         call_ics_ptr,
         vectorp,
         max_stack,
-        leaf_shape: artifact.leaf_shape,
-        leaf_param: artifact.leaf_param,
+        leaf_shape,
+        leaf_param,
     })
 }
 
@@ -2039,24 +2621,37 @@ pub unsafe fn force_compile_closure(fun: Lisp_Object, sym_hint: Option<Lisp_Obje
             let args_template = XFIXNUM(tmpl);
             let min_args = args_template & 0x7f;
             let has_rest = (args_template & 0x80) != 0;
-            let max_args = (args_template >> 8) & 0x7f;
-            if has_rest || min_args != max_args {
-                return Err("variable-arity closures stay on bytecode VM".into());
+            let max_args = args_template >> 8;
+            if max_args < 0 || max_args >= 128 {
+                return Err("closure has too many positional arguments for Tier 1".into());
             }
+            let fixed_arity = !has_rest && min_args == max_args;
+            let entry_slots = (max_args + if has_rest { 1 } else { 0 }) as usize;
             let bytestr = AREF(fun, CLOSURE_CODE as isize);
             let vector = AREF(fun, CLOSURE_CONSTANTS as isize);
             let max_stack = XFIXNAT(AREF(fun, CLOSURE_STACK_DEPTH as isize)) as usize;
             let code_len = SCHARS(bytestr) as usize;
             let code_slice = core::slice::from_raw_parts(SDATA(bytestr) as *const u8, code_len);
+            let const_len = ASIZE(vector) as usize;
+            let has_switch = code_slice.contains(&0o225);
+            let vector_key = if has_switch {
+                vector
+            } else {
+                0 as Lisp_Object
+            };
             {
                 let jit = &*current_jit_ptr();
-                if let Some(idx) = jit.dispatch.find_slot_index(bytestr, vector, args_template) {
+                if let Some(idx) = jit.dispatch.find_slot_index(
+                    bytestr,
+                    vector_key,
+                    args_template,
+                    const_len,
+                ) {
                     if let DispatchSlotState::Compiled(ref entry) = jit.dispatch.slots[idx].state {
                         return Ok(entry.code_len);
                     }
                 }
             }
-            let const_len = ASIZE(vector) as usize;
             let ptr =
                 fam_base(core::ptr::addr_of_mut!((*XVECTOR(vector)).contents)) as *const u64;
             let constants_raw = core::slice::from_raw_parts(ptr, const_len);
@@ -2065,9 +2660,9 @@ pub unsafe fn force_compile_closure(fun: Lisp_Object, sym_hint: Option<Lisp_Obje
                 code_slice,
                 const_len,
                 constants_raw,
-                max_args as usize,
+                entry_slots,
                 max_stack,
-                sym_hint.map(|s| s as u64),
+                if fixed_arity { sym_hint.map(|s| s as u64) } else { None },
                 Qt() as u64,
                 true,
                 Some(&|slot| runtime::snapshot_switch_targets(constants_raw[slot])),
@@ -2078,8 +2673,12 @@ pub unsafe fn force_compile_closure(fun: Lisp_Object, sym_hint: Option<Lisp_Obje
             jit.compile_ns = jit.compile_ns.saturating_add(elapsed_ns);
             jit.register_bytecode_string(bytestr);
             let exec_ptr = jit.slab.allocate(&artifact.code)?;
-            let leaf_ptr = if let Some(ref leaf_bytes) = artifact.leaf_code {
-                jit.slab.allocate(leaf_bytes).unwrap_or(core::ptr::null())
+            let leaf_ptr = if fixed_arity {
+                if let Some(ref leaf_bytes) = artifact.leaf_code {
+                    jit.slab.allocate(leaf_bytes).unwrap_or(core::ptr::null())
+                } else {
+                    core::ptr::null()
+                }
             } else {
                 core::ptr::null()
             };
@@ -2091,28 +2690,66 @@ pub unsafe fn force_compile_closure(fun: Lisp_Object, sym_hint: Option<Lisp_Obje
             } else {
                 None
             };
+            let call_ics_ptr = call_ics_box
+                .as_ref()
+                .map_or(core::ptr::null(), |b| b.as_ptr()) as *mut c_void;
             jit.compiles += 1;
             if !leaf_ptr.is_null() {
                 jit.leaf_compiles += 1;
             }
-            let idx = jit.dispatch.find_or_insert_index(bytestr, vector, args_template);
-            if matches!(jit.dispatch.slots[idx].state, DispatchSlotState::Rejected) {
-                // Existing generic ICs may have cached this rejection.
+            if has_switch {
+                jit.dispatch.has_switch_entries = true;
+            }
+            let idx = jit.dispatch.find_or_insert_index(
+                bytestr,
+                vector_key,
+                args_template,
+                const_len,
+            );
+            let was_compiled =
+                matches!(jit.dispatch.slots[idx].state, DispatchSlotState::Compiled(_));
+            if !was_compiled {
+                jit.dispatch.compiled_count += 1;
+                // Existing generic or pending-bytecode ICs may have cached the old state.
                 jit.function_def_epoch = jit.function_def_epoch.wrapping_add(1);
             }
-            if !matches!(jit.dispatch.slots[idx].state, DispatchSlotState::Compiled(_)) {
-                jit.dispatch.compiled_count += 1;
-            }
+            let leaf_shape = if !leaf_ptr.is_null() {
+                artifact.leaf_shape
+            } else {
+                runtime::TINY_LEAF_NONE
+            };
+            let leaf_param = if !leaf_ptr.is_null() {
+                artifact.leaf_param
+            } else {
+                0
+            };
             jit.dispatch.slots[idx].state = DispatchSlotState::Compiled(Box::new(CompiledDispatchEntry {
                 full_entry: exec_ptr,
                 leaf_entry: leaf_ptr,
-                leaf_shape: artifact.leaf_shape,
-                leaf_param: artifact.leaf_param,
+                leaf_shape,
+                leaf_param,
                 code_len: code_size,
-                vectorp: ptr,
                 max_stack,
                 call_ics: call_ics_box,
             }));
+            let cm_idx = closure_cache_index(fun);
+            if jit.closure_meta[cm_idx].fun == fun as usize {
+                jit.closure_jit[cm_idx] = ClosureJitFast {
+                    full_entry: exec_ptr,
+                    leaf_entry: leaf_ptr,
+                    call_ics: call_ics_ptr,
+                    max_stack,
+                    count: 0,
+                    code_len: code_len as u32,
+                    status: JIT_FAST_COMPILED,
+                };
+            }
+            let target_bytestr = bytestr as usize;
+            for (i, cm) in jit.closure_meta.iter().enumerate() {
+                if i != cm_idx && cm.fun != 0 && cm.bytestr == target_bytestr {
+                    jit.closure_jit[i] = ClosureJitFast::EMPTY;
+                }
+            }
             Ok(code_size)
         }
     }
@@ -2143,8 +2780,8 @@ pub unsafe fn compile_closure_aot_bytes(
             let args_template = XFIXNUM(tmpl);
             let min_args = args_template & 0x7f;
             let has_rest = (args_template & 0x80) != 0;
-            let max_args = (args_template >> 8) & 0x7f;
-            if has_rest || min_args != max_args {
+            let max_args = args_template >> 8;
+            if has_rest || min_args != max_args || max_args < 0 || max_args >= 128 {
                 return Err("variable-arity closure not supported for AOT".into());
             }
             let bytestr = AREF(fun, CLOSURE_CODE as isize);
@@ -2189,8 +2826,8 @@ pub unsafe fn extract_aot_inputs(
         let args_template = XFIXNUM(tmpl);
         let min_args = args_template & 0x7f;
         let has_rest = (args_template & 0x80) != 0;
-        let max_args = (args_template >> 8) & 0x7f;
-        if has_rest || min_args != max_args {
+        let max_args = args_template >> 8;
+        if has_rest || min_args != max_args || max_args < 0 || max_args >= 128 {
             return Err("variable-arity closure not supported for AOT".into());
         }
         let bytestr = AREF(fun, CLOSURE_CODE as isize);
@@ -2423,6 +3060,7 @@ DEFUN!(
             jit.leaf_hits = 0;
             jit.osr_hits = 0;
             jit.ic_misses = 0;
+            jit.closure_jit.fill(ClosureJitFast::EMPTY);
         }
         Qnil()
     }
@@ -2566,28 +3204,35 @@ mod tests {
         for i in 1usize..=320usize {
             let bs = (i * 0x100) as Lisp_Object;
             let vec = (i * 0x200) as Lisp_Object;
-            let idx = table.find_or_insert_index(bs, vec, 0x101);
+            let idx = table.find_or_insert_index(bs, vec, 0x101, 4);
             table.slots[idx].state = DispatchSlotState::Counting(i as u64);
         }
         assert_eq!(table.occupied, 320);
         for i in 1usize..=320usize {
             let bs = (i * 0x100) as Lisp_Object;
             let vec = (i * 0x200) as Lisp_Object;
-            assert!(table.find_slot_index(bs, vec, 0x101).is_some());
+            assert!(table.find_slot_index(bs, vec, 0x101, 4).is_some());
         }
+        // Closures sharing `(bytestr, args_template, const_len)` with distinct constant vectors share one slot.
+        let shared_bs = 0x9000 as Lisp_Object;
+        let slot_a = table.find_or_insert_index(shared_bs, 0 as Lisp_Object, 0x101, 3);
+        let slot_b = table.find_or_insert_index(shared_bs, 0 as Lisp_Object, 0x101, 3);
+        assert_eq!(slot_a, slot_b);
+        let slot_diff_len = table.find_or_insert_index(shared_bs, 0 as Lisp_Object, 0x101, 4);
+        assert_ne!(slot_a, slot_diff_len);
+
         table.clear_counts_and_rejected();
         assert_eq!(table.occupied, 0);
 
         let mut state = IsolateJitState::new();
         state.active_jit_frames = 1;
-        let idx = state.dispatch.find_or_insert_index(0x1000 as Lisp_Object, 0x2000 as Lisp_Object, 0x101);
+        let idx = state.dispatch.find_or_insert_index(0x1000 as Lisp_Object, 0x2000 as Lisp_Object, 0x101, 2);
         state.dispatch.slots[idx].state = DispatchSlotState::Compiled(Box::new(CompiledDispatchEntry {
             full_entry: core::ptr::null(),
             leaf_entry: core::ptr::null(),
             leaf_shape: 0,
             leaf_param: 0,
             code_len: 16,
-            vectorp: core::ptr::null(),
             max_stack: 2,
             call_ics: Some(vec![runtime::JitCallSiteIc::EMPTY; 2].into_boxed_slice()),
         }));
@@ -2597,6 +3242,27 @@ mod tests {
         state.active_jit_frames = 0;
         state.teardown();
         assert!(state.retired_call_ics.is_empty());
+
+        // Profitability filter: keep loops, 0-call leaves, and tiny drivers; reject call-heavy glue.
+        assert_eq!(compiler::analyze_profitability(&[0o211, 0o124, 0o207], &[], None, &[]), (false, 0, 0, false));
+        assert_eq!(compiler::analyze_profitability(&[0o300, 0o202, 0, 0, 0o207], &[], None, &[]), (true, 0, 0, false));
+        // Straight-line glue wrapper (1 non-inline call, no loop, no self recursion) is unprofitable.
+        let (sg_loop, sg_calls, sg_non_inline, sg_self) =
+            compiler::analyze_profitability(&[0o300, 0o211, 0o041, 0o207], &[0x100], None, &[]);
+        assert!(!sg_loop && sg_calls == 1 && sg_non_inline == 1 && !sg_self);
+        // Bitwise 2-call leaf (`logand` + `logxor`) treats bitwise constants as inline-eligible.
+        let (bw_loop, bw_calls, bw_non_inline, bw_self) = compiler::analyze_profitability(
+            &[0o001, 0o002, 0o042, 0o042, 0o207],
+            &[0x1000, 0x2000],
+            None,
+            &[0x1000, 0x2000],
+        );
+        assert!(!bw_loop && bw_calls == 2 && bw_non_inline == 0 && !bw_self);
+        let mut glue = vec![0o300, 0o211, 0o041, 0o210].repeat(16);
+        glue.push(0o207);
+        let (glue_loop, glue_calls, glue_non_inline, _) =
+            compiler::analyze_profitability(&glue, &[], None, &[]);
+        assert!(!glue_loop && glue_calls == 16 && glue_non_inline == 16 && glue.len() < glue_calls * 32);
     }
 
     #[cfg(all(feature = "cranelift_jit", feature = "isolate_vm"))]
@@ -2628,14 +3294,13 @@ mod tests {
                 leaf_op: BC_LEAF_ADD_CONST_SLOT,
                 _pad: 0,
             };
-            let d_idx = jit.dispatch.find_or_insert_index(bs, vec, 0x101);
+            let d_idx = jit.dispatch.find_or_insert_index(bs, vec, 0x101, 2);
             jit.dispatch.slots[d_idx].state = DispatchSlotState::Compiled(Box::new(CompiledDispatchEntry {
                 full_entry: core::ptr::null(),
                 leaf_entry: core::ptr::null(),
                 leaf_shape: 0,
                 leaf_param: 0,
                 code_len: 16,
-                vectorp: core::ptr::null(),
                 max_stack: 2,
                 call_ics: Some(vec![runtime::JitCallSiteIc::EMPTY; 1].into_boxed_slice()),
             }));
@@ -2645,6 +3310,7 @@ mod tests {
                 vec,
                 2,
                 1,
+                2,
                 OsrSlotState::Compiled(OsrCompiledEntry {
                     entry: core::ptr::null(),
                     code_len: 16,
@@ -2681,8 +3347,8 @@ mod tests {
         unsafe {
             let jit = &mut *current_jit_ptr();
             assert_eq!(jit.closure_meta[1].fun, 0);
-            assert!(jit.dispatch.find_slot_index(bs, vec, 0x101).is_none());
-            assert!(jit.osr_table.find_slot_index(bs, vec, 2, 1).is_none());
+            assert!(jit.dispatch.find_slot_index(bs, vec, 0x101, 2).is_none());
+            assert!(jit.osr_table.find_slot_index(bs, vec, 2, 1, 2).is_none());
             assert!(jit.dyn_leaf_table.lookup(bs, vec, sym).is_none());
             assert_eq!(jit.retired_call_ics.len(), 2);
             jit.active_jit_frames = 0;

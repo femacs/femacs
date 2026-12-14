@@ -18,6 +18,22 @@
 
 ## 0. 总则
 
+### P-525：Cranelift JIT 收益准入、IC/OSR 分层、单次 TLS 新生代分配与 `sustained-compile` 持续编译门禁（2026-12-14）
+
+真实多秒级编译器负载（如持续编译与解释器混合执行）分析显示四项性能瓶颈：自动 Tier-1 接纳了大量无循环直通胶水包装函数导致本机/VM 往返与缓存抖动、调用点缺少针对常用 1 参数纯谓词及固定/变参内联函数的直接旁路与多态 `MEGAMORPHIC` 短路、`ClosureFastMeta` 64 槽缓存存在哈希冲突及 `force_compile_closure`/`exec_byte_code` 对模板或代次不一致状态的处理漏洞、`Fcons` 新生代快路径每单元两次读取 TLS isolate 指针且增量 Major GC 将 Fixnum/`nil`/hash 空槽键误入灰栈。
+
+改动保留全部动态重载、栈上字节码原地修改去优化、GC 安全边界及显式 `FEMACS_JIT_THRESHOLD` 覆盖语义：
+
+1. **`crates/lisp-vm/src/jit/{compiler,mod,runtime}.rs` & `crates/lisp-vm/src/ported/src/bytecode.rs`**：
+   - 将 `ClosureFastMeta` 与对齐的 64 字节 `ClosureJitFast` 扩至 512 槽并统一采用 `closure_cache_index` 位混洗；`exec_byte_code` 仅在 `FIXNUMP(CLOSURE_ARGLIST) && XFIXNUM == args_template` 时写入快缓存，防止动态闭包误污染词法 arity；修复 `DOCALL` 栈深超限、多闭包共享 bytecode 字符串时的邻槽清理与 `femacs-jit-clear-cache` 同步清空，并统一使用 `is_jit_enabled_with_state` 同时检查环境变量与 isolate 状态。
+   - 收紧自动 JIT 收益准入（拒绝直通调用胶水与高调用密度短循环；区分 `TinyLeaf`/`Call`/`Loop` 独立预算，阈值按 `<=32 / <=128 / >128` 分档，OSR 需 3 次回边探针且限制自动编译长度）、按 `(bytestr, vector_key, args_template, const_len)` 合并派发/OSR 表键、移除 `on_gc_before_sweep` 中冗余的 `bytestr_mutation_epoch` 递推，并在 Cranelift 后端引入 `dirty_slots` 脏槽位跟踪省去已落盘槽位重复写入，超过 256B/多调用函数改用 `single_pass` 降低编译开销。
+   - 在 96 字节 `JitCallSiteIc` 扩充 `IC_KIND_SUBR_PURE1`（12 个无副作用单参谓词直调）、`IC_KIND_SUBR_FIXED`/`MANY`、`IC_KIND_BC_CLOSURE`（直接区分未编译与已拒绝闭包并随 `function_def_epoch` 升级）及 `miss_count >= 4` 触发的 `IC_KIND_MEGAMORPHIC` 前置短路；为 `eq`/`symbolp`/`car`/`cdr`/`cons`/`length`/`aref`/`memq`/`assq`/`string=`/`varref`/`varset`/`get` 提供无 `catch_unwind` 快路径，新增 `&optional`/`&rest` JIT 编译与 7 个指令降阶。
+2. **`crates/lisp-vm/src/gc_engine.rs` & `crates/lisp-vm/src/ported/src/alloc.rs`**：
+   - 新增 `try_alloc_nursery_cons_and_account`，`Fcons` 快路径单次 `current_isolate_ptr()` 读取完成新生代分配与 `consing_until_gc`/`cons_cells_consed` 记账；`step_major_mark_slice` 经 `push_major_gray` 跳过 Fixnum、`nil` 与 hash 哨兵槽位，并新增 `is_jit_bytecode_live`。
+3. **`tools/bench-vs-reference-vm.el` & `crates/lisp/tests/engine_integration.rs`**：
+   - 在 `--jit-only` 门禁新增永久性的真实持续编译+执行负载 `sustained-compile`（跨引擎校验和 `72224293`，`FEMACS_JIT=1 / FEMACS_JIT=0 <= 0.90x`），并在集成测试扩充 `&optional`/`&rest`、`wrong-number-of-arguments`、活跃帧字节码改写去优化与 7 个新指令回归。
+4. **实测验证**：`lisp-vm jit::`（14/14）、定向 Release `engine_integration`（含 `FEMACS_JIT_THRESHOLD=16` 下 `engine_phase3_jit_ic_leaf_osr_and_gc_aba`、`engine_nogil_8thread_gc_jit_isolation`、`engine_phase4_incremental_major_finalizer_and_eval_leaf_gc_order`）、`tools/check-unsafe-boundary.el`（0 错误）与 `tools/check-own-voice.el`（0 失败）全部通过；`--jit-only` 全 7 项门禁通过（`BENCH_JIT_WORKLOADS_PASS`，其中 `sustained-compile` 为 `0.73x`，`1250.7 ms` vs `1716.8 ms`，`compile=27.5 ms`；`lexical-funcall` `0.34x`、`lexical-defun` `0.20x`、`switch-loop` `0.48x`）；真实多秒编译器工作流 3 组对照中 `FEMACS JIT=1` 已与 `JIT=0` 打平（`24.89B` vs `24.86B` 退休指令，7 份输出与基线 SHA-256 逐字节一致，对照 100% the reference 兼容）。
+
 ### P-524：增量 Major GC 非 cons 块级 O(1) 标记位图与 `Fvector` 年轻根跳过（2026-12-13）
 
 采样与 A14/JSON 剖析显示两项 GC 热点：增量 Major GC 对非 pdumper 堆的 `Lisp_Float`、`Lisp_String` 与常规 `vector_block` 对象仍以 `FxPtrSet`（`visited_noncons`）哈希表逐个去重，引发大量哈希探查与表扩容抖动；`Fvector` 创建的纯符号/数字/字符串向量仍全部压入 `nursery.young_vectors`，Minor GC 期间必须重扫。

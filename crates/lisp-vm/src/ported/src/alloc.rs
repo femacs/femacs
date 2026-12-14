@@ -3421,10 +3421,8 @@ DEFUN! ("cons", Fcons, Scons, 2, 2, 0,
        {
   let mut val: Lisp_Object;
 
-  if let Some (nval) = crate::gc_engine::try_alloc_nursery_cons (car, cdr)
+  if let Some (nval) = crate::gc_engine::try_alloc_nursery_cons_and_account (car, cdr)
     {
-      (*consing_until_gc.as_mut_ptr ()) -= std::mem::size_of::<Lisp_Cons> () as EMACS_INT;
-      (*cons_cells_consed.as_mut_ptr ()) += 1;
       #[cfg(feature = "femacs_gc_observer")]
       { gc_observation::cons_birth(lisp_h_XCONS_untracked(nval)); }
       return nval;
@@ -5215,6 +5213,15 @@ unsafe fn string_marked_p (s: *const Lisp_String) -> bool
     { pdumper_marked_p (s as *const c_void) }
     else { XSTRING_MARKED_P! (s) };
 
+  }
+}
+
+#[inline]
+pub(crate) unsafe fn is_jit_bytecode_live (bytestr: Lisp_Object) -> bool
+{
+  // SAFETY: Invoked at start of GC sweep before `sweep_strings` frees unmarked strings.
+  unsafe {
+    STRINGP (bytestr) && string_marked_p (XSTRING (bytestr))
   }
 }
 

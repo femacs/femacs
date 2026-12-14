@@ -937,12 +937,73 @@ pub unsafe extern "C-unwind" fn exec_byte_code (mut fun: Lisp_Object, mut args_t
 {
   // SAFETY: VM evaluator/bytecode/primitive boundary; called on the active Lisp thread with rooted `specpdl`/`bc` state, propagating failures via `NonLocalExit`.
   unsafe {
-  if crate::jit::is_jit_enabled ()
+  let jit_state = crate::jit::current_jit_ptr ();
+  if crate::jit::is_jit_enabled_with_state (jit_state) && CLOSUREP (fun)
     {
-      if let Some (jit_res) = crate::jit::try_execute_closure (fun, args_template, nargs, args, None)
+      let tmpl_obj: Lisp_Object = AREF (fun, CLOSURE_ARGLIST as isize);
+      if FIXNUMP (tmpl_obj) && XFIXNUM (tmpl_obj) == args_template
+	{
+	  let ic_epoch: u64 = (*jit_state).bytestr_mutation_epoch;
+	  let cm_idx: usize = crate::jit::closure_cache_index (fun);
+	  let cm = &(*jit_state).closure_meta[cm_idx];
+	  if cm.fun == fun as usize && cm.epoch == ic_epoch
+	    {
+	      if let Some (jit_res) = crate::jit::try_execute_closure_fast (jit_state, cm_idx, fun, args_template, nargs, args, None)
+		{ return jit_res; }
+	    }
+	  else
+	    {
+	      let next_bs = AREF (fun, CLOSURE_CODE as isize);
+	      let next_vec = AREF (fun, CLOSURE_CONSTANTS as isize);
+	      if STRINGP (next_bs) && !STRING_MULTIBYTE (next_bs) && VECTORP (next_vec)
+		{
+		  let next_max = XFIXNAT (AREF (fun, CLOSURE_STACK_DEPTH as isize));
+		  let next_bs_data = SDATA (next_bs);
+		  let next_vecp = fam_base (core::ptr::addr_of_mut! ((*XVECTOR (next_vec)).contents));
+		  if next_max <= (u16::MAX as EMACS_INT)
+		    {
+		      let (leaf_op, leaf_param) = crate::jit::classify_bc_leaf (args_template, next_bs, next_vec, next_bs_data as *const u8, next_vecp as *const Lisp_Object);
+		      (*jit_state).register_bytecode_string (next_bs);
+		      (*jit_state).closure_meta[cm_idx] = crate::jit::ClosureFastMeta {
+			epoch: ic_epoch,
+			fun: fun as usize,
+			bytestr: next_bs as usize,
+			vector: next_vec as usize,
+			bytestr_data: next_bs_data as *const u8,
+			vectorp: next_vecp as *const Lisp_Object,
+			leaf_param,
+			template: args_template as i32,
+			max_stack: next_max as u16,
+			leaf_op,
+			_pad: 0,
+		      };
+		      (*jit_state).closure_jit[cm_idx] = crate::jit::ClosureJitFast::EMPTY;
+		      if let Some (jit_res) = crate::jit::try_execute_closure_fast (jit_state, cm_idx, fun, args_template, nargs, args, None)
+			{ return jit_res; }
+		    }
+		  else if let Some (jit_res) = crate::jit::try_execute_closure (fun, args_template, nargs, args, None)
+		    { return jit_res; }
+		}
+	    }
+	}
+      else if let Some (jit_res) = crate::jit::try_execute_closure (fun, args_template, nargs, args, None)
 	{ return jit_res; }
     }
   exec_byte_code_inner (fun, args_template, nargs, args, None)
+  }
+}
+
+/// Direct bytecode entry bypassing `try_execute_closure`, used when an IC already proved
+/// the target closure rejected auto-JIT compilation.
+pub(crate) unsafe fn exec_byte_code_inner_direct (
+  fun: Lisp_Object,
+  args_template: ptrdiff_t,
+  nargs: ptrdiff_t,
+  args: *mut Lisp_Object,
+) -> Lisp_Object {
+  // SAFETY: Caller verified `CLOSUREP(fun)` and args on active Lisp thread under VM lock.
+  unsafe {
+    exec_byte_code_inner (fun, args_template, nargs, args, None)
   }
 }
 
@@ -1212,7 +1273,7 @@ unsafe fn exec_byte_code_inner (mut fun: Lisp_Object, mut args_template: ptrdiff
 	    {
 	      quitcounter = 1;
 	      bc_periodic_gc_and_quit ();
-	      jit_on = crate::jit::is_jit_enabled ();
+	      jit_on = crate::jit::is_jit_enabled_with_state (jit_state);
 	      if jit_on
 		{
 		  let cur_fp: *mut bc_frame = (*bc).fp as *mut bc_frame;
@@ -1306,8 +1367,9 @@ unsafe fn exec_byte_code_inner (mut fun: Lisp_Object, mut args_template: ptrdiff
 	  if ! BASE_EQ (prev_fun, fun)
 	    {
 	      fun = prev_fun;
-	      let ic_ep: u64 = (*jit_state).function_def_epoch;
-	      let cm = &(*jit_state).closure_meta[((fun as usize) >> 4) & 63];
+	      let ic_ep: u64 = (*jit_state).bytestr_mutation_epoch;
+	      let cm_idx: usize = crate::jit::closure_cache_index (fun);
+	      let cm = &(*jit_state).closure_meta[cm_idx];
 	      if cm.fun == fun as usize && cm.epoch == ic_ep
 		{
 		  bytestr = cm.bytestr as Lisp_Object;
@@ -1338,7 +1400,7 @@ unsafe fn exec_byte_code_inner (mut fun: Lisp_Object, mut args_template: ptrdiff
 		      let tv = XFIXNUM (tmpl_obj);
 		      let (leaf_op, leaf_param) = crate::jit::classify_bc_leaf (tv, bytestr, vector, bytestr_data as *const u8, vectorp as *const Lisp_Object);
 		      (*jit_state).register_bytecode_string (bytestr);
-		      (*jit_state).closure_meta[((fun as usize) >> 4) & 63] = crate::jit::ClosureFastMeta {
+		      (*jit_state).closure_meta[cm_idx] = crate::jit::ClosureFastMeta {
 			epoch: ic_ep,
 			fun: fun as usize,
 			bytestr: bytestr as usize,
@@ -1351,6 +1413,7 @@ unsafe fn exec_byte_code_inner (mut fun: Lisp_Object, mut args_template: ptrdiff
 			leaf_op,
 			_pad: 0,
 		      };
+		      (*jit_state).closure_jit[cm_idx] = crate::jit::ClosureJitFast::EMPTY;
 		    }
 		}
 	    }
@@ -1509,8 +1572,8 @@ unsafe fn exec_byte_code_inner (mut fun: Lisp_Object, mut args_template: ptrdiff
 		{ fast_fun = (*XBARE_SYMBOL (fast_fun)).u.s.function; }
 	      if CLOSUREP (fast_fun)
 		{
-		  let ic_ep: u64 = (*jit_state).function_def_epoch;
-		  let cm = &(*jit_state).closure_meta[((fast_fun as usize) >> 4) & 63];
+		  let ic_ep: u64 = (*jit_state).bytestr_mutation_epoch;
+		  let cm = &(*jit_state).closure_meta[crate::jit::closure_cache_index (fast_fun)];
 		  if cm.fun == fast_fun as usize && cm.epoch == ic_ep && cm.leaf_op != crate::jit::BC_LEAF_NONE
 		    {
 		      let arg0: Lisp_Object = *top.offset (1);
@@ -1595,8 +1658,8 @@ unsafe fn exec_byte_code_inner (mut fun: Lisp_Object, mut args_template: ptrdiff
 	{ call_fun = (*XBARE_SYMBOL (call_fun)).u.s.function; }
       if CLOSUREP (call_fun)
 	{
-	  let ic_epoch: u64 = (*jit_state).function_def_epoch;
-	  let cm_idx: usize = ((call_fun as usize) >> 4) & 63;
+	  let ic_epoch: u64 = (*jit_state).bytestr_mutation_epoch;
+	  let cm_idx: usize = crate::jit::closure_cache_index (call_fun);
 	  let cm = &(*jit_state).closure_meta[cm_idx];
 	  if cm.fun == call_fun as usize && cm.epoch == ic_epoch
 	    {
@@ -1609,7 +1672,7 @@ unsafe fn exec_byte_code_inner (mut fun: Lisp_Object, mut args_template: ptrdiff
 	      if jit_on
 		{
 		  let sym_hint: Option<Lisp_Object> = if BARE_SYMBOL_P (original_fun) { Some (original_fun) } else { None };
-		  if let Some (mut jit_val) = crate::jit::try_execute_closure (call_fun, tmpl_val, call_nargs, call_args, sym_hint)
+		  if let Some (mut jit_val) = crate::jit::try_execute_closure_fast (jit_state, cm_idx, call_fun, tmpl_val, call_nargs, call_args, sym_hint)
 		    {
 		      let ct2 = (*current_thread.as_mut_ptr ());
 		      (*ct2).m_lisp_eval_depth -= 1;
@@ -1651,7 +1714,8 @@ unsafe fn exec_byte_code_inner (mut fun: Lisp_Object, mut args_template: ptrdiff
 		  let next_vec = AREF (call_fun, CLOSURE_CONSTANTS as isize);
 		  let next_bs_data = SDATA (next_bs);
 		  let next_vecp = fam_base (core::ptr::addr_of_mut! ((*XVECTOR (next_vec)).contents));
-		  if next_max <= (u16::MAX as EMACS_INT)
+		  let cached_slot = next_max <= (u16::MAX as EMACS_INT);
+		  if cached_slot
 		    {
 		      let (leaf_op, leaf_param) = crate::jit::classify_bc_leaf (tmpl_val, next_bs, next_vec, next_bs_data as *const u8, next_vecp as *const Lisp_Object);
 		      (*jit_state).register_bytecode_string (next_bs);
@@ -1668,11 +1732,17 @@ unsafe fn exec_byte_code_inner (mut fun: Lisp_Object, mut args_template: ptrdiff
 			leaf_op,
 			_pad: 0,
 		      };
+		      (*jit_state).closure_jit[cm_idx] = crate::jit::ClosureJitFast::EMPTY;
 		    }
 		  if jit_on
 		    {
 		      let sym_hint: Option<Lisp_Object> = if BARE_SYMBOL_P (original_fun) { Some (original_fun) } else { None };
-		      if let Some (mut jit_val) = crate::jit::try_execute_closure (call_fun, tmpl_val, call_nargs, call_args, sym_hint)
+		      let jit_res = if cached_slot {
+			crate::jit::try_execute_closure_fast (jit_state, cm_idx, call_fun, tmpl_val, call_nargs, call_args, sym_hint)
+		      } else {
+			crate::jit::try_execute_closure (call_fun, tmpl_val, call_nargs, call_args, sym_hint)
+		      };
+		      if let Some (mut jit_val) = jit_res
 			{
 			  let ct2 = (*current_thread.as_mut_ptr ());
 			  (*ct2).m_lisp_eval_depth -= 1;
@@ -1764,7 +1834,7 @@ unsafe fn exec_byte_code_inner (mut fun: Lisp_Object, mut args_template: ptrdiff
       if backtrace_debug_on_exit (pdl_after)
 	{ val = bc_debug_on_exit (val); }
       (*ct2).m_specpdl_ptr = pdl_after;
-      jit_on = crate::jit::is_jit_enabled ();
+      jit_on = crate::jit::is_jit_enabled_with_state (jit_state);
 
       *top = val;
       NEXT! ();

@@ -10,6 +10,7 @@
 //!   relocatable `.o` object file via `object::write::Object`.
 
 use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::sync::{Arc, OnceLock};
 
 use cranelift_codegen::control::ControlPlane;
 use cranelift_codegen::ir::condcodes::IntCC;
@@ -35,14 +36,15 @@ use super::runtime::{
     CTX_OFF_LISPSYM_BASE, CTX_OFF_OSR_EXIT_DEPTH, CTX_OFF_OSR_EXIT_KIND, CTX_OFF_OSR_EXIT_PC,
     CTX_OFF_QT_VAL, CTX_OFF_QUIT_COUNTER, CTX_OFF_QUNBOUND_VAL, CTX_OFF_SELF_ENTRY,
     CTX_OFF_SELF_SYM, CTX_OFF_SP_SLOTS, CTX_OFF_UNWIND_PENDING, CTX_OFF_VECTORP, H_AREF,
-    H_ARITH_BIN, H_ARITH_UN, H_ASET, H_BUFFER_OP0, H_BUFFER_OP1, H_CALL_IC_FULL, H_CALL_IC_MISS,
-    H_CALL_N, H_CALL_SELF, H_CAR_SLOW, H_CDR_SLOW, H_CMP_SLOW, H_CONCAT_N, H_CONS, H_EQ_SLOW,
-    H_EQUAL, H_FSET_FN, H_GET_PROP, H_INSERT_N, H_LENGTH, H_LIST_N, H_MEMQ, H_NTH, H_SAFEPOINT,
+    H_ARITH_BIN, H_ARITH_UN, H_ASET, H_ASSQ, H_BUFFER_OP0, H_BUFFER_OP1, H_CALL_IC_FULL,
+    H_CALL_IC_MISS, H_CALL_N, H_CALL_SELF, H_CAR_SLOW, H_CDR_SLOW, H_CMP_SLOW, H_CONCAT_N,
+    H_CONS, H_ELT, H_EQ_SLOW, H_EQUAL, H_FSET_FN, H_GET_PROP, H_INSERT_N, H_INTEGERP, H_LENGTH,
+    H_LIST_N, H_MEMBER, H_MEMQ, H_NCONC, H_NREVERSE, H_NTH, H_NTHCDR, H_NUMBERP, H_SAFEPOINT,
     H_SAVE_CURRENT_BUFFER, H_SAVE_EXCURSION, H_SAVE_RESTRICTION, H_SET_FN, H_SETCAR, H_SETCDR,
-    H_INTEGERP, H_NCONC, H_NREVERSE, H_NUMBERP, H_SUBSTRING, H_SWITCH_TARGET,
-    H_SYMBOL_FUNCTION, H_SYMBOL_VALUE, H_UNBIND,
-    H_VARBIND, H_VARREF, H_VARSET, IC_KIND_DYN_LEAF, IC_KIND_EMPTY, IC_KIND_FIXNUM_AND, IC_KIND_FIXNUM_OR,
-    IC_KIND_FIXNUM_XOR, IC_KIND_GENERIC, IC_OFF_DYN_ARG_SYM, IC_OFF_DYN_SYM_SLOT_PTR,
+    H_STRING_EQUAL, H_STRING_LESSP, H_SUBSTRING, H_SWITCH_TARGET, H_SYMBOL_FUNCTION,
+    H_SYMBOL_VALUE, H_SYMBOLP_SLOW, H_UNBIND, H_VARBIND, H_VARREF, H_VARSET, IC_KIND_DYN_LEAF,
+    IC_KIND_EMPTY, IC_KIND_FIXNUM_AND, IC_KIND_FIXNUM_OR, IC_KIND_FIXNUM_XOR, IC_KIND_GENERIC,
+    IC_KIND_LEX_LEAF, IC_KIND_MEGAMORPHIC, IC_OFF_DYN_ARG_SYM, IC_OFF_DYN_SYM_SLOT_PTR,
     IC_OFF_EXPECTED_CALLEE, IC_OFF_EXPECTED_EPOCH, IC_OFF_KIND, IC_OFF_LEAF_ENTRY,
     IC_OFF_LEAF_PARAM, IC_OFF_LEAF_SHAPE, IC_OFF_TARGET_CLOSURE, IC_OFF_TARGET_VECTORP, IC_SIZE,
     OSR_EXIT_CONTINUE, OSR_EXIT_RETURN, SWITCH_FALLTHROUGH, SYM_OFF_BITS, SYM_OFF_VAL,
@@ -73,11 +75,18 @@ enum BcOp {
     Setcar,
     Setcdr,
     Nth,
+    Symbolp,
     Consp,
     Stringp,
     Listp,
     Eq,
     Memq,
+    Assq,
+    Member,
+    Nthcdr,
+    Elt,
+    StringEqual,
+    StringLessp,
     Not,
     Car,
     Cdr,
@@ -149,8 +158,15 @@ impl BcOp {
             BcOp::Nth => (-1, None),
             BcOp::Nreverse | BcOp::Integerp | BcOp::Numberp => (0, None),
             BcOp::Nconc => (-1, None),
-            BcOp::Consp | BcOp::Stringp | BcOp::Listp | BcOp::Not => (0, None),
-            BcOp::Eq | BcOp::Memq => (-1, None),
+            BcOp::Symbolp | BcOp::Consp | BcOp::Stringp | BcOp::Listp | BcOp::Not => (0, None),
+            BcOp::Eq
+            | BcOp::Memq
+            | BcOp::Assq
+            | BcOp::Member
+            | BcOp::Nthcdr
+            | BcOp::Elt
+            | BcOp::StringEqual
+            | BcOp::StringLessp => (-1, None),
             BcOp::Car | BcOp::Cdr | BcOp::CarSafe | BcOp::CdrSafe => (0, None),
             BcOp::Cons => (-1, None),
             BcOp::ListN(n) => (1 - n as isize, None),
@@ -200,6 +216,12 @@ impl BcOp {
             BcOp::Nth
             | BcOp::Eq
             | BcOp::Memq
+            | BcOp::Assq
+            | BcOp::Member
+            | BcOp::Nthcdr
+            | BcOp::Elt
+            | BcOp::StringEqual
+            | BcOp::StringLessp
             | BcOp::Cons
             | BcOp::Aref
             | BcOp::Set
@@ -222,7 +244,8 @@ impl BcOp {
             | BcOp::Setcdr
             | BcOp::Nconc
             | BcOp::Equal => 2,
-            BcOp::Consp
+            BcOp::Symbolp
+            | BcOp::Consp
             | BcOp::Stringp
             | BcOp::Listp
             | BcOp::Not
@@ -379,7 +402,7 @@ fn decode_and_verify(
                 BcOp::OsrBail(start_pc)
             }
             0o070 => BcOp::Nth,
-            0o071 if allow_osr_bail => BcOp::OsrBail(start_pc),
+            0o071 => BcOp::Symbolp,
             0o072 => BcOp::Consp,
             0o073 => BcOp::Stringp,
             0o074 => BcOp::Listp,
@@ -448,10 +471,16 @@ fn decode_and_verify(
             0o211 => BcOp::Dup,
             0o212 => BcOp::SaveExcursion,
             0o214 => BcOp::SaveRestriction,
-            0o213 | 0o215..=0o221 | 0o223..=0o231 | 0o233..=0o236 if allow_osr_bail => {
+            0o230 => BcOp::StringEqual,
+            0o231 => BcOp::StringLessp,
+            0o232 => BcOp::Equal,
+            0o233 => BcOp::Nthcdr,
+            0o234 => BcOp::Elt,
+            0o235 => BcOp::Member,
+            0o236 => BcOp::Assq,
+            0o213 | 0o215..=0o221 | 0o223..=0o227 if allow_osr_bail => {
                 BcOp::OsrBail(start_pc)
             }
-            0o232 => BcOp::Equal,
             0o237 => BcOp::Nreverse,
             0o244 => BcOp::Nconc,
             0o247 => BcOp::Numberp,
@@ -620,6 +649,70 @@ fn decode_and_verify(
         has_backedge_to_entry,
         switch_targets,
     })
+}
+
+/// Fast O(N) profitability scan of raw bytecode (`(has_backward_jump, call_count)`).
+///
+/// Leaves straight-line call-heavy glue in the bytecode interpreter while admitting
+/// loops, 0-call helpers, and compute-rich closures to Tier 1 JIT.
+pub(crate) fn analyze_profitability(
+    code: &[u8],
+    constants: &[u64],
+    self_sym: Option<u64>,
+    bitwise_syms: &[u64],
+) -> (bool, usize, usize, bool) {
+    let mut pc = 0usize;
+    let mut has_loop = false;
+    let mut call_count = 0usize;
+    while pc < code.len() {
+        let start_pc = pc;
+        let b = code[pc];
+        pc += 1;
+        match b {
+            0o040..=0o045 => {
+                call_count += 1;
+            }
+            0o046 => {
+                call_count += 1;
+                pc = pc.saturating_add(1);
+            }
+            0o047 => {
+                call_count += 1;
+                pc = pc.saturating_add(2);
+            }
+            0o202..=0o206 => {
+                if pc + 2 <= code.len() {
+                    let target = (code[pc] as usize) | ((code[pc + 1] as usize) << 8);
+                    if target <= start_pc {
+                        has_loop = true;
+                    }
+                }
+                pc = pc.saturating_add(2);
+            }
+            6 | 0o016 | 0o026 | 0o036 | 0o056 | 0o257 | 0o260 | 0o261 | 0o262 | 0o266 => {
+                pc = pc.saturating_add(1);
+            }
+            7 | 0o017 | 0o027 | 0o037 | 0o057 | 0o061 | 0o062 | 0o201 | 0o263 => {
+                pc = pc.saturating_add(2);
+            }
+            _ => {}
+        }
+    }
+    let calls_self = self_sym.is_some_and(|s| s != 0 && constants.contains(&s));
+    let bitwise_const_hits = if bitwise_syms.is_empty() {
+        0
+    } else {
+        constants.iter().filter(|c| bitwise_syms.contains(c)).count()
+    };
+    let mut inlined_estimate = 0usize;
+    if bitwise_const_hits > 0 {
+        inlined_estimate += bitwise_const_hits.min(call_count);
+    }
+    if calls_self {
+        inlined_estimate += 1;
+    }
+    let non_inline_calls = call_count.saturating_sub(inlined_estimate.min(call_count));
+    (has_loop, call_count, non_inline_calls, calls_self)
 }
 
 #[derive(Clone, Debug)]
@@ -864,11 +957,18 @@ fn is_leaf_pure(
     true
 }
 
-fn build_host_isa() -> Result<(std::sync::Arc<dyn cranelift_codegen::isa::TargetIsa>, CallConv), String> {
+type CachedIsa = Result<(std::sync::Arc<dyn cranelift_codegen::isa::TargetIsa>, CallConv), String>;
+
+fn build_host_isa_with_opt(opt_level: &str) -> CachedIsa {
     let mut flag_builder = settings::builder();
     flag_builder
-        .set("opt_level", "speed")
+        .set("opt_level", opt_level)
         .map_err(|e| format!("cranelift opt_level: {e}"))?;
+    if opt_level == "none" {
+        flag_builder
+            .set("regalloc_algorithm", "single_pass")
+            .map_err(|e| format!("cranelift regalloc_algorithm: {e}"))?;
+    }
     flag_builder
         .set("is_pic", "true")
         .map_err(|e| format!("cranelift is_pic: {e}"))?;
@@ -882,6 +982,20 @@ fn build_host_isa() -> Result<(std::sync::Arc<dyn cranelift_codegen::isa::Target
         .map_err(|e| format!("cranelift finish isa: {e}"))?;
     let call_conv = isa.default_call_conv();
     Ok((isa, call_conv))
+}
+
+fn cached_host_isa_speed() -> CachedIsa {
+    static ISA_SPEED: OnceLock<CachedIsa> = OnceLock::new();
+    ISA_SPEED
+        .get_or_init(|| build_host_isa_with_opt("speed"))
+        .clone()
+}
+
+fn cached_host_isa_none() -> CachedIsa {
+    static ISA_NONE: OnceLock<CachedIsa> = OnceLock::new();
+    ISA_NONE
+        .get_or_init(|| build_host_isa_with_opt("none"))
+        .clone()
 }
 
 /// Compile a zero-frame register-ABI pure leaf (`FastLeafFn`), returning `Ok(None)` if not eligible.
@@ -902,7 +1016,7 @@ pub fn compile_leaf_fast_entry(
     let (leaf_shape, leaf_param, dyn_sym_cidx) =
         classify_tiny_leaf(&verified, constants_raw, nargs, dyn_arg_sym);
 
-    let (isa, call_conv) = build_host_isa()?;
+    let (isa, call_conv) = cached_host_isa_speed()?;
     let mut sig = ir::Signature::new(call_conv);
     for _ in 0..7 {
         sig.params.push(AbiParam::new(types::I64)); // a0, a1, a2, a3, fallback_out, qt_val, vectorp
@@ -1243,14 +1357,42 @@ pub fn compile_leaf_fast_entry(
     )))
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CallIcMode {
+    Full,
+    Compact,
+    None,
+}
+
 fn compile_body(
     verified: &VerifiedBytecode,
+    code_len: usize,
     nargs: usize,
     self_sym_raw: Option<u64>,
     allow_call_ic: bool,
     is_osr: bool,
 ) -> Result<(Vec<u8>, usize), String> {
-    let (isa, call_conv) = build_host_isa()?;
+    let call_count = verified
+        .insns
+        .iter()
+        .enumerate()
+        .filter(|(idx, insn)| {
+            verified.entry_depths[*idx].is_some() && matches!(insn.op, BcOp::Call(_))
+        })
+        .count();
+    let use_speed = (code_len <= 256 && call_count <= 4) || (code_len <= 128 && call_count <= 6);
+    let (isa, call_conv) = if use_speed {
+        cached_host_isa_speed()?
+    } else {
+        cached_host_isa_none()?
+    };
+    let ic_mode = if !allow_call_ic {
+        CallIcMode::None
+    } else if code_len <= 64 && call_count <= 2 {
+        CallIcMode::Full
+    } else {
+        CallIcMode::Compact
+    };
 
     let mut sig = ir::Signature::new(call_conv);
     sig.params.push(AbiParam::new(types::I64)); // ctx
@@ -1392,6 +1534,7 @@ fn compile_body(
     builder.ins().return_(&[nil_val]);
 
     let mut next_ic_idx = 0usize;
+    let mut dirty_slots: u64 = 0;
 
     for (idx, insn) in verified.insns.iter().enumerate() {
         let Some(entry_depth) = verified.entry_depths[idx] else {
@@ -1415,6 +1558,7 @@ fn compile_body(
                 }
             }
             builder.switch_to_block(blk);
+            dirty_slots = u64::MAX;
         }
 
         let mut depth = entry_depth;
@@ -1422,18 +1566,37 @@ fn compile_body(
             *d -= 1;
             b.use_var(stack_vars[*d])
         };
-        let push = |d: &mut usize, b: &mut FunctionBuilder, v: Value| {
-            b.def_var(stack_vars[*d], v);
+        let push = |d: &mut usize, dirty: &mut u64, b: &mut FunctionBuilder, v: Value| {
+            let slot = *d;
+            b.def_var(stack_vars[slot], v);
+            if slot < 64 {
+                *dirty |= 1u64 << slot;
+            }
             *d += 1;
         };
         let peek = |d: usize, off: usize, b: &mut FunctionBuilder| -> Value {
             b.use_var(stack_vars[d - 1 - off])
         };
 
-        let spill_live = |live_d: usize, b: &mut FunctionBuilder| {
+        let spill_live_uncond = |live_d: usize, dirty: &mut u64, b: &mut FunctionBuilder| {
             for s in 0..live_d {
-                let v = b.use_var(stack_vars[s]);
-                b.ins().store(MemFlags::trusted(), v, sp_slots_val, (s * 8) as i32);
+                if s >= 64 || (*dirty & (1u64 << s)) != 0 {
+                    let v = b.use_var(stack_vars[s]);
+                    b.ins().store(MemFlags::trusted(), v, sp_slots_val, (s * 8) as i32);
+                }
+            }
+            if live_d >= 64 {
+                *dirty = 0;
+            } else {
+                *dirty &= !((1u64 << live_d) - 1);
+            }
+        };
+        let spill_live_branch = |live_d: usize, dirty: u64, b: &mut FunctionBuilder| {
+            for s in 0..live_d {
+                if s >= 64 || (dirty & (1u64 << s)) != 0 {
+                    let v = b.use_var(stack_vars[s]);
+                    b.ins().store(MemFlags::trusted(), v, sp_slots_val, (s * 8) as i32);
+                }
             }
         };
 
@@ -1455,7 +1618,7 @@ fn compile_body(
                 let native = builder.create_block();
                 builder.ins().brif(can_fuse, fused, &[], native, &[]);
                 builder.switch_to_block(fused);
-                spill_live(depth, &mut builder);
+                spill_live_branch(depth, dirty_slots, &mut builder);
                 jump_to_interpreter_resume(
                     &mut builder,
                     deopt_resume_blk,
@@ -1520,16 +1683,16 @@ fn compile_body(
 
         match insn.op {
             BcOp::OsrBail(bail_pc) => {
-                spill_live(depth, &mut builder);
+                spill_live_branch(depth, dirty_slots, &mut builder);
                 jump_to_interpreter_resume(&mut builder, deopt_resume_blk, bail_pc, depth);
             }
             BcOp::StackRef(off) => {
                 let v = peek(depth, off, &mut builder);
-                push(&mut depth, &mut builder, v);
+                push(&mut depth, &mut dirty_slots, &mut builder, v);
             }
             BcOp::Dup => {
                 let v = peek(depth, 0, &mut builder);
-                push(&mut depth, &mut builder, v);
+                push(&mut depth, &mut dirty_slots, &mut builder, v);
             }
             BcOp::Discard => {
                 depth -= 1;
@@ -1540,14 +1703,22 @@ fn compile_body(
             } => {
                 if preserve_tos {
                     let tos = builder.use_var(stack_vars[depth - 1]);
-                    builder.def_var(stack_vars[depth - 1 - count], tos);
+                    let dst_slot = depth - 1 - count;
+                    builder.def_var(stack_vars[dst_slot], tos);
+                    if dst_slot < 64 {
+                        dirty_slots |= 1u64 << dst_slot;
+                    }
                 }
                 depth -= count;
             }
             BcOp::StackSet(off) => {
                 let v = pop(&mut depth, &mut builder);
                 if off > 0 {
-                    builder.def_var(stack_vars[depth - off], v);
+                    let dst_slot = depth - off;
+                    builder.def_var(stack_vars[dst_slot], v);
+                    if dst_slot < 64 {
+                        dirty_slots |= 1u64 << dst_slot;
+                    }
                 }
             }
             BcOp::Constant(cidx) => {
@@ -1557,7 +1728,7 @@ fn compile_body(
                     vectorp_val,
                     (cidx * 8) as i32,
                 );
-                push(&mut depth, &mut builder, v);
+                push(&mut depth, &mut dirty_slots, &mut builder, v);
             }
             BcOp::VarRef(cidx) => {
                 let sym = builder.ins().load(
@@ -1599,7 +1770,7 @@ fn compile_body(
                 builder.ins().jump(merge_blk, &[sval.into()]);
 
                 builder.switch_to_block(slow_blk);
-                spill_live(depth, &mut builder);
+                spill_live_branch(depth, dirty_slots, &mut builder);
                 let fptr =
                     builder
                         .ins()
@@ -1612,7 +1783,7 @@ fn compile_body(
 
                 builder.switch_to_block(merge_blk);
                 let final_v = builder.block_params(merge_blk)[0];
-                push(&mut depth, &mut builder, final_v);
+                push(&mut depth, &mut dirty_slots, &mut builder, final_v);
             }
             BcOp::VarSet(cidx) => {
                 let sym = builder.ins().load(
@@ -1661,7 +1832,7 @@ fn compile_body(
                 builder.ins().jump(merge_blk, &[]);
 
                 builder.switch_to_block(slow_blk);
-                spill_live(pre_pop_depth, &mut builder);
+                spill_live_branch(pre_pop_depth, dirty_slots, &mut builder);
                 let fptr =
                     builder
                         .ins()
@@ -1684,7 +1855,7 @@ fn compile_body(
                 );
                 let pre_pop_depth = depth;
                 let val = pop(&mut depth, &mut builder);
-                spill_live(pre_pop_depth, &mut builder);
+                spill_live_uncond(pre_pop_depth, &mut dirty_slots, &mut builder);
                 let fptr =
                     builder
                         .ins()
@@ -1696,7 +1867,7 @@ fn compile_body(
                 check_unwind_or_deopt(&mut builder, cont, insn.next_pc, depth, None, true);
             }
             BcOp::Unbind(cnt) => {
-                spill_live(depth, &mut builder);
+                spill_live_uncond(depth, &mut dirty_slots, &mut builder);
                 let fptr =
                     builder
                         .ins()
@@ -1709,7 +1880,7 @@ fn compile_body(
                 check_unwind_or_deopt(&mut builder, cont, insn.next_pc, depth, None, true);
             }
             BcOp::SaveExcursion => {
-                spill_live(depth, &mut builder);
+                spill_live_uncond(depth, &mut dirty_slots, &mut builder);
                 let fptr = builder.ins().load(
                     types::I64,
                     MemFlags::trusted(),
@@ -1721,7 +1892,7 @@ fn compile_body(
                 check_unwind_or_deopt(&mut builder, cont, insn.next_pc, depth, None, true);
             }
             BcOp::SaveCurrentBuffer => {
-                spill_live(depth, &mut builder);
+                spill_live_uncond(depth, &mut dirty_slots, &mut builder);
                 let fptr = builder.ins().load(
                     types::I64,
                     MemFlags::trusted(),
@@ -1733,7 +1904,7 @@ fn compile_body(
                 check_unwind_or_deopt(&mut builder, cont, insn.next_pc, depth, None, true);
             }
             BcOp::SaveRestriction => {
-                spill_live(depth, &mut builder);
+                spill_live_uncond(depth, &mut dirty_slots, &mut builder);
                 let fptr = builder.ins().load(
                     types::I64,
                     MemFlags::trusted(),
@@ -1748,7 +1919,7 @@ fn compile_body(
                 let cell_slot = depth - 2;
                 let cell = builder.use_var(stack_vars[cell_slot]);
                 let newval = builder.use_var(stack_vars[cell_slot + 1]);
-                spill_live(depth, &mut builder);
+                spill_live_uncond(depth, &mut dirty_slots, &mut builder);
                 let helper = match insn.op {
                     BcOp::Setcar => H_SETCAR,
                     _ => H_SETCDR,
@@ -1762,6 +1933,9 @@ fn compile_body(
                     .call_indirect(sig_ctx_3, fptr, &[ctx_val, cell, newval]);
                 let res = builder.inst_results(call)[0];
                 builder.def_var(stack_vars[cell_slot], res);
+                if cell_slot < 64 {
+                    dirty_slots |= 1u64 << cell_slot;
+                }
                 depth -= 1;
                 let cont = builder.create_block();
                 check_unwind_or_deopt(&mut builder, cont, insn.next_pc, depth, None, true);
@@ -1839,7 +2013,7 @@ fn compile_body(
                     builder.ins().brif(same_ep, fast_blk, &[], slow_blk, &[]);
 
                     builder.switch_to_block(fast_blk);
-                    spill_live(pre_call_depth, &mut builder);
+                    spill_live_branch(pre_call_depth, dirty_slots, &mut builder);
                     store_call_scratch(&mut builder);
                     let args_addr = builder.ins().stack_addr(types::I64, call_scratch, 8);
                     let fptr_self = builder.ins().load(
@@ -1859,7 +2033,7 @@ fn compile_body(
                     builder.ins().jump(merge_blk, &[r_fast.into()]);
 
                     builder.switch_to_block(slow_blk);
-                    spill_live(pre_call_depth, &mut builder);
+                    spill_live_branch(pre_call_depth, dirty_slots, &mut builder);
                     store_call_scratch(&mut builder);
                     let scratch_addr = builder.ins().stack_addr(types::I64, call_scratch, 0);
                     let fptr_slow =
@@ -1878,13 +2052,14 @@ fn compile_body(
 
                     builder.switch_to_block(merge_blk);
                     builder.block_params(merge_blk)[0]
-                } else if allow_call_ic && call_nargs <= 4 {
+                } else if ic_mode == CallIcMode::Full && call_nargs <= 4 {
                     let ic_idx = next_ic_idx;
                     next_ic_idx += 1;
                     let ic_byte_off = (ic_idx as i64) * i64::from(IC_SIZE);
                     let ic_ptr = builder.ins().iadd_imm(call_ics_val, ic_byte_off);
                     let ic_idx_v = builder.ins().iconst(types::I64, ic_idx as i64);
 
+                    let check_callee_blk = builder.create_block();
                     let check_ep_blk = builder.create_block();
                     let hit_blk = builder.create_block();
                     let check_dyn_blk = builder.create_block();
@@ -1899,6 +2074,20 @@ fn compile_body(
                     builder.set_cold_block(miss_blk);
                     builder.set_cold_block(leaf_deopt_blk);
 
+                    let kind_pre =
+                        builder
+                            .ins()
+                            .load(types::I8, MemFlags::trusted(), ic_ptr, IC_OFF_KIND);
+                    let is_megamorphic = builder.ins().icmp_imm(
+                        IntCC::Equal,
+                        kind_pre,
+                        IC_KIND_MEGAMORPHIC as i64,
+                    );
+                    builder
+                        .ins()
+                        .brif(is_megamorphic, leaf_deopt_blk, &[], check_callee_blk, &[]);
+
+                    builder.switch_to_block(check_callee_blk);
                     let exp_callee = builder.ins().load(
                         types::I64,
                         MemFlags::trusted(),
@@ -1985,9 +2174,20 @@ fn compile_body(
                         builder
                             .ins()
                             .icmp_imm(IntCC::Equal, kind, IC_KIND_DYN_LEAF as i64);
+                    let check_lex_leaf_kind_blk = builder.create_block();
                     builder
                         .ins()
-                        .brif(is_dyn, check_dyn_blk, &[], check_tiny_blk, &[]);
+                        .brif(is_dyn, check_dyn_blk, &[], check_lex_leaf_kind_blk, &[]);
+
+                    builder.switch_to_block(check_lex_leaf_kind_blk);
+                    let is_lex_leaf = builder.ins().icmp_imm(
+                        IntCC::Equal,
+                        kind,
+                        IC_KIND_LEX_LEAF as i64,
+                    );
+                    builder
+                        .ins()
+                        .brif(is_lex_leaf, check_tiny_blk, &[], ic_full_blk, &[]);
 
                     builder.switch_to_block(check_dyn_blk);
                     let dyn_sym = builder.ins().load(
@@ -2014,7 +2214,7 @@ fn compile_body(
                     let dyn_sym_slot_load_blk = builder.create_block();
                     builder
                         .ins()
-                        .brif(d_ok, dyn_arglist_blk, &[], miss_blk, &[]);
+                        .brif(d_ok, dyn_arglist_blk, &[], leaf_deopt_blk, &[]);
 
                     // Re-verify live `(aref target_closure 0)` is `(dyn_arg_sym)` in case user mutated arglist.
                     builder.switch_to_block(dyn_arglist_blk);
@@ -2035,7 +2235,7 @@ fn compile_body(
                     let al_is_cons = builder.ins().icmp_imm(IntCC::Equal, al_tag, CONS_TAG);
                     builder
                         .ins()
-                        .brif(al_is_cons, dyn_arglist_cons_blk, &[], miss_blk, &[]);
+                        .brif(al_is_cons, dyn_arglist_cons_blk, &[], leaf_deopt_blk, &[]);
 
                     builder.switch_to_block(dyn_arglist_cons_blk);
                     let cons_ptr = builder.ins().iadd_imm(arglist, -CONS_TAG);
@@ -2056,7 +2256,7 @@ fn compile_body(
                     let pair_ok = builder.ins().band(car_ok, cdr_ok);
                     builder
                         .ins()
-                        .brif(pair_ok, dyn_sym_slot_blk, &[], miss_blk, &[]);
+                        .brif(pair_ok, dyn_sym_slot_blk, &[], leaf_deopt_blk, &[]);
 
                     // Re-verify constant slot holding `VarRef`'s symbol matches `dyn_sym` if mutated in-place.
                     builder.switch_to_block(dyn_sym_slot_blk);
@@ -2079,7 +2279,7 @@ fn compile_body(
                     let slot_sym_ok = builder.ins().icmp(IntCC::Equal, slot_sym, dyn_sym);
                     builder
                         .ins()
-                        .brif(slot_sym_ok, check_tiny_blk, &[], miss_blk, &[]);
+                        .brif(slot_sym_ok, check_tiny_blk, &[], leaf_deopt_blk, &[]);
 
                     builder.switch_to_block(check_tiny_blk);
                     if call_nargs == 1 {
@@ -2297,7 +2497,7 @@ fn compile_body(
                         .brif(fb_zero, merge_blk, &[l_res.into()], leaf_deopt_blk, &[]);
 
                     builder.switch_to_block(ic_full_blk);
-                    spill_live(pre_call_depth, &mut builder);
+                    spill_live_branch(pre_call_depth, dirty_slots, &mut builder);
                     store_call_scratch(&mut builder);
                     let scratch_full = builder.ins().stack_addr(types::I64, call_scratch, 0);
                     let fptr_full = builder.ins().load(
@@ -2319,7 +2519,7 @@ fn compile_body(
                     builder.ins().jump(merge_blk, &[r_full.into()]);
 
                     builder.switch_to_block(miss_blk);
-                    spill_live(pre_call_depth, &mut builder);
+                    spill_live_branch(pre_call_depth, dirty_slots, &mut builder);
                     store_call_scratch(&mut builder);
                     let scratch_miss = builder.ins().stack_addr(types::I64, call_scratch, 0);
                     let fptr_miss = builder.ins().load(
@@ -2339,7 +2539,7 @@ fn compile_body(
                     builder.ins().jump(merge_blk, &[r_miss.into()]);
 
                     builder.switch_to_block(leaf_deopt_blk);
-                    spill_live(pre_call_depth, &mut builder);
+                    spill_live_branch(pre_call_depth, dirty_slots, &mut builder);
                     store_call_scratch(&mut builder);
                     let scratch_deopt = builder.ins().stack_addr(types::I64, call_scratch, 0);
                     let fptr_slow = builder.ins().load(
@@ -2360,8 +2560,130 @@ fn compile_body(
 
                     builder.switch_to_block(merge_blk);
                     builder.block_params(merge_blk)[0]
+                } else if ic_mode == CallIcMode::Compact && call_nargs <= 8 {
+                    let ic_idx = next_ic_idx;
+                    next_ic_idx += 1;
+                    let ic_byte_off = (ic_idx as i64) * i64::from(IC_SIZE);
+                    let ic_ptr = builder.ins().iadd_imm(call_ics_val, ic_byte_off);
+                    let ic_idx_v = builder.ins().iconst(types::I64, ic_idx as i64);
+
+                    spill_live_uncond(pre_call_depth, &mut dirty_slots, &mut builder);
+                    store_call_scratch(&mut builder);
+                    let scratch_addr = builder.ins().stack_addr(types::I64, call_scratch, 0);
+
+                    let check_callee_blk = builder.create_block();
+                    let check_ep_blk = builder.create_block();
+                    let hit_blk = builder.create_block();
+                    let kind_fast_blk = builder.create_block();
+                    let full_blk = builder.create_block();
+                    let miss_blk = builder.create_block();
+                    let slow_blk = builder.create_block();
+                    let merge_blk = builder.create_block();
+                    builder.append_block_param(merge_blk, types::I64);
+                    builder.set_cold_block(miss_blk);
+
+                    let kind_pre =
+                        builder
+                            .ins()
+                            .load(types::I8, MemFlags::trusted(), ic_ptr, IC_OFF_KIND);
+                    let is_megamorphic = builder.ins().icmp_imm(
+                        IntCC::Equal,
+                        kind_pre,
+                        IC_KIND_MEGAMORPHIC as i64,
+                    );
+                    builder.ins().brif(is_megamorphic, slow_blk, &[], check_callee_blk, &[]);
+
+                    builder.switch_to_block(check_callee_blk);
+                    let exp_callee = builder.ins().load(
+                        types::I64,
+                        MemFlags::trusted(),
+                        ic_ptr,
+                        IC_OFF_EXPECTED_CALLEE,
+                    );
+                    let same_callee = builder.ins().icmp(IntCC::Equal, fun_val, exp_callee);
+                    builder.ins().brif(same_callee, check_ep_blk, &[], miss_blk, &[]);
+
+                    builder.switch_to_block(check_ep_blk);
+                    let cur_ep =
+                        builder
+                            .ins()
+                            .load(types::I64, MemFlags::trusted(), epoch_ptr_val, 0);
+                    let exp_ep = builder.ins().load(
+                        types::I64,
+                        MemFlags::trusted(),
+                        ic_ptr,
+                        IC_OFF_EXPECTED_EPOCH,
+                    );
+                    let dbg = builder.ins().load(types::I8, MemFlags::trusted(), debug_ptr_val, 0);
+                    let same_ep = builder.ins().icmp(IntCC::Equal, cur_ep, exp_ep);
+                    let no_dbg = builder.ins().icmp_imm(IntCC::Equal, dbg, 0);
+                    let ep_ok = builder.ins().band(same_ep, no_dbg);
+                    builder.ins().brif(ep_ok, hit_blk, &[], miss_blk, &[]);
+
+                    builder.switch_to_block(hit_blk);
+                    let kind =
+                        builder
+                            .ins()
+                            .load(types::I8, MemFlags::trusted(), ic_ptr, IC_OFF_KIND);
+                    let is_empty = builder.ins().icmp_imm(IntCC::Equal, kind, IC_KIND_EMPTY as i64);
+                    builder.ins().brif(is_empty, miss_blk, &[], kind_fast_blk, &[]);
+
+                    builder.switch_to_block(kind_fast_blk);
+                    let is_generic = builder.ins().icmp_imm(IntCC::Equal, kind, IC_KIND_GENERIC as i64);
+                    builder.ins().brif(is_generic, slow_blk, &[], full_blk, &[]);
+
+                    builder.switch_to_block(full_blk);
+                    let fptr_full = builder.ins().load(
+                        types::I64,
+                        MemFlags::trusted(),
+                        helpers_val,
+                        H_CALL_IC_FULL,
+                    );
+                    let counter = builder.use_var(quit_counter);
+                    builder.ins().store(MemFlags::trusted(), counter, ctx_val, CTX_OFF_QUIT_COUNTER);
+                    let c_full = builder.ins().call_indirect(
+                        sig_ctx_4,
+                        fptr_full,
+                        &[ctx_val, ic_idx_v, scratch_addr, nargs_v],
+                    );
+                    let r_full = builder.inst_results(c_full)[0];
+                    builder.ins().jump(merge_blk, &[r_full.into()]);
+
+                    builder.switch_to_block(miss_blk);
+                    let fptr_miss = builder.ins().load(
+                        types::I64,
+                        MemFlags::trusted(),
+                        helpers_val,
+                        H_CALL_IC_MISS,
+                    );
+                    let c_miss = builder.ins().call_indirect(
+                        sig_ctx_4,
+                        fptr_miss,
+                        &[ctx_val, ic_idx_v, scratch_addr, nargs_v],
+                    );
+                    let r_miss = builder.inst_results(c_miss)[0];
+                    builder.ins().jump(merge_blk, &[r_miss.into()]);
+
+                    builder.switch_to_block(slow_blk);
+                    let fptr_slow =
+                        builder
+                            .ins()
+                            .load(types::I64, MemFlags::trusted(), helpers_val, H_CALL_N);
+                    let c_slow = builder.ins().call_indirect(
+                        sig_ctx_3,
+                        fptr_slow,
+                        &[ctx_val, scratch_addr, nargs_v],
+                    );
+                    let r_slow = builder.inst_results(c_slow)[0];
+                    builder.ins().jump(merge_blk, &[r_slow.into()]);
+
+                    builder.switch_to_block(merge_blk);
+                    let merged_r = builder.block_params(merge_blk)[0];
+                    let cont = builder.create_block();
+                    check_unwind_or_deopt(&mut builder, cont, insn.next_pc, depth, Some(merged_r), true);
+                    merged_r
                 } else {
-                    spill_live(pre_call_depth, &mut builder);
+                    spill_live_uncond(pre_call_depth, &mut dirty_slots, &mut builder);
                     store_call_scratch(&mut builder);
                     let scratch_addr = builder.ins().stack_addr(types::I64, call_scratch, 0);
                     let fptr =
@@ -2379,7 +2701,7 @@ fn compile_body(
                     slow_r
                 };
 
-                push(&mut depth, &mut builder, res);
+                push(&mut depth, &mut dirty_slots, &mut builder, res);
             }
             BcOp::Add1 | BcOp::Sub1 | BcOp::Negate => {
                 let pre_pop_depth = depth;
@@ -2409,7 +2731,7 @@ fn compile_body(
                 builder.ins().brif(overflow, slow_blk, &[], merge_blk, &[tagged.into()]);
 
                 builder.switch_to_block(slow_blk);
-                spill_live(pre_pop_depth, &mut builder);
+                spill_live_branch(pre_pop_depth, dirty_slots, &mut builder);
                 let op_code = match insn.op {
                     BcOp::Add1 => UNARY_OP_ADD1,
                     BcOp::Sub1 => UNARY_OP_SUB1,
@@ -2430,7 +2752,7 @@ fn compile_body(
 
                 builder.switch_to_block(merge_blk);
                 let final_v = builder.block_params(merge_blk)[0];
-                push(&mut depth, &mut builder, final_v);
+                push(&mut depth, &mut dirty_slots, &mut builder, final_v);
             }
             BcOp::Plus | BcOp::Diff | BcOp::Mult | BcOp::Max | BcOp::Min => {
                 let pre_pop_depth = depth;
@@ -2489,7 +2811,7 @@ fn compile_body(
                 }
 
                 builder.switch_to_block(slow_blk);
-                spill_live(pre_pop_depth, &mut builder);
+                spill_live_branch(pre_pop_depth, dirty_slots, &mut builder);
                 let op_code = match insn.op {
                     BcOp::Plus => ARITH_OP_PLUS,
                     BcOp::Diff => ARITH_OP_DIFF,
@@ -2512,10 +2834,10 @@ fn compile_body(
 
                 builder.switch_to_block(merge_blk);
                 let final_v = builder.block_params(merge_blk)[0];
-                push(&mut depth, &mut builder, final_v);
+                push(&mut depth, &mut dirty_slots, &mut builder, final_v);
             }
             BcOp::Quo | BcOp::Rem => {
-                spill_live(depth, &mut builder);
+                spill_live_uncond(depth, &mut dirty_slots, &mut builder);
                 let rhs = pop(&mut depth, &mut builder);
                 let lhs = pop(&mut depth, &mut builder);
                 let op_code = if matches!(insn.op, BcOp::Quo) {
@@ -2534,7 +2856,7 @@ fn compile_body(
                 let res = builder.inst_results(c)[0];
                 let cont = builder.create_block();
                 check_unwind_or_deopt(&mut builder, cont, insn.next_pc, depth, Some(res), true);
-                push(&mut depth, &mut builder, res);
+                push(&mut depth, &mut dirty_slots, &mut builder, res);
             }
             BcOp::Eqlsign | BcOp::Lss | BcOp::Gtr | BcOp::Leq | BcOp::Geq => {
                 let pre_pop_depth = depth;
@@ -2568,7 +2890,7 @@ fn compile_body(
                 builder.ins().jump(merge_blk, &[fast_res.into()]);
 
                 builder.switch_to_block(slow_blk);
-                spill_live(pre_pop_depth, &mut builder);
+                spill_live_branch(pre_pop_depth, dirty_slots, &mut builder);
                 let op_code = match insn.op {
                     BcOp::Eqlsign => CMP_OP_EQ_NUM,
                     BcOp::Lss => CMP_OP_LT,
@@ -2591,27 +2913,65 @@ fn compile_body(
 
                 builder.switch_to_block(merge_blk);
                 let final_v = builder.block_params(merge_blk)[0];
-                push(&mut depth, &mut builder, final_v);
+                push(&mut depth, &mut dirty_slots, &mut builder, final_v);
             }
             BcOp::Not => {
                 let x = pop(&mut depth, &mut builder);
                 let is_nil = builder.ins().icmp_imm(IntCC::Equal, x, 0);
                 let res = builder.ins().select(is_nil, qt_val, nil_val);
-                push(&mut depth, &mut builder, res);
+                push(&mut depth, &mut dirty_slots, &mut builder, res);
+            }
+            BcOp::Symbolp => {
+                let x = pop(&mut depth, &mut builder);
+                let tag = builder.ins().band_imm(x, TAG_MASK);
+                let is_bare_sym = builder.ins().icmp_imm(IntCC::Equal, tag, 0);
+                let is_vec = builder.ins().icmp_imm(IntCC::Equal, tag, VECTORLIKE_TAG);
+                let sym_blk = builder.create_block();
+                let non_bare_blk = builder.create_block();
+                let vec_blk = builder.create_block();
+                let not_sym_blk = builder.create_block();
+                let merge_blk = builder.create_block();
+                builder.append_block_param(merge_blk, types::I64);
+                builder.set_cold_block(vec_blk);
+
+                builder.ins().brif(is_bare_sym, sym_blk, &[], non_bare_blk, &[]);
+                builder.switch_to_block(sym_blk);
+                builder.ins().jump(merge_blk, &[qt_val.into()]);
+
+                builder.switch_to_block(non_bare_blk);
+                builder.ins().brif(is_vec, vec_blk, &[], not_sym_blk, &[]);
+
+                builder.switch_to_block(vec_blk);
+                let fptr = builder.ins().load(
+                    types::I64,
+                    MemFlags::trusted(),
+                    helpers_val,
+                    H_SYMBOLP_SLOW,
+                );
+                let c = builder.ins().call_indirect(sig_ctx_2, fptr, &[ctx_val, x]);
+                let vec_res = builder.inst_results(c)[0];
+                builder.ins().jump(merge_blk, &[vec_res.into()]);
+
+                builder.switch_to_block(not_sym_blk);
+                builder.ins().jump(merge_blk, &[nil_val.into()]);
+
+                builder.switch_to_block(merge_blk);
+                let final_v = builder.block_params(merge_blk)[0];
+                push(&mut depth, &mut dirty_slots, &mut builder, final_v);
             }
             BcOp::Consp => {
                 let x = pop(&mut depth, &mut builder);
                 let tag = builder.ins().band_imm(x, TAG_MASK);
                 let cond = builder.ins().icmp_imm(IntCC::Equal, tag, CONS_TAG);
                 let res = builder.ins().select(cond, qt_val, nil_val);
-                push(&mut depth, &mut builder, res);
+                push(&mut depth, &mut dirty_slots, &mut builder, res);
             }
             BcOp::Stringp => {
                 let x = pop(&mut depth, &mut builder);
                 let tag = builder.ins().band_imm(x, TAG_MASK);
                 let cond = builder.ins().icmp_imm(IntCC::Equal, tag, STRING_TAG);
                 let res = builder.ins().select(cond, qt_val, nil_val);
-                push(&mut depth, &mut builder, res);
+                push(&mut depth, &mut dirty_slots, &mut builder, res);
             }
             BcOp::Listp => {
                 let x = pop(&mut depth, &mut builder);
@@ -2620,7 +2980,7 @@ fn compile_body(
                 let is_cons = builder.ins().icmp_imm(IntCC::Equal, tag, CONS_TAG);
                 let cond = builder.ins().bor(is_nil, is_cons);
                 let res = builder.ins().select(cond, qt_val, nil_val);
-                push(&mut depth, &mut builder, res);
+                push(&mut depth, &mut dirty_slots, &mut builder, res);
             }
             BcOp::Eq => {
                 let pre_pop_depth = depth;
@@ -2651,7 +3011,7 @@ fn compile_body(
                 builder.ins().jump(merge_blk, &[nil_val.into()]);
 
                 builder.switch_to_block(check_vec_blk);
-                spill_live(pre_pop_depth, &mut builder);
+                spill_live_branch(pre_pop_depth, dirty_slots, &mut builder);
                 let fptr =
                     builder
                         .ins()
@@ -2666,10 +3026,10 @@ fn compile_body(
 
                 builder.switch_to_block(merge_blk);
                 let final_v = builder.block_params(merge_blk)[0];
-                push(&mut depth, &mut builder, final_v);
+                push(&mut depth, &mut dirty_slots, &mut builder, final_v);
             }
             BcOp::Equal => {
-                spill_live(depth, &mut builder);
+                spill_live_uncond(depth, &mut dirty_slots, &mut builder);
                 let rhs = pop(&mut depth, &mut builder);
                 let lhs = pop(&mut depth, &mut builder);
                 let fptr =
@@ -2682,7 +3042,7 @@ fn compile_body(
                 let res = builder.inst_results(call)[0];
                 let cont = builder.create_block();
                 check_unwind_or_deopt(&mut builder, cont, insn.next_pc, depth, Some(res), true);
-                push(&mut depth, &mut builder, res);
+                push(&mut depth, &mut dirty_slots, &mut builder, res);
             }
             BcOp::Car | BcOp::Cdr => {
                 let pre_pop_depth = depth;
@@ -2715,7 +3075,7 @@ fn compile_body(
                 builder.ins().jump(merge_blk, &[nil_val.into()]);
 
                 builder.switch_to_block(err_blk);
-                spill_live(pre_pop_depth, &mut builder);
+                spill_live_branch(pre_pop_depth, dirty_slots, &mut builder);
                 let hoff = if matches!(insn.op, BcOp::Car) {
                     H_CAR_SLOW
                 } else {
@@ -2730,7 +3090,7 @@ fn compile_body(
 
                 builder.switch_to_block(merge_blk);
                 let final_v = builder.block_params(merge_blk)[0];
-                push(&mut depth, &mut builder, final_v);
+                push(&mut depth, &mut dirty_slots, &mut builder, final_v);
             }
             BcOp::CarSafe | BcOp::CdrSafe => {
                 let x = pop(&mut depth, &mut builder);
@@ -2757,14 +3117,14 @@ fn compile_body(
 
                 builder.switch_to_block(merge_blk);
                 let final_v = builder.block_params(merge_blk)[0];
-                push(&mut depth, &mut builder, final_v);
+                push(&mut depth, &mut dirty_slots, &mut builder, final_v);
             }
             BcOp::Nreverse => {
                 let x = pop(&mut depth, &mut builder);
                 builder
                     .ins()
                     .store(MemFlags::trusted(), x, sp_slots_val, (depth * 8) as i32);
-                spill_live(depth, &mut builder);
+                spill_live_uncond(depth, &mut dirty_slots, &mut builder);
                 let ptr = builder.ins().iadd_imm(sp_slots_val, (depth * 8) as i64);
                 let fptr =
                     builder
@@ -2776,7 +3136,7 @@ fn compile_body(
                 let res = builder.inst_results(call)[0];
                 let cont = builder.create_block();
                 check_unwind_or_deopt(&mut builder, cont, insn.next_pc, depth, Some(res), true);
-                push(&mut depth, &mut builder, res);
+                push(&mut depth, &mut dirty_slots, &mut builder, res);
             }
             BcOp::Nconc => {
                 let b = pop(&mut depth, &mut builder);
@@ -2790,7 +3150,7 @@ fn compile_body(
                     sp_slots_val,
                     ((depth + 1) * 8) as i32,
                 );
-                spill_live(depth, &mut builder);
+                spill_live_uncond(depth, &mut dirty_slots, &mut builder);
                 let ptr = builder.ins().iadd_imm(sp_slots_val, (depth * 8) as i64);
                 let fptr =
                     builder
@@ -2802,7 +3162,7 @@ fn compile_body(
                 let res = builder.inst_results(call)[0];
                 let cont = builder.create_block();
                 check_unwind_or_deopt(&mut builder, cont, insn.next_pc, depth, Some(res), true);
-                push(&mut depth, &mut builder, res);
+                push(&mut depth, &mut dirty_slots, &mut builder, res);
             }
             BcOp::Integerp => {
                 let x = pop(&mut depth, &mut builder);
@@ -2832,7 +3192,7 @@ fn compile_body(
                 builder
                     .ins()
                     .store(MemFlags::trusted(), x, sp_slots_val, (depth * 8) as i32);
-                spill_live(depth, &mut builder);
+                spill_live_branch(depth, dirty_slots, &mut builder);
                 let fptr =
                     builder
                         .ins()
@@ -2847,7 +3207,7 @@ fn compile_body(
 
                 builder.switch_to_block(merge_blk);
                 let final_v = builder.block_params(merge_blk)[0];
-                push(&mut depth, &mut builder, final_v);
+                push(&mut depth, &mut dirty_slots, &mut builder, final_v);
             }
             BcOp::Numberp => {
                 let x = pop(&mut depth, &mut builder);
@@ -2879,7 +3239,7 @@ fn compile_body(
                 builder
                     .ins()
                     .store(MemFlags::trusted(), x, sp_slots_val, (depth * 8) as i32);
-                spill_live(depth, &mut builder);
+                spill_live_branch(depth, dirty_slots, &mut builder);
                 let fptr =
                     builder
                         .ins()
@@ -2894,10 +3254,10 @@ fn compile_body(
 
                 builder.switch_to_block(merge_blk);
                 let final_v = builder.block_params(merge_blk)[0];
-                push(&mut depth, &mut builder, final_v);
+                push(&mut depth, &mut dirty_slots, &mut builder, final_v);
             }
             BcOp::Cons => {
-                spill_live(depth, &mut builder);
+                spill_live_uncond(depth, &mut dirty_slots, &mut builder);
                 let cdr = pop(&mut depth, &mut builder);
                 let car = pop(&mut depth, &mut builder);
                 let fptr =
@@ -2910,10 +3270,10 @@ fn compile_body(
                 let res = builder.inst_results(c)[0];
                 let cont = builder.create_block();
                 check_unwind_or_deopt(&mut builder, cont, insn.next_pc, depth, Some(res), true);
-                push(&mut depth, &mut builder, res);
+                push(&mut depth, &mut dirty_slots, &mut builder, res);
             }
             BcOp::ListN(n) | BcOp::ConcatN(n) | BcOp::InsertN(n) => {
-                spill_live(depth, &mut builder);
+                spill_live_uncond(depth, &mut dirty_slots, &mut builder);
                 let base = depth - n;
                 for i in 0..n {
                     let v = builder.use_var(stack_vars[base + i]);
@@ -2934,10 +3294,10 @@ fn compile_body(
                 let res = builder.inst_results(c)[0];
                 let cont = builder.create_block();
                 check_unwind_or_deopt(&mut builder, cont, insn.next_pc, depth, Some(res), true);
-                push(&mut depth, &mut builder, res);
+                push(&mut depth, &mut dirty_slots, &mut builder, res);
             }
             BcOp::Length | BcOp::SymbolValue | BcOp::SymbolFunction => {
-                spill_live(depth, &mut builder);
+                spill_live_uncond(depth, &mut dirty_slots, &mut builder);
                 let x = pop(&mut depth, &mut builder);
                 let hoff = match insn.op {
                     BcOp::Length => H_LENGTH,
@@ -2949,16 +3309,33 @@ fn compile_body(
                 let res = builder.inst_results(c)[0];
                 let cont = builder.create_block();
                 check_unwind_or_deopt(&mut builder, cont, insn.next_pc, depth, Some(res), true);
-                push(&mut depth, &mut builder, res);
+                push(&mut depth, &mut dirty_slots, &mut builder, res);
             }
-            BcOp::Aref | BcOp::Nth | BcOp::Memq | BcOp::Set | BcOp::Fset | BcOp::Get => {
-                spill_live(depth, &mut builder);
+            BcOp::Aref
+            | BcOp::Nth
+            | BcOp::Memq
+            | BcOp::Assq
+            | BcOp::Member
+            | BcOp::Nthcdr
+            | BcOp::Elt
+            | BcOp::StringEqual
+            | BcOp::StringLessp
+            | BcOp::Set
+            | BcOp::Fset
+            | BcOp::Get => {
+                spill_live_uncond(depth, &mut dirty_slots, &mut builder);
                 let arg2 = pop(&mut depth, &mut builder);
                 let arg1 = pop(&mut depth, &mut builder);
                 let hoff = match insn.op {
                     BcOp::Aref => H_AREF,
                     BcOp::Nth => H_NTH,
                     BcOp::Memq => H_MEMQ,
+                    BcOp::Assq => H_ASSQ,
+                    BcOp::Member => H_MEMBER,
+                    BcOp::Nthcdr => H_NTHCDR,
+                    BcOp::Elt => H_ELT,
+                    BcOp::StringEqual => H_STRING_EQUAL,
+                    BcOp::StringLessp => H_STRING_LESSP,
                     BcOp::Set => H_SET_FN,
                     BcOp::Fset => H_FSET_FN,
                     _ => H_GET_PROP,
@@ -2970,10 +3347,10 @@ fn compile_body(
                 let res = builder.inst_results(c)[0];
                 let cont = builder.create_block();
                 check_unwind_or_deopt(&mut builder, cont, insn.next_pc, depth, Some(res), true);
-                push(&mut depth, &mut builder, res);
+                push(&mut depth, &mut dirty_slots, &mut builder, res);
             }
             BcOp::Aset | BcOp::Substring => {
-                spill_live(depth, &mut builder);
+                spill_live_uncond(depth, &mut dirty_slots, &mut builder);
                 let a3 = pop(&mut depth, &mut builder);
                 let a2 = pop(&mut depth, &mut builder);
                 let a1 = pop(&mut depth, &mut builder);
@@ -2989,10 +3366,10 @@ fn compile_body(
                 let res = builder.inst_results(c)[0];
                 let cont = builder.create_block();
                 check_unwind_or_deopt(&mut builder, cont, insn.next_pc, depth, Some(res), true);
-                push(&mut depth, &mut builder, res);
+                push(&mut depth, &mut dirty_slots, &mut builder, res);
             }
             BcOp::BufOp0(op) => {
-                spill_live(depth, &mut builder);
+                spill_live_uncond(depth, &mut dirty_slots, &mut builder);
                 let fptr = builder.ins().load(
                     types::I64,
                     MemFlags::trusted(),
@@ -3006,10 +3383,10 @@ fn compile_body(
                 let res = builder.inst_results(c)[0];
                 let cont = builder.create_block();
                 check_unwind_or_deopt(&mut builder, cont, insn.next_pc, depth, Some(res), true);
-                push(&mut depth, &mut builder, res);
+                push(&mut depth, &mut dirty_slots, &mut builder, res);
             }
             BcOp::BufOp1(op) => {
-                spill_live(depth, &mut builder);
+                spill_live_uncond(depth, &mut dirty_slots, &mut builder);
                 let arg = pop(&mut depth, &mut builder);
                 let fptr = builder.ins().load(
                     types::I64,
@@ -3024,7 +3401,7 @@ fn compile_body(
                 let res = builder.inst_results(c)[0];
                 let cont = builder.create_block();
                 check_unwind_or_deopt(&mut builder, cont, insn.next_pc, depth, Some(res), true);
-                push(&mut depth, &mut builder, res);
+                push(&mut depth, &mut dirty_slots, &mut builder, res);
             }
             BcOp::Goto(target_pc) => {
                 let target_idx = verified.pc_to_idx[&target_pc];
@@ -3078,7 +3455,7 @@ fn compile_body(
                 dispatch.emit(&mut builder, target, deopt_blk);
 
                 builder.switch_to_block(deopt_blk);
-                spill_live(depth, &mut builder);
+                spill_live_branch(depth, dirty_slots, &mut builder);
                 jump_to_interpreter_resume(&mut builder, deopt_resume_blk, insn.pc, depth);
 
                 for (back_blk, target_blk, target_pc) in backedges {
@@ -3236,7 +3613,7 @@ pub fn compile_bytecode(
     let verified =
         decode_and_verify(code, const_vec_len, 0, nargs, max_stack, false, snapshot_switch)?;
     let (full_code, call_site_count) =
-        compile_body(&verified, nargs, self_sym_raw, allow_call_ic, false)?;
+        compile_body(&verified, code.len(), nargs, self_sym_raw, allow_call_ic, false)?;
     let (leaf_code, leaf_shape, leaf_param) = if allow_call_ic && nargs <= 4
         && verified.switch_targets.is_empty()
     {
@@ -3286,7 +3663,7 @@ pub fn compile_bytecode_osr(
     if !verified.has_backedge_to_entry {
         return Err("OSR target has no reachable backedge inside native subgraph".into());
     }
-    let (osr_code, call_site_count) = compile_body(&verified, 0, None, true, true)?;
+    let (osr_code, call_site_count) = compile_body(&verified, code.len(), 0, None, true, true)?;
     Ok(CompiledOsrArtifact {
         code: osr_code,
         call_site_count,
@@ -3619,5 +3996,35 @@ mod tests {
             .expect("OSR Call + backedge deopt compile failed");
         assert!(!osr.code.is_empty());
         assert_eq!(osr.call_site_count, 1);
+    }
+
+    #[test]
+    fn phase5_new_opcodes_and_compact_ic_compile_cleanly() {
+        // Exercise Bsymbolp, Bassq, Bmember, Bnthcdr, Belt, Bstring=, Bstring<
+        // inside a >128-byte bytecode body using Compact Call ICs (`code_len > 128`).
+        let mut code = Vec::new();
+        code.push(0o211); // Dup -> a0
+        code.push(0o071); // Bsymbolp
+        code.push(0o210); // Discard
+        for _ in 0..42 {
+            code.push(0o300); // Constant(0)
+            code.push(0o301); // Constant(1)
+            code.push(0o236); // Bassq
+            code.push(0o210); // Discard
+        }
+        code.extend_from_slice(&[
+            0o300, 0o301, 0o235, 0o210, // Bmember + Discard
+            0o300, 0o301, 0o233, 0o210, // Bnthcdr + Discard
+            0o301, 0o300, 0o234, 0o210, // Belt + Discard
+            0o300, 0o301, 0o230, 0o210, // Bstring= + Discard
+            0o300, 0o301, 0o231, 0o210, // Bstring< + Discard
+            0o300, 0o001, 0o041, 0o207, // Constant(0), StackRef(1), Call(1), Return
+        ]);
+        assert!(code.len() > 128);
+        let consts = [((1i64) << 2 | FIXNUM_TAG) as u64, 0];
+        let art = compile_bytecode(&code, consts.len(), &consts, 1, 8, None, 0x30, true, None)
+            .expect("new opcodes + compact IC compile failed");
+        assert!(!art.code.is_empty());
+        assert_eq!(art.call_site_count, 1);
     }
 }

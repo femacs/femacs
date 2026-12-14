@@ -865,6 +865,66 @@ pub unsafe fn try_alloc_nursery_cons(car: Lisp_Object, cdr: Lisp_Object) -> Opti
     }
 }
 
+/// Allocate a nursery `Lisp_Cons` and update consing counters with a single isolate TLS lookup.
+#[inline(always)]
+pub unsafe fn try_alloc_nursery_cons_and_account(
+    car: Lisp_Object,
+    cdr: Lisp_Object,
+) -> Option<Lisp_Object> {
+    #[cfg(feature = "isolate_vm")]
+    // SAFETY: Caller holds active isolate / VM thread ownership.
+    unsafe {
+        let iso = crate::sys::isolate::current_isolate_ptr();
+        if !iso.is_null() {
+            let gc = &mut *(*iso).gc_ptr;
+            if gc.major_phase != 0 {
+                return None;
+            }
+            let cell = gc.fast_free;
+            if !cell.is_null() {
+                let next = (*cell).u.s.u.chain;
+                gc.fast_free = next;
+                (*cell).u.s.car = car;
+                (*cell).u.s.u.cdr = cdr;
+                let allocs = gc.fast_allocs + 1;
+                gc.fast_allocs = allocs;
+                gc.fast_live_delta += 1;
+                if allocs >= MINOR_TRIGGER_ALLOCS {
+                    gc.minor_pending = true;
+                } else if next.is_null() {
+                    if allocs >= MIN_NURSERY_USABLE_CONSES {
+                        gc.minor_pending = true;
+                    } else {
+                        gc.nursery_exhausted = true;
+                    }
+                }
+                (*iso).inline_hot.consing_until_gc -= core::mem::size_of::<Lisp_Cons>() as EMACS_INT;
+                (*iso).inline_hot.cons_cells_consed += 1;
+                let mut val: Lisp_Object = core::ptr::null_mut();
+                XSETCONS!(val, cell);
+                return Some(val);
+            }
+            if gc.nursery_exhausted {
+                return None;
+            }
+            if let Some(val) = try_alloc_nursery_cons_slow(car, cdr) {
+                (*iso).inline_hot.consing_until_gc -= core::mem::size_of::<Lisp_Cons>() as EMACS_INT;
+                (*iso).inline_hot.cons_cells_consed += 1;
+                return Some(val);
+            }
+            return None;
+        }
+    }
+    // SAFETY: Fallback when `isolate_vm` is disabled or unit test runs without an isolate guard.
+    unsafe {
+        let val = try_alloc_nursery_cons(car, cdr)?;
+        (*crate::alloc::consing_until_gc.as_mut_ptr()) -=
+            core::mem::size_of::<Lisp_Cons>() as EMACS_INT;
+        (*crate::alloc::cons_cells_consed.as_mut_ptr()) += 1;
+        Some(val)
+    }
+}
+
 #[cold]
 #[inline(never)]
 unsafe fn is_verified_static_root_slot_slow(key: usize) -> bool {
@@ -1799,6 +1859,13 @@ unsafe fn start_incremental_major() {
     }
 }
 
+#[inline(always)]
+unsafe fn push_major_gray(stack: &mut Vec<Lisp_Object>, obj: Lisp_Object) {
+    if !FIXNUMP(obj) && !NILP(obj) && !hash_unused_entry_key_p(obj) {
+        stack.push(obj);
+    }
+}
+
 unsafe fn step_major_mark_slice() {
     let t0 = Instant::now();
     // SAFETY: Active Lisp thread at safepoint; only marks `cons_block.gcmarkbits` and pdumper
@@ -1824,12 +1891,12 @@ unsafe fn step_major_mark_slice() {
                         let cell = raw as *mut Lisp_Cons;
                         if pdumper_object_p(raw as *mut c_void) {
                             if !pdumper_test_and_set_marked(raw as *const c_void) {
-                                gc.major.gray_stack.push((*cell).u.s.car);
-                                gc.major.gray_stack.push((*cell).u.s.u.cdr);
+                                push_major_gray(&mut gc.major.gray_stack, (*cell).u.s.car);
+                                push_major_gray(&mut gc.major.gray_stack, (*cell).u.s.u.cdr);
                             }
                         } else if !deadp((*cell).u.s.car) && !crate::alloc::gc_test_and_set_cons_mark(cell) {
-                            gc.major.gray_stack.push((*cell).u.s.car);
-                            gc.major.gray_stack.push((*cell).u.s.u.cdr);
+                            push_major_gray(&mut gc.major.gray_stack, (*cell).u.s.car);
+                            push_major_gray(&mut gc.major.gray_stack, (*cell).u.s.u.cdr);
                         }
                     }
                     Lisp_Type::Lisp_Symbol => {
@@ -1838,28 +1905,28 @@ unsafe fn step_major_mark_slice() {
                         if pdumper_object_p(sym as *const c_void) {
                             if redir == SYMBOL_PLAINVAL {
                                 if !pdumper_test_and_set_marked(sym as *const c_void) {
-                                    gc.major.gray_stack.push((*sym).u.s.name);
-                                    gc.major.gray_stack.push((*sym).u.s.function);
-                                    gc.major.gray_stack.push((*sym).u.s.plist);
+                                    push_major_gray(&mut gc.major.gray_stack, (*sym).u.s.name);
+                                    push_major_gray(&mut gc.major.gray_stack, (*sym).u.s.function);
+                                    push_major_gray(&mut gc.major.gray_stack, (*sym).u.s.plist);
                                     let next_sym = (*sym).u.s.next;
                                     if !next_sym.is_null() {
-                                        gc.major.gray_stack.push(make_lisp_symbol(next_sym));
+                                        push_major_gray(&mut gc.major.gray_stack, make_lisp_symbol(next_sym));
                                     }
-                                    gc.major.gray_stack.push((*sym).u.s.val.value);
+                                    push_major_gray(&mut gc.major.gray_stack, (*sym).u.s.val.value);
                                 }
                             } else if gc.major.visited_noncons.insert(obj as usize) {
                                 gc.major.remark_black_roots.push(obj);
                             }
                         } else if gc.major.visited_noncons.insert(obj as usize) {
-                            gc.major.gray_stack.push((*sym).u.s.name);
-                            gc.major.gray_stack.push((*sym).u.s.function);
-                            gc.major.gray_stack.push((*sym).u.s.plist);
+                            push_major_gray(&mut gc.major.gray_stack, (*sym).u.s.name);
+                            push_major_gray(&mut gc.major.gray_stack, (*sym).u.s.function);
+                            push_major_gray(&mut gc.major.gray_stack, (*sym).u.s.plist);
                             let next_sym = (*sym).u.s.next;
                             if !next_sym.is_null() {
-                                gc.major.gray_stack.push(make_lisp_symbol(next_sym));
+                                push_major_gray(&mut gc.major.gray_stack, make_lisp_symbol(next_sym));
                             }
                             if redir == SYMBOL_PLAINVAL {
-                                gc.major.gray_stack.push((*sym).u.s.val.value);
+                                push_major_gray(&mut gc.major.gray_stack, (*sym).u.s.val.value);
                             } else {
                                 gc.major.remark_black_roots.push(obj);
                             }
@@ -1879,7 +1946,7 @@ unsafe fn step_major_mark_slice() {
                                 } else if !pdumper_test_and_set_marked(vec as *const c_void) && sz > 0 {
                                     let contents = fam_base(core::ptr::addr_of_mut!((*vec).contents));
                                     for i in 0..sz {
-                                        gc.major.gray_stack.push(*contents.offset(i));
+                                        push_major_gray(&mut gc.major.gray_stack, *contents.offset(i));
                                     }
                                 }
                             } else {
@@ -1899,7 +1966,7 @@ unsafe fn step_major_mark_slice() {
                                             let contents =
                                                 fam_base(core::ptr::addr_of_mut!((*vec).contents));
                                             for i in 0..nslots {
-                                                gc.major.gray_stack.push(*contents.offset(i));
+                                                push_major_gray(&mut gc.major.gray_stack, *contents.offset(i));
                                             }
                                         }
                                     }
@@ -1915,7 +1982,7 @@ unsafe fn step_major_mark_slice() {
                                             let contents =
                                                 fam_base(core::ptr::addr_of_mut!((*vec).contents));
                                             for i in start..nslots {
-                                                gc.major.gray_stack.push(*contents.offset(i));
+                                                push_major_gray(&mut gc.major.gray_stack, *contents.offset(i));
                                             }
                                         }
                                     }
@@ -1941,7 +2008,7 @@ unsafe fn step_major_mark_slice() {
                                                 for i in 0..nbuckets {
                                                     let sym = *buckets.offset(i);
                                                     if !NILP(sym) {
-                                                        gc.major.gray_stack.push(sym);
+                                                        push_major_gray(&mut gc.major.gray_stack, sym);
                                                     }
                                                 }
                                             }
@@ -1955,7 +2022,7 @@ unsafe fn step_major_mark_slice() {
                                                 for i in 0..slots {
                                                     let v = *(*h).key_and_value.offset(i);
                                                     if !hash_unused_entry_key_p(v) {
-                                                        gc.major.gray_stack.push(v);
+                                                        push_major_gray(&mut gc.major.gray_stack, v);
                                                     }
                                                 }
                                             }
@@ -1981,7 +2048,7 @@ unsafe fn step_major_mark_slice() {
                                     {
                                         let contents = fam_base(core::ptr::addr_of_mut!((*vec).contents));
                                         for i in 0..sz {
-                                            gc.major.gray_stack.push(*contents.offset(i));
+                                            push_major_gray(&mut gc.major.gray_stack, *contents.offset(i));
                                         }
                                     }
                                 } else if gc.major.visited_noncons.insert(obj as usize) {
@@ -1990,7 +2057,7 @@ unsafe fn step_major_mark_slice() {
                                     } else if sz > 0 {
                                         let contents = fam_base(core::ptr::addr_of_mut!((*vec).contents));
                                         for i in 0..sz {
-                                            gc.major.gray_stack.push(*contents.offset(i));
+                                            push_major_gray(&mut gc.major.gray_stack, *contents.offset(i));
                                         }
                                     }
                                 }
@@ -2007,7 +2074,7 @@ unsafe fn step_major_mark_slice() {
                                             {
                                                 let contents = fam_base(core::ptr::addr_of_mut!((*vec).contents));
                                                 for i in 0..nslots {
-                                                    gc.major.gray_stack.push(*contents.offset(i));
+                                                    push_major_gray(&mut gc.major.gray_stack, *contents.offset(i));
                                                 }
                                             }
                                         } else if gc.major.visited_noncons.insert(obj as usize) {
@@ -2016,7 +2083,7 @@ unsafe fn step_major_mark_slice() {
                                             } else if nslots > 0 {
                                                 let contents = fam_base(core::ptr::addr_of_mut!((*vec).contents));
                                                 for i in 0..nslots {
-                                                    gc.major.gray_stack.push(*contents.offset(i));
+                                                    push_major_gray(&mut gc.major.gray_stack, *contents.offset(i));
                                                 }
                                             }
                                         }
@@ -2029,7 +2096,7 @@ unsafe fn step_major_mark_slice() {
                                             {
                                                 let contents = fam_base(core::ptr::addr_of_mut!((*vec).contents));
                                                 for i in start..nslots {
-                                                    gc.major.gray_stack.push(*contents.offset(i));
+                                                    push_major_gray(&mut gc.major.gray_stack, *contents.offset(i));
                                                 }
                                             }
                                         } else if gc.major.visited_noncons.insert(obj as usize) {
@@ -2038,7 +2105,7 @@ unsafe fn step_major_mark_slice() {
                                             } else if nslots > start {
                                                 let contents = fam_base(core::ptr::addr_of_mut!((*vec).contents));
                                                 for i in start..nslots {
-                                                    gc.major.gray_stack.push(*contents.offset(i));
+                                                    push_major_gray(&mut gc.major.gray_stack, *contents.offset(i));
                                                 }
                                             }
                                         }
@@ -2070,7 +2137,7 @@ unsafe fn step_major_mark_slice() {
                                                 for i in 0..nbuckets {
                                                     let sym = *buckets.offset(i);
                                                     if !NILP(sym) {
-                                                        gc.major.gray_stack.push(sym);
+                                                        push_major_gray(&mut gc.major.gray_stack, sym);
                                                     }
                                                 }
                                             }
@@ -2089,7 +2156,7 @@ unsafe fn step_major_mark_slice() {
                                                 for i in 0..slots {
                                                     let v = *(*h).key_and_value.offset(i);
                                                     if !hash_unused_entry_key_p(v) {
-                                                        gc.major.gray_stack.push(v);
+                                                        push_major_gray(&mut gc.major.gray_stack, v);
                                                     }
                                                 }
                                             }

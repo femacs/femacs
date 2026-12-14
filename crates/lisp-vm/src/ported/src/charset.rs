@@ -643,56 +643,77 @@ unsafe fn load_charset_map (charset: *mut charset, mut entries: *mut charset_map
    input byte after the number, or EOF if an end-of-file or input
    error occurred.  Set *OVERFLOW if the number overflows.  */
 
-unsafe fn read_hex (fp: *mut FILE, lookahead: c_int, terminator: *mut c_int,
-		    overflow: *mut bool) -> c_uint
+#[inline]
+fn next_map_byte (bytes: &[u8], pos: &mut usize) -> i32
 {
-  // SAFETY: low-level VM/OS subsystem boundary; caller upholds active Lisp thread ownership, tagged `Lisp_Object` / buffer pointer validity, and `NonLocalExit` error propagation.
-  unsafe {
-  let mut c: c_int = if lookahead < 0 { getc (fp) } else { lookahead };
-
-  while true
+  if *pos < bytes.len ()
     {
-      if c == b'#' as c_int
+      let b = bytes[*pos] as i32;
+      *pos += 1;
+      b
+    }
+  else
+    { -1 }
+}
+
+#[inline]
+fn map_hex_digit (c: i32) -> i32
+{
+  match c
+    {
+      48..=57 => c - 48,
+      65..=70 => c - 65 + 10,
+      97..=102 => c - 97 + 10,
+      _ => -1,
+    }
+}
+
+fn read_hex_slice (bytes: &[u8], pos: &mut usize, lookahead: i32,
+		   terminator: &mut i32, overflow: &mut bool) -> u32
+{
+  let mut c: i32 = if lookahead < 0 { next_map_byte (bytes, pos) } else { lookahead };
+
+  loop
+    {
+      if c == b'#' as i32
 	{
 	  loop
 	    {
-	      c = getc (fp);
-	      if ! (0 <= c && c != b'\n' as c_int)
+	      c = next_map_byte (bytes, pos);
+	      if !(0 <= c && c != b'\n' as i32)
 		{ break; }
 	    }
 	}
-      else if c == b'0' as c_int
+      else if c == b'0' as i32
 	{
-	  c = getc (fp);
-	  if c < 0 || c == b'x' as c_int
+	  c = next_map_byte (bytes, pos);
+	  if c < 0 || c == b'x' as i32
 	    { break; }
 	}
       if c < 0
 	{ break; }
-      c = getc (fp);
+      c = next_map_byte (bytes, pos);
     }
 
-  let mut n: c_uint = 0;
+  let mut n: u32 = 0;
   let mut v: bool = false;
 
   if 0 <= c
     {
-      while true
+      loop
 	{
-	  c = getc (fp);
-	  let digit: c_int = char_hexdigit (c);
+	  c = next_map_byte (bytes, pos);
+	  let digit = map_hex_digit (c);
 	  if digit < 0
 	    { break; }
-	  v |= INT_LEFT_SHIFT_OVERFLOW! (n, 4);
-	  n = (n << 4) + digit as c_uint;
+	  v |= (n >> 28) != 0;
+	  n = (n << 4) + digit as u32;
 	}
     }
 
   *terminator = c;
   *overflow |= v;
-  return n;
-
-  }
+  n
 }
 
 /* Return a mapping vector for CHARSET loaded from MAPFILE.
@@ -719,46 +740,55 @@ unsafe fn load_charset_map_from_file (charset: *mut charset, mapfile: Lisp_Objec
   unsafe {
   let min_code: c_uint = CHARSET_MIN_CODE! (charset);
   let max_code: c_uint = CHARSET_MAX_CODE! (charset);
-  let mut fd: c_int = 0;
-  let mut fp: *mut FILE = std::ptr::null_mut ();
-  let mut head: *mut charset_map_entries = std::ptr::null_mut ();
-  let mut entries: *mut charset_map_entries = std::ptr::null_mut ();
-  let mut n_entries: c_int = 0;
+  let mut head: *mut charset_map_entries;
+  let mut entries: *mut charset_map_entries;
+  let mut n_entries: c_int;
   AUTO_STRING! (map, c".map".as_ptr ());
   AUTO_STRING! (txt, c".txt".as_ptr ());
   AUTO_LIST2! (suffixes, map, txt);
   let count: specpdl_ref = SPECPDL_INDEX ();
-  record_unwind_protect_nothing ();
   specbind (Qfile_name_handler_alist (), Qnil ());
-  fd = openp ((*Vcharset_map_path.as_mut_ptr ()), mapfile, suffixes, std::ptr::null_mut (), Qnil (),
-	      false, false, std::ptr::null_mut ());
-  fp = if fd < 0 { std::ptr::null_mut () } else { emacs_fdopen (fd, c"r".as_ptr ()) };
-  if fp.is_null ()
+  let fd: c_int = openp ((*Vcharset_map_path.as_mut_ptr ()), mapfile, suffixes,
+			 std::ptr::null_mut (), Qnil (), false, false, std::ptr::null_mut ());
+  if fd < 0
     {
       let open_errno: c_int = *errno ();
-      emacs_close (fd);
       report_file_errno (c"Loading charset map".as_ptr (), mapfile, open_errno);
     }
-  set_unwind_protect_ptr (count, Some (fclose_unwind), fp as *mut c_void);
-  unbind_to (specpdl_ref_add (count, 1), Qnil ());
+  unbind_to (count, Qnil ());
+
+  let fd_count: specpdl_ref = SPECPDL_INDEX ();
+  record_unwind_protect_int (Some (close_file_unwind), fd);
+  let mut bytes: Vec<u8> = Vec::new ();
+  let mut chunk = [0u8; 65536];
+  loop
+    {
+      let n = emacs_read (fd, chunk.as_mut_ptr () as *mut c_void, chunk.len () as ptrdiff_t);
+      if n <= 0
+	{ break; }
+      bytes.extend_from_slice (&chunk[..n as usize]);
+    }
+  unbind_to (fd_count, Qnil ());
 
   /* charset_map_entries is large, so don't SAFE_ALLOCA.  */
+  let entries_count: specpdl_ref = SPECPDL_INDEX ();
   entries = xzalloc (std::mem::size_of::<charset_map_entries> ()) as *mut charset_map_entries;
   head = entries;
   record_unwind_protect_ptr (Some (xfree), entries as *mut c_void);
 
   n_entries = 0;
+  let mut pos: usize = 0;
   let mut ch: c_int = -1;
-  while true
+  loop
     {
       let mut overflow: bool = false;
-      let from: c_uint = read_hex (fp, ch, &mut ch, &mut overflow);
-      let mut to: c_uint = 0;
+      let from: c_uint = read_hex_slice (&bytes, &mut pos, ch, &mut ch, &mut overflow);
+      let mut to: c_uint;
       if ch < 0
 	{ break; }
       if ch == b'-' as c_int
 	{
-	  to = read_hex (fp, -1, &mut ch, &mut overflow);
+	  to = read_hex_slice (&bytes, &mut pos, -1, &mut ch, &mut overflow);
 	  if ch < 0
 	    { break; }
 	}
@@ -767,7 +797,7 @@ unsafe fn load_charset_map_from_file (charset: *mut charset, mapfile: Lisp_Objec
 	  to = from;
 	  ch = -1;
 	}
-      let c: c_uint = read_hex (fp, ch, &mut ch, &mut overflow);
+      let c: c_uint = read_hex_slice (&bytes, &mut pos, ch, &mut ch, &mut overflow);
       if ch < 0
 	{ break; }
 
@@ -790,11 +820,10 @@ unsafe fn load_charset_map_from_file (charset: *mut charset, mapfile: Lisp_Objec
       (*entries).entry[idx as usize].c = c as c_int;
       n_entries += 1;
     }
-  emacs_fclose (fp);
-  clear_unwind_protect (count);
+  drop (bytes);
 
   load_charset_map (charset, head, n_entries, control_flag);
-  unbind_to (count, Qnil ());
+  unbind_to (entries_count, Qnil ());
 
   }
 }
@@ -2828,5 +2857,47 @@ pub(crate) unsafe fn teardown_isolate_charset ()
         xfree (tw as *mut c_void);
       }
     *temp_charset_work.as_mut_ptr () = std::ptr::null_mut ();
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::read_hex_slice;
+
+  #[test]
+  fn read_hex_slice_parses_comments_ranges_overflow_and_eof() {
+    let data = b"# comment 0xFFFF\n0x00A1 0x03bB\n0x1234-0x1236 0x4e2d\n0x100000000 0x01\n";
+    let mut pos = 0usize;
+    let mut ch = -1;
+    let mut ovf = false;
+
+    let from1 = read_hex_slice(data, &mut pos, ch, &mut ch, &mut ovf);
+    assert_eq!((from1, ovf), (0x00A1, false));
+    assert_eq!(ch, b' ' as i32);
+    let c1 = read_hex_slice(data, &mut pos, ch, &mut ch, &mut ovf);
+    assert_eq!((c1, ovf), (0x03BB, false));
+    assert_eq!(ch, b'\n' as i32);
+    ch = -1;
+
+    let from2 = read_hex_slice(data, &mut pos, ch, &mut ch, &mut ovf);
+    assert_eq!(from2, 0x1234);
+    assert_eq!(ch, b'-' as i32);
+    let to2 = read_hex_slice(data, &mut pos, -1, &mut ch, &mut ovf);
+    assert_eq!(to2, 0x1236);
+    assert_eq!(ch, b' ' as i32);
+    let c2 = read_hex_slice(data, &mut pos, ch, &mut ch, &mut ovf);
+    assert_eq!((c2, ovf), (0x4E2D, false));
+    ch = -1;
+
+    let mut ovf3 = false;
+    let _big = read_hex_slice(data, &mut pos, ch, &mut ch, &mut ovf3);
+    assert!(ovf3);
+    let _c3 = read_hex_slice(data, &mut pos, ch, &mut ch, &mut ovf3);
+    assert!(ovf3);
+
+    ch = -1;
+    let mut ovf_eof = false;
+    let eof_val = read_hex_slice(data, &mut pos, ch, &mut ch, &mut ovf_eof);
+    assert_eq!((eof_val, ch, ovf_eof), (0, -1, false));
   }
 }

@@ -5,7 +5,7 @@
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-blue)](https://github.com/femacs/femacs/blob/master/LICENSE)
 [![Project website](https://img.shields.io/badge/docs-femacs.com-blue)](https://femacs.com/pages/lisp.html)
 
-Pure-Rust, No-GIL, Elisp-compatible embeddable Lisp runtime and standard library (`0.0.3`).
+Pure-Rust, No-GIL, Elisp-compatible embeddable Lisp runtime and standard library (`0.0.4`).
 
 > Looking for the standalone CLI and interactive REPL (`cargo install elisp`)? See [`elisp`](https://crates.io/crates/elisp).
 > Architecture overview: `lisp` combines the low-level VM ([`lisp-vm`](https://crates.io/crates/lisp-vm)), bundled core standard library, No-GIL multi-core runtime, and pure-Rust standard library batteries ([`lisp-std`](https://crates.io/crates/lisp-std)) behind a `#![forbid(unsafe_code)]` Rust API.

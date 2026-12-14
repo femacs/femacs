@@ -1,6 +1,6 @@
 [package]
 name = "elisp"
-version = "0.0.3"
+version = "0.0.4"
 edition.workspace = true
 rust-version = "1.90"
 license.workspace = true
@@ -25,7 +25,7 @@ repl-tty = ["dep:rustyline"]
 std = ["lisp/std"]
 
 [dependencies]
-lisp = { version = "0.0.3", path = "../lisp", default-features = false, features = ["vm", "pkg"] }
+lisp = { version = "0.0.4", path = "../lisp", default-features = false, features = ["vm", "pkg"] }
 rustyline = { version = "15", default-features = false, features = ["with-file-history"], optional = true }
 
 [dev-dependencies]

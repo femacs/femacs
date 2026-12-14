@@ -1,6 +1,6 @@
 [package]
 name = "lisp"
-version = "0.0.3"
+version = "0.0.4"
 edition.workspace = true
 rust-version = "1.90"
 license.workspace = true
@@ -31,8 +31,8 @@ std = ["vm", "dep:lisp-std"]
 pkg = ["vm", "dep:toml"]
 
 [dependencies]
-lisp-vm = { version = "0.0.3", path = "../lisp-vm", optional = true }
-lisp-std = { version = "0.0.3", path = "../lisp-std", optional = true }
+lisp-vm = { version = "0.0.4", path = "../lisp-vm", optional = true }
+lisp-std = { version = "0.0.4", path = "../lisp-std", optional = true }
 flate2 = { version = "1", default-features = false, features = ["rust_backend"], optional = true }
 toml = { version = "0.8", optional = true }
 serde = { version = "1", features = ["derive"] }

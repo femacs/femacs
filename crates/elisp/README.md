@@ -4,7 +4,7 @@
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-blue)](https://github.com/femacs/femacs/blob/master/LICENSE)
 [![Project website](https://img.shields.io/badge/docs-femacs.com-blue)](https://femacs.com/pages/lisp.html)
 
-A standalone, zero-C-dependency, general-purpose Elisp-compatible Lisp CLI, script runner, package manager, and interactive TTY REPL (`0.0.3`).
+A standalone, zero-C-dependency, general-purpose Elisp-compatible Lisp CLI, script runner, package manager, and interactive TTY REPL (`0.0.4`).
 
 > Want to embed this Lisp runtime inside a Rust application (`cargo add lisp`)? See the library crate [`lisp`](https://crates.io/crates/lisp) ([docs.rs](https://docs.rs/lisp)).
 > Under the hood, `elisp` combines [`lisp`](https://crates.io/crates/lisp), [`lisp-std`](https://crates.io/crates/lisp-std), and [`lisp-vm`](https://crates.io/crates/lisp-vm) with a pure-Rust `rustyline` TTY frontend into one self-contained executable.

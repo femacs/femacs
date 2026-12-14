@@ -2,7 +2,7 @@
 
 Prebuilt **FEmacs** and standalone **Elisp** CLI binaries (`elisp`, `femacs`, `fe`) packaged for npm with **zero runtime npm dependencies**.
 
-The published npm package itself is a compact (~85 KiB) launcher compiled from pure [Eliscript](https://www.npmjs.com/package/eliscript) (`.eli`) source. On installation (or lazily on first invocation), it downloads the official release archive for your OS/architecture from [GitHub Releases](https://github.com/femacs/femacs/releases/tag/v0.0.3), verifies its **SHA-256** checksum against `manifest.json`, and caches the native binaries locally.
+The published npm package itself is a compact (~85 KiB) launcher compiled from pure [Eliscript](https://www.npmjs.com/package/eliscript) (`.eli`) source. On installation (or lazily on first invocation), it downloads the official release archive for your OS/architecture from [GitHub Releases](https://github.com/femacs/femacs/releases/tag/v0.0.4), verifies its **SHA-256** checksum against `manifest.json`, and caches the native binaries locally.
 
 ## Quickstart
 
@@ -33,14 +33,14 @@ fe -R -nw notes.org
 
 ## What Is Inside This Package
 
-Every published tarball (`femacs@0.0.3`) contains only 10 small files and **0 runtime npm dependencies**:
+Every published tarball (`femacs@0.0.4`) contains only 10 small files and **0 runtime npm dependencies**:
 
 | Path in tarball | Purpose |
 | --- | --- |
 | `dist/bin/{elisp,femacs,fe}.mjs` | ESM CLI shim entrypoints exposed as npm `bin` commands |
 | `dist/index.mjs` | Zero-dep launcher API (platform lookup, SHA-256 verification, atomic local cache) |
 | `dist/postinstall.mjs` | Best-effort `postinstall` warm-up (warns instead of failing when offline) |
-| `manifest.json` | Release version (`0.0.3`), target triples, archive filenames, and expected SHA-256 digests |
+| `manifest.json` | Release version (`0.0.4`), target triples, archive filenames, and expected SHA-256 digests |
 | `types/index.d.ts` | TypeScript declarations for programmatic Node.js/ESM usage |
 | `README.md` & `LICENSE` | Package guide and `GPL-3.0-or-later` license |
 
@@ -57,9 +57,9 @@ Once cached (in `~/Library/Caches/femacs-npm` on macOS or `${XDG_CACHE_HOME:-~/.
 ### What Is NOT Included
 
 - **Cocoa `.app` bundle (`Femacs.app` / `Fe.app`)**: Not distributed inside this npm package; build from source on macOS via `cargo x build-macos` ([Build guide](https://femacs.com/pages/start.html)).
-- **Prebuilt Windows binaries (`v0.0.3`)**: Windows does not have prebuilt archives in `v0.0.3`; install from Rust source via `cargo install elisp femacs` instead.
+- **Prebuilt Windows binaries (`v0.0.4`)**: Windows does not have prebuilt archives in `v0.0.4`; install from Rust source via `cargo install elisp femacs` instead.
 
-## Supported Prebuilt Platforms (`v0.0.3`)
+## Supported Prebuilt Platforms (`v0.0.4`)
 
 | npm `platform-arch` | Target Triple | Archive SHA-256 Prefix | Verification Scope |
 | --- | --- | --- | --- |
@@ -68,7 +68,7 @@ Once cached (in `~/Library/Caches/femacs-npm` on macOS or `${XDG_CACHE_HOME:-~/.
 | `linux-arm64` | `aarch64-unknown-linux-gnu` | `56110f50...` | Cross-compiled ELF via Zig (`max_GLIBC=2.30 <= 2.31`, ARM64 JIT I-cache flush) + remote GitHub Actions (`verify-linux.yml`) runtime verification |
 | `linux-x64` | `x86_64-unknown-linux-gnu` | `e32e22c9...` | Cross-compiled ELF via Zig (`max_GLIBC=2.30 <= 2.31`) + remote GitHub Actions (`verify-linux.yml`) runtime verification |
 
-Full SHA-256 digests are listed in `manifest.json` and [`SHA256SUMS.txt`](https://github.com/femacs/femacs/releases/download/v0.0.3/SHA256SUMS.txt).
+Full SHA-256 digests are listed in `manifest.json` and [`SHA256SUMS.txt`](https://github.com/femacs/femacs/releases/download/v0.0.4/SHA256SUMS.txt).
 
 ## Programmatic Node.js / ESM API
 
@@ -96,12 +96,12 @@ const code = await runBinary("elisp", ["--no-auto-warm", "eval", "(+ 20 22)"]);
   - macOS Fe editor launchers (`femacs`, `fe`): `brew install femacs/tap/femacs`
 - **Shell installer (macOS & Linux)**: `curl -fsSL https://femacs.com/install.sh | sh` (pass `--only elisp` or `--only femacs` to install a subset)
 - **Cargo (from source, all targets)**: `cargo install elisp` and `cargo install femacs --locked`
-- **Embed in Rust (`Cargo.toml`)**: `lisp = "0.0.3"` (`lisp-vm`, `lisp-std`, `lisp`, `elisp` on [crates.io](https://crates.io/crates/lisp))
+- **Embed in Rust (`Cargo.toml`)**: `lisp = "0.0.4"` (`lisp-vm`, `lisp-std`, `lisp`, `elisp` on [crates.io](https://crates.io/crates/lisp))
 
 ## Links
 
 - Project homepage & documentation: https://femacs.com/
 - Standalone Lisp & CLI guide: https://femacs.com/pages/lisp.html
 - GitHub Repository: https://github.com/femacs/femacs
-- GitHub Release (`v0.0.3`): https://github.com/femacs/femacs/releases/tag/v0.0.3
+- GitHub Release (`v0.0.4`): https://github.com/femacs/femacs/releases/tag/v0.0.4
 - License: `GPL-3.0-or-later`

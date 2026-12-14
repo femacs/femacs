@@ -5,7 +5,7 @@
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-blue)](https://github.com/femacs/femacs/blob/master/LICENSE)
 [![Project website](https://img.shields.io/badge/docs-femacs.com-blue)](https://femacs.com/pages/lisp.html)
 
-Standalone, zero-C-build-dependency Elisp-compatible Lisp virtual machine, garbage collector, bytecode engine, and low-level system runtime (`0.0.3`).
+Standalone, zero-C-build-dependency Elisp-compatible Lisp virtual machine, garbage collector, bytecode engine, and low-level system runtime (`0.0.4`).
 
 > Looking for the ergonomic high-level Rust embedder API (`Engine`, `Value`, `prelude`, and `std/*`)? See [`lisp`](https://crates.io/crates/lisp).
 > Looking for the standalone CLI and interactive TTY REPL (`cargo install elisp`)? See [`elisp`](https://crates.io/crates/elisp).
@@ -28,7 +28,7 @@ Standalone, zero-C-build-dependency Elisp-compatible Lisp virtual machine, garba
 
 ```toml
 [dependencies]
-lisp-vm = { version = "0.0.3", features = ["isolate_vm"] }
+lisp-vm = { version = "0.0.4", features = ["isolate_vm"] }
 ```
 
 ```rust,no_run

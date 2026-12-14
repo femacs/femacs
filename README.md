@@ -37,7 +37,7 @@ again in Rust is exactly what this project is about.
 The translated Rust core and native Swift Cocoa frontend run on Apple Silicon macOS.
 Functional acceptance is separate from the original performance target; no speedup is claimed.
 
-The standalone, zero-C-dependency general-purpose Lisp runtime and CLI (`v0.0.3`) is published
+The standalone, zero-C-dependency general-purpose Lisp runtime and CLI (`v0.0.4`) is published
 as four clean crates ([`elisp`](crates/elisp/README.md), [`lisp`](crates/lisp/README.md),
 [`lisp-std`](crates/lisp-std/README.md), and [`lisp-vm`](crates/lisp-vm/README.md)).
 
@@ -46,10 +46,10 @@ as four clean crates ([`elisp`](crates/elisp/README.md), [`lisp`](crates/lisp/RE
 Beyond the editor itself, `femacs` ships a standalone, zero-`cc`/zero-C-library, No-GIL
 multi-core Elisp-compatible Lisp runtime across four crates:
 
-- **[`elisp`](crates/elisp/README.md)** (`[[bin]]`, `v0.0.3`): Standalone CLI, script runner, interactive TTY REPL (`elisp> `), `init`/`pkg` project manager, bytecode compiler, ERT test runner, and JSON-RPC worker (`cargo install elisp`).
-- **[`lisp`](crates/lisp/README.md)** (`[lib]`, `v0.0.3`): One-stop Rust embedder library (`default = ["vm", "std"]`, orthogonal `vm` / `std` / `pkg`, `default-features = false` zero-VM reuse) exporting `lisp::prelude::*`, `lisp::vm`, and `lisp::stdlib`.
-- **[`lisp-std`](crates/lisp-std/README.md)** (`[lib]`, `v0.0.3`): 100% pure-Rust (`#![forbid(unsafe_code)]`) standard library batteries (`22` `std/*` modules: HTTPS/HTTP client & server, `redb` ACID KV & SQL engine, JSON/TOML/CSV/YAML/Base64/URL, tar/zip/gzip/zlib, CSPRNG/SHA/HMAC/UUID, `jiff` time, walkdir/glob FS, regex, bounded proc, CLI, logging).
-- **[`lisp-vm`](crates/lisp-vm/README.md)** (`[lib]`, `v0.0.3`): Low-level headless VM, GC, bytecode engine, `HostExtFn` callbacks, `.pdmp` dump/restore, and opt-in `isolate_vm` multi-core isolation.
+- **[`elisp`](crates/elisp/README.md)** (`[[bin]]`, `v0.0.4`): Standalone CLI, script runner, interactive TTY REPL (`elisp> `), `init`/`pkg` project manager, bytecode compiler, ERT test runner, and JSON-RPC worker (`cargo install elisp`).
+- **[`lisp`](crates/lisp/README.md)** (`[lib]`, `v0.0.4`): One-stop Rust embedder library (`default = ["vm", "std"]`, orthogonal `vm` / `std` / `pkg`, `default-features = false` zero-VM reuse) exporting `lisp::prelude::*`, `lisp::vm`, and `lisp::stdlib`.
+- **[`lisp-std`](crates/lisp-std/README.md)** (`[lib]`, `v0.0.4`): 100% pure-Rust (`#![forbid(unsafe_code)]`) standard library batteries (`22` `std/*` modules: HTTPS/HTTP client & server, `redb` ACID KV & SQL engine, JSON/TOML/CSV/YAML/Base64/URL, tar/zip/gzip/zlib, CSPRNG/SHA/HMAC/UUID, `jiff` time, walkdir/glob FS, regex, bounded proc, CLI, logging).
+- **[`lisp-vm`](crates/lisp-vm/README.md)** (`[lib]`, `v0.0.4`): Low-level headless VM, GC, bytecode engine, `HostExtFn` callbacks, `.pdmp` dump/restore, and opt-in `isolate_vm` multi-core isolation.
 
 ```sh
 # Install prebuilt binaries via Homebrew (separate formulae), npm, or shell
@@ -73,7 +73,7 @@ let val = engine.eval(r#"(progn (require 'std/json) (std-json-stringify (list (c
 assert_eq!(val.as_str(), Some("[[\"ok\",true]]"));
 ```
 
-Runtime & prebuilt platform scope (`v0.0.3`): verified on a real Intel macOS host (`x86_64-apple-darwin`: `elisp`, `femacs`, `fe`, `/Applications/Fe.app`, macOS >= 10.15 `posix_spawn_file_actions_addchdir_np` subprocess spawn, `minos 11.0`) and remotely via GitHub Actions on Linux (`x86_64-unknown-linux-gnu` and `aarch64-unknown-linux-gnu` with Zig `max_GLIBC=2.30 <= 2.31` release ELFs and ARM64 JIT I-cache flush); `aarch64-apple-darwin` release binaries are cross-compiled and audited for Mach-O architecture, `minos 11.0`, system dylibs, `_posix_spawn_file_actions_addchdir_np`, zero macOS >= 12.0 SDK symbols, and Cranelift `aarch64` ISA (no physical ARM Mac on the build host); Windows (`x86_64-pc-windows-msvc` / `x86_64-pc-windows-gnu`) is **cross-compile architecture verified ONLY** with **no physical Windows host runtime verification** and no prebuilt Windows archive. See [crates/lisp/README.md](crates/lisp/README.md), [packaging/npm/femacs/README.md](packaging/npm/femacs/README.md), and [docs/support-matrix.md](docs/support-matrix.md).
+Runtime & prebuilt platform scope (`v0.0.4`): verified on a real Intel macOS host (`x86_64-apple-darwin`: `elisp`, `femacs`, `fe`, `/Applications/Fe.app`, macOS >= 10.15 `posix_spawn_file_actions_addchdir_np` subprocess spawn, `minos 11.0`) and remotely via GitHub Actions on Linux (`x86_64-unknown-linux-gnu` and `aarch64-unknown-linux-gnu` with Zig `max_GLIBC=2.30 <= 2.31` release ELFs and ARM64 JIT I-cache flush); `aarch64-apple-darwin` release binaries are cross-compiled and audited for Mach-O architecture, `minos 11.0`, system dylibs, `_posix_spawn_file_actions_addchdir_np`, zero macOS >= 12.0 SDK symbols, and Cranelift `aarch64` ISA (no physical ARM Mac on the build host); Windows (`x86_64-pc-windows-msvc` / `x86_64-pc-windows-gnu`) is **cross-compile architecture verified ONLY** with **no physical Windows host runtime verification** and no prebuilt Windows archive. See [crates/lisp/README.md](crates/lisp/README.md), [packaging/npm/femacs/README.md](packaging/npm/femacs/README.md), and [docs/support-matrix.md](docs/support-matrix.md).
 
 ## Build and try
 

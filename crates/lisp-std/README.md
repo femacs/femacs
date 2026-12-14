@@ -5,7 +5,7 @@
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-blue)](https://github.com/femacs/femacs/blob/master/LICENSE)
 [![Project website](https://img.shields.io/badge/docs-femacs.com-blue)](https://femacs.com/pages/lisp.html)
 
-100% pure-Rust (`#![forbid(unsafe_code)]`, zero `cc` or C `-sys` dependencies) standard library batteries for the standalone [`lisp`](https://crates.io/crates/lisp) runtime and [`elisp`](https://crates.io/crates/elisp) CLI (`0.0.3`).
+100% pure-Rust (`#![forbid(unsafe_code)]`, zero `cc` or C `-sys` dependencies) standard library batteries for the standalone [`lisp`](https://crates.io/crates/lisp) runtime and [`elisp`](https://crates.io/crates/elisp) CLI (`0.0.4`).
 
 Enabled by default via the `std` feature in both `lisp` (`default = ["vm", "std"]`) and `elisp` (`default = ["repl-tty", "std"]`), while keeping minimal VM embedders (`default-features = false, features = ["vm"]`) and editor consumers completely isolated from HTTP, TLS, archive, or database dependencies.
 
@@ -33,7 +33,7 @@ Enabled by default via the `std` feature in both `lisp` (`default = ["vm", "std"
 
 ```toml
 [dependencies]
-lisp-std = "0.0.3"
+lisp-std = "0.0.4"
 ```
 
 Most users consume `lisp-std` indirectly through [`lisp`](https://crates.io/crates/lisp) (`lisp::stdlib`), where a shared `StdRuntime` is automatically wired into the root `Engine` and `NoGil` worker threads. Direct callers can instantiate `StdRuntime` and dispatch operations over `StdValue` directly.

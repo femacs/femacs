@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light dark">
   <title>Standalone Lisp · FEmacs</title>
-  <meta name="description" content="Standalone zero-C-dependency, No-GIL Elisp-compatible CLI (elisp) and embeddable Rust runtime (lisp, lisp-std, lisp-vm) v0.0.3.">
+  <meta name="description" content="Standalone zero-C-dependency, No-GIL Elisp-compatible CLI (elisp) and embeddable Rust runtime (lisp, lisp-std, lisp-vm) v0.0.4.">
   <link rel="canonical" href="https://femacs.com/pages/lisp.html">
   <link rel="icon" type="image/png" href="assets/fe-logo.png">
   <link rel="stylesheet" href="assets/site.css">
@@ -41,7 +41,7 @@
   </header>
   <main class="shell" id="main-content">
     <header class="page-intro">
-      <p class="eyebrow">Standalone Lisp · v0.0.3</p>
+      <p class="eyebrow">Standalone Lisp · v0.0.4</p>
       <h1><span data-lang-en lang="en">Zero-C, No-GIL <em>Elisp.</em></span><span data-lang-zh lang="zh-CN">零 C 依赖、<br>无 GIL 的 <em>Elisp</em> 运行时。</span></h1>
       <p class="lede" data-lang-en lang="en">Run scripts, interactive TTY sessions, and parallel Rust-backed stdlib tasks with <code>elisp</code>, or embed the Lisp engine directly in Rust via <code>lisp</code>.</p>
       <p class="lede" data-lang-zh lang="zh-CN">使用 <code>elisp</code> 直接运行脚本、交互式 TTY REPL 与纯 Rust 标准库任务，或通过 <code>lisp</code> 将多核无 GIL Lisp 运行时嵌入你的 Rust 应用。</p>
@@ -86,7 +86,7 @@ elisp --concurrency=no-gil eval '(progn (require (quote std/json)) (std-json-str
             <div><h3>Embed <code>lisp</code> in your Rust application</h3><p><code>Engine</code> is <code>Send</code> in <code>NoGil</code> mode and supports safe host closures plus binary <code>Value::Bytes</code>.</p></div>
             <button type="button" class="copy-button" data-copy-target="#code-lisp-embed" data-eli-control disabled>Copy</button>
           </div>
-          <pre tabindex="0"><code id="code-lisp-embed">// Cargo.toml: lisp = "0.0.3"
+          <pre tabindex="0"><code id="code-lisp-embed">// Cargo.toml: lisp = "0.0.4"
 use lisp::prelude::*;
 
 fn main() -&gt; Result&lt;(), Error&gt; {
@@ -103,10 +103,10 @@ fn main() -&gt; Result&lt;(), Error&gt; {
             <button type="button" class="copy-button" data-copy-target="#code-lisp-features" data-eli-control disabled>Copy</button>
           </div>
           <pre tabindex="0"><code id="code-lisp-features"># Full embedder runtime (default = ["vm", "std"])
-lisp = "0.0.3"
+lisp = "0.0.4"
 
 # Lightweight VM sandbox without HTTP/TLS/redb
-lisp = { version = "0.0.3", default-features = false, features = ["vm"] }
+lisp = { version = "0.0.4", default-features = false, features = ["vm"] }
 
 # Binary CLI without rustyline or std/* batteries
 cargo install elisp --no-default-features --features repl-tty</code></pre>
@@ -177,7 +177,7 @@ cargo install elisp --no-default-features --features repl-tty</code></pre>
     <div class="shell footer-inner">
       <a class="footer-brand" href="../index.html">FEmacs</a>
       <a href="https://github.com/femacs/femacs/blob/master/LICENSE">GPL-3.0-or-later</a>
-      <a href="https://github.com/femacs/femacs/releases/tag/v0.0.3">Releases (v0.0.3)</a>
+      <a href="https://github.com/femacs/femacs/releases/tag/v0.0.4">Releases (v0.0.4)</a>
       <a href="https://crates.io/crates/elisp">elisp</a>
       <a href="https://crates.io/crates/lisp">lisp</a>
       <a href="https://crates.io/crates/femacs">femacs</a>

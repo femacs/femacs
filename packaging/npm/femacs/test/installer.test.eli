@@ -48,13 +48,13 @@
   (defasync run-tests ()
     (let* ((tmpRoot (mkdtempSync (join (tmpdir) "femacs-npm-test-")))
            (manifest (loadManifest))
-           (archiveName "femacs-v0.0.3-test-target.tar.gz")
+           (archiveName "femacs-v0.0.4-test-target.tar.gz")
            (tarball (make-mock-tarball tmpRoot archiveName))
            (requestCount 0)
            (server nil))
       (try
         ;; 1. Manifest + platform resolution checks
-        (assert-equal (get manifest :version) "0.0.3" "manifest version")
+        (assert-equal (get manifest :version) "0.0.4" "manifest version")
         (assert-ok (resolveTarget manifest "darwin-arm64") "darwin-arm64 supported")
         (assert-ok (resolveTarget manifest "darwin-x64") "darwin-x64 supported")
         (assert-ok (resolveTarget manifest "linux-arm64") "linux-arm64 supported")
@@ -87,8 +87,8 @@
                (baseUrl (str "http://127.0.0.1:" port))
                (testManifest
                  (js-object
-                   :version "0.0.3"
-                   :tag "v0.0.3"
+                   :version "0.0.4"
+                   :tag "v0.0.4"
                    :releaseBaseUrl baseUrl
                    :binaries (js-array "elisp" "femacs" "fe")
                    :targets (js-object
@@ -160,7 +160,7 @@
                 (assert-ok (js-call (get err :message) :includes "SHA-256 verification failed")
                            "sha mismatch message")))
             (assert-ok rejected "bad sha rejected")
-            (assert-equal (existsSync (join cacheBad "v0.0.3" "bad-unknown-target"))
+            (assert-equal (existsSync (join cacheBad "v0.0.4" "bad-unknown-target"))
                           false "corrupted archive never committed to cache"))
 
           ;; 7. Unsupported platform explains Cargo fallback

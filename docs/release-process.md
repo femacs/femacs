@@ -39,8 +39,8 @@ Run all builds, tests, and publish commands under the host resource controller (
 ### Step A — Bump All Manifests & Installers
 
 ```sh
-cargo run -p femacs-build -- release plan --version 0.0.3
-cargo run -p femacs-build -- release bump --version 0.0.3
+cargo run -p femacs-build -- release plan --version 0.0.4
+cargo run -p femacs-build -- release bump --version 0.0.4
 ```
 
 `bump` updates all 5 `Cargo.toml` manifests + sibling dependency pins, `packaging/npm/femacs/package.json`, `docs/install.sh`, and `Cargo.lock`.
@@ -50,7 +50,7 @@ cargo run -p femacs-build -- release bump --version 0.0.3
 Build `--release -p elisp -p femacs` for each target (`aarch64-apple-darwin`, `x86_64-apple-darwin`, `aarch64-unknown-linux-gnu`, `x86_64-unknown-linux-gnu` via `tools/zig-linux-linker.el`), pack flat `elisp femacs fe LICENSE` into `build/release-assets/femacs-v<X.Y.Z>-<triple>.tar.gz`, write `build/release-assets/SHA256SUMS.txt`, and sync:
 
 ```sh
-cargo run -p femacs-build -- release sync-dist --version 0.0.3 --checksums build/release-assets/SHA256SUMS.txt
+cargo run -p femacs-build -- release sync-dist --version 0.0.4 --checksums build/release-assets/SHA256SUMS.txt
 ```
 
 `sync-dist` deterministically regenerates `packaging/npm/femacs/manifest.json`, `packaging/homebrew/elisp.rb`, and `packaging/homebrew/femacs.rb` from `SHA256SUMS.txt`.
@@ -62,7 +62,7 @@ cargo run -p femacs-build -- release sync-dist --version 0.0.3 --checksums build
 3. Run release check and workspace tests, then clean temporary artifacts (`target/`, `build/npm-verify/`, `packaging/npm/femacs/{node_modules,dist,.tmp,package-lock.json}`):
 
 ```sh
-cargo run -p femacs-build -- release check --version 0.0.3 --allow-dirty
+cargo run -p femacs-build -- release check --version 0.0.4 --allow-dirty
 cargo test -p femacs-build --bin femacs-build
 ```
 
@@ -83,7 +83,7 @@ Commit and GPG-sign push to `origin/master` (`[skip ci]`).
 Preview (read-only):
 
 ```sh
-cargo run -p femacs-build -- release publish --version 0.0.3 \
+cargo run -p femacs-build -- release publish --version 0.0.4 \
   --assets-dir build/release-assets \
   --with-npm \
   --homebrew-tap-dir build/homebrew-tap
@@ -92,7 +92,7 @@ cargo run -p femacs-build -- release publish --version 0.0.3 \
 Execute on clean `master`:
 
 ```sh
-cargo run -p femacs-build -- release publish --version 0.0.3 --execute \
+cargo run -p femacs-build -- release publish --version 0.0.4 --execute \
   --assets-dir build/release-assets \
   --with-npm \
   --homebrew-tap-dir build/homebrew-tap
@@ -117,7 +117,7 @@ Manual-only (`workflow_dispatch`, zero push triggers) npm OIDC publishing workfl
 2. Dispatch after the signed tag `v<X.Y.Z>` and GitHub Release (`SHA256SUMS.txt` + archives) are live:
 
 ```sh
-gh workflow run release.yml --repo femacs/femacs -f version=0.0.3 -f publish=true
+gh workflow run release.yml --repo femacs/femacs -f version=0.0.4 -f publish=true
 ```
 
 Pass `-f publish=false` (the default) to stage with `npm stage publish --access public --provenance` for explicit 2FA approval before general availability.

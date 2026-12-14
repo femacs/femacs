@@ -6,7 +6,7 @@
 
 ;;; Code:
 
-(defconst lisp-core-version "0.0.3"
+(defconst lisp-core-version "0.0.4"
   "Version of the `lisp-core' general-purpose runtime.")
 
 (defvar command-line-args-left nil

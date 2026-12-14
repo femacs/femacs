@@ -31,14 +31,14 @@
 
 Rust 内核及原生 Swift macOS 界面已有可运行实现；功能验收与性能目标分开，不声称性能已达标。
 
-同时，项目已将零 C 编译依赖、No-GIL 多核并行的独立通用 Lisp 运行时与命令行拆分为四个独立 Crate（`v0.0.3`）发布：[`elisp`](../../../crates/elisp/README.md)、[`lisp`](../../../crates/lisp/README.md)、[`lisp-std`](../../../crates/lisp-std/README.md) 与 [`lisp-vm`](../../../crates/lisp-vm/README.md)。
+同时，项目已将零 C 编译依赖、No-GIL 多核并行的独立通用 Lisp 运行时与命令行拆分为四个独立 Crate（`v0.0.4`）发布：[`elisp`](../../../crates/elisp/README.md)、[`lisp`](../../../crates/lisp/README.md)、[`lisp-std`](../../../crates/lisp-std/README.md) 与 [`lisp-vm`](../../../crates/lisp-vm/README.md)。
 
 ## 独立通用 Lisp 运行时与命令行（`elisp` / `lisp`）
 
-- **[`elisp`](../../../crates/elisp/README.md)**（`[[bin]]`，`0.0.3`）：独立 CLI、脚本运行器、交互式 TTY REPL（`elisp> ` 提示符）、`init`/`pkg` 项目包管理、字节码编译与 ERT 测试入口（`cargo install elisp`）。
-- **[`lisp`](../../../crates/lisp/README.md)**（`[lib]`，`0.0.3`）：面向 Rust 应用的一站式可嵌入库（`default = ["vm", "std"]`，正交 feature `vm` / `std` / `pkg`，支持 `default-features = false`），导出 `lisp::prelude::*`、`lisp::vm` 与 `lisp::stdlib`。
-- **[`lisp-std`](../../../crates/lisp-std/README.md)**（`[lib]`，`0.0.3`）：100% 纯 Rust（`#![forbid(unsafe_code)]`，零 `cc` / C `-sys` 依赖）通用标准库电池（22 个 `std/*` 模块：HTTPS/HTTP 客户端与服务端、`redb` ACID KV 与事务 SQL 引擎、JSON/TOML/CSV/YAML/Base64/URL、tar/zip/gzip/zlib、密码学/UUID、时间、`walkdir`/glob 文件、正则、受限子进程、CLI、结构化日志）。
-- **[`lisp-vm`](../../../crates/lisp-vm/README.md)**（`[lib]`，`0.0.3`）：无头 Lisp 虚拟机、GC、字节码引擎、`HostExtFn` 回调、`.pdmp` 热启动镜像及可选 `isolate_vm` 多核隔离。
+- **[`elisp`](../../../crates/elisp/README.md)**（`[[bin]]`，`0.0.4`）：独立 CLI、脚本运行器、交互式 TTY REPL（`elisp> ` 提示符）、`init`/`pkg` 项目包管理、字节码编译与 ERT 测试入口（`cargo install elisp`）。
+- **[`lisp`](../../../crates/lisp/README.md)**（`[lib]`，`0.0.4`）：面向 Rust 应用的一站式可嵌入库（`default = ["vm", "std"]`，正交 feature `vm` / `std` / `pkg`，支持 `default-features = false`），导出 `lisp::prelude::*`、`lisp::vm` 与 `lisp::stdlib`。
+- **[`lisp-std`](../../../crates/lisp-std/README.md)**（`[lib]`，`0.0.4`）：100% 纯 Rust（`#![forbid(unsafe_code)]`，零 `cc` / C `-sys` 依赖）通用标准库电池（22 个 `std/*` 模块：HTTPS/HTTP 客户端与服务端、`redb` ACID KV 与事务 SQL 引擎、JSON/TOML/CSV/YAML/Base64/URL、tar/zip/gzip/zlib、密码学/UUID、时间、`walkdir`/glob 文件、正则、受限子进程、CLI、结构化日志）。
+- **[`lisp-vm`](../../../crates/lisp-vm/README.md)**（`[lib]`，`0.0.4`）：无头 Lisp 虚拟机、GC、字节码引擎、`HostExtFn` 回调、`.pdmp` 热启动镜像及可选 `isolate_vm` 多核隔离。
 
 ```sh
 # 预编译多平台分发（Homebrew 拆分为两个独立 Formula，按需安装）
@@ -53,7 +53,7 @@ elisp eval '(+ 20 22)'
 elisp repl
 ```
 
-平台验证与预编译边界（`v0.0.3`）：Intel macOS（`x86_64-apple-darwin`）已完成实机运行态与全套子进程验证（`elisp`、`femacs`、`fe`、`/Applications/Fe.app`，兼容 macOS >= 10.15 的 `posix_spawn_file_actions_addchdir_np`，`minos 11.0`）；Linux `x86_64` 与 `aarch64`（Zig 交叉发布包 `max_GLIBC=2.30 <= 2.31` 含 ARM64 JIT I-cache 刷新）通过 GitHub Actions 远程运行态验证；Apple Silicon macOS（`aarch64-apple-darwin`）已完成交叉编译与 Mach-O/SDK 符号/Cranelift ISA 静态审计（本机无物理 ARM Mac 实机）；Windows（`x86_64-pc-windows-msvc` / `x86_64-pc-windows-gnu`）**仅完成交叉编译架构验证，未在物理 Windows 主机上执行运行态测试**，暂不提供预编译包。详见[支持矩阵](../../support-matrix.md)与 [npm 包说明](../../../packaging/npm/femacs/README.md)。
+平台验证与预编译边界（`v0.0.4`）：Intel macOS（`x86_64-apple-darwin`）已完成实机运行态与全套子进程验证（`elisp`、`femacs`、`fe`、`/Applications/Fe.app`，兼容 macOS >= 10.15 的 `posix_spawn_file_actions_addchdir_np`，`minos 11.0`）；Linux `x86_64` 与 `aarch64`（Zig 交叉发布包 `max_GLIBC=2.30 <= 2.31` 含 ARM64 JIT I-cache 刷新）通过 GitHub Actions 远程运行态验证；Apple Silicon macOS（`aarch64-apple-darwin`）已完成交叉编译与 Mach-O/SDK 符号/Cranelift ISA 静态审计（本机无物理 ARM Mac 实机）；Windows（`x86_64-pc-windows-msvc` / `x86_64-pc-windows-gnu`）**仅完成交叉编译架构验证，未在物理 Windows 主机上执行运行态测试**，暂不提供预编译包。详见[支持矩阵](../../support-matrix.md)与 [npm 包说明](../../../packaging/npm/femacs/README.md)。
 
 ## 构建与试用 Fe 编辑器
 

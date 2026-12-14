@@ -654,6 +654,43 @@ fn decode_and_verify(
     })
 }
 
+#[inline]
+fn count_bitwise_const_hits(constants: &[u64], bitwise_syms: &[u64]) -> usize {
+    if bitwise_syms.is_empty() {
+        0
+    } else {
+        constants.iter().filter(|c| bitwise_syms.contains(c)).count()
+    }
+}
+
+#[inline]
+fn decode_bc_step(code: &[u8], pc: usize) -> (bool, Option<usize>, usize) {
+    let b = code[pc];
+    let mut next_pc = pc + 1;
+    let is_call = matches!(b, 0o040..=0o047);
+    let jump_target = if matches!(b, 0o202..=0o206) {
+        let target = if next_pc + 2 <= code.len() {
+            Some((code[next_pc] as usize) | ((code[next_pc + 1] as usize) << 8))
+        } else {
+            None
+        };
+        next_pc = next_pc.saturating_add(2);
+        target
+    } else {
+        match b {
+            6 | 0o016 | 0o026 | 0o036 | 0o046 | 0o056 | 0o257 | 0o260 | 0o261 | 0o262 | 0o266 => {
+                next_pc = next_pc.saturating_add(1);
+            }
+            7 | 0o017 | 0o027 | 0o037 | 0o047 | 0o057 | 0o061 | 0o062 | 0o201 | 0o263 => {
+                next_pc = next_pc.saturating_add(2);
+            }
+            _ => {}
+        }
+        None
+    };
+    (is_call, jump_target, next_pc)
+}
+
 /// Fast O(N) profitability scan of raw bytecode (`(has_backward_jump, call_count)`).
 ///
 /// Leaves straight-line call-heavy glue in the bytecode interpreter while admitting
@@ -669,44 +706,17 @@ pub(crate) fn analyze_profitability(
     let mut call_count = 0usize;
     while pc < code.len() {
         let start_pc = pc;
-        let b = code[pc];
-        pc += 1;
-        match b {
-            0o040..=0o045 => {
-                call_count += 1;
-            }
-            0o046 => {
-                call_count += 1;
-                pc = pc.saturating_add(1);
-            }
-            0o047 => {
-                call_count += 1;
-                pc = pc.saturating_add(2);
-            }
-            0o202..=0o206 => {
-                if pc + 2 <= code.len() {
-                    let target = (code[pc] as usize) | ((code[pc + 1] as usize) << 8);
-                    if target <= start_pc {
-                        has_loop = true;
-                    }
-                }
-                pc = pc.saturating_add(2);
-            }
-            6 | 0o016 | 0o026 | 0o036 | 0o056 | 0o257 | 0o260 | 0o261 | 0o262 | 0o266 => {
-                pc = pc.saturating_add(1);
-            }
-            7 | 0o017 | 0o027 | 0o037 | 0o057 | 0o061 | 0o062 | 0o201 | 0o263 => {
-                pc = pc.saturating_add(2);
-            }
-            _ => {}
+        let (is_call, jump_target, next_pc) = decode_bc_step(code, pc);
+        if is_call {
+            call_count += 1;
         }
+        if jump_target.is_some_and(|target| target <= start_pc) {
+            has_loop = true;
+        }
+        pc = next_pc;
     }
     let calls_self = self_sym.is_some_and(|s| s != 0 && constants.contains(&s));
-    let bitwise_const_hits = if bitwise_syms.is_empty() {
-        0
-    } else {
-        constants.iter().filter(|c| bitwise_syms.contains(c)).count()
-    };
+    let bitwise_const_hits = count_bitwise_const_hits(constants, bitwise_syms);
     let mut inlined_estimate = 0usize;
     if bitwise_const_hits > 0 {
         inlined_estimate += bitwise_const_hits.min(call_count);
@@ -716,6 +726,47 @@ pub(crate) fn analyze_profitability(
     }
     let non_inline_calls = call_count.saturating_sub(inlined_estimate.min(call_count));
     (has_loop, call_count, non_inline_calls, calls_self)
+}
+
+/// Measure only `[loop_header_pc .. loop_end_pc)` for OSR call-density gating so one-shot
+/// post-loop epilogue calls cannot veto compiling a hot loop body.
+pub(crate) fn analyze_osr_loop_profitability(
+    code: &[u8],
+    loop_header_pc: usize,
+    constants: &[u64],
+    bitwise_syms: &[u64],
+) -> (usize, usize, usize) {
+    let mut pc = loop_header_pc;
+    let mut calls_so_far = 0usize;
+    let mut loop_calls = 0usize;
+    let mut loop_end_pc = loop_header_pc;
+    while pc < code.len() {
+        let (is_call, jump_target, next_pc) = decode_bc_step(code, pc);
+        if is_call {
+            calls_so_far += 1;
+        }
+        if matches!(code[pc], 0o202..=0o206) {
+            if let Some(target) = jump_target {
+                pc = next_pc;
+                if target == loop_header_pc {
+                    loop_end_pc = pc;
+                    loop_calls = calls_so_far;
+                }
+            } else {
+                pc = code.len();
+            }
+        } else {
+            pc = next_pc;
+        }
+    }
+    let (loop_len, final_calls) = if loop_end_pc > loop_header_pc {
+        (loop_end_pc - loop_header_pc, loop_calls)
+    } else {
+        (code.len().saturating_sub(loop_header_pc), calls_so_far)
+    };
+    let bitwise_const_hits = count_bitwise_const_hits(constants, bitwise_syms);
+    let non_inline_calls = final_calls.saturating_sub(bitwise_const_hits.min(final_calls));
+    (loop_len, final_calls, non_inline_calls)
 }
 
 #[derive(Clone, Debug)]

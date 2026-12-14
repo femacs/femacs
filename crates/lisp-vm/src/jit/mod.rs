@@ -229,7 +229,6 @@ enum AutomaticCompileKind {
 #[cfg(feature = "cranelift_jit")]
 struct AutomaticCompileBudget {
     debt_until: Option<Instant>,
-    retry: u8,
     burst: Duration,
     ratio: u32,
 }
@@ -239,24 +238,17 @@ impl AutomaticCompileBudget {
     fn new(burst_ms: u64, ratio: u32) -> Self {
         Self {
             debt_until: None,
-            retry: 0,
             burst: Duration::from_millis(burst_ms * u64::from(ratio)),
             ratio,
         }
     }
 
     fn start(&mut self) -> Option<Instant> {
-        if self.retry > 0 {
-            self.retry -= 1;
-            return None;
-        }
         let now = Instant::now();
         if self
             .debt_until
             .is_some_and(|until| until.saturating_duration_since(now) >= self.burst)
         {
-            // Sample the clock infrequently while this kind of compilation is deferred.
-            self.retry = 63;
             return None;
         }
         Some(now)
@@ -269,7 +261,6 @@ impl AutomaticCompileBudget {
 
     fn clear(&mut self) {
         self.debt_until = None;
-        self.retry = 0;
     }
 }
 
@@ -2275,10 +2266,16 @@ pub unsafe fn try_execute_osr(
                 let constants = core::slice::from_raw_parts(vectorp.cast::<u64>(), const_len);
                 if (*current_jit_ptr()).threshold_override.is_none() {
                     let (bw_buf, bw_len) = collect_bitwise_syms(constants);
-                    let (_has_loop, _calls, non_inline_calls, _calls_self) =
-                        compiler::analyze_profitability(code_slice, constants, None, &bw_buf[..bw_len]);
-                    if non_inline_calls > 2 && code_len < non_inline_calls * 48 {
+                    let (loop_len, _calls, loop_non_inline_calls) =
+                        compiler::analyze_osr_loop_profitability(
+                            code_slice,
+                            loop_header_pc,
+                            constants,
+                            &bw_buf[..bw_len],
+                        );
+                    if loop_non_inline_calls > 2 && loop_len < loop_non_inline_calls * 48 {
                         let jit = &mut *current_jit_ptr();
+                        jit.bailouts += 1;
                         jit.osr_table.insert_state(
                             bytestr,
                             osr_vec_key,
@@ -2466,6 +2463,9 @@ unsafe fn compile_and_insert(
                     args_template,
                     const_len,
                 );
+                if !matches!(jit.dispatch.slots[idx].state, DispatchSlotState::Rejected) {
+                    jit.bailouts += 1;
+                }
                 jit.dispatch.slots[idx].state = DispatchSlotState::Rejected;
             }
             return None;
@@ -2994,6 +2994,12 @@ DEFUN!(
             jit.enabled = !NILP(enabled);
             if !prev && jit.enabled {
                 jit.closure_jit.fill(ClosureJitFast::EMPTY);
+                #[cfg(feature = "cranelift_jit")]
+                {
+                    jit.tiny_leaf_budget.clear();
+                    jit.call_compile_budget.clear();
+                    jit.loop_compile_budget.clear();
+                }
             }
             prev
         };
@@ -3076,6 +3082,9 @@ DEFUN!(
                 jit.dispatch.clear_counts_and_rejected();
                 jit.osr_table.clear_rejected();
                 jit.dyn_leaf_table.clear_rejected();
+                jit.tiny_leaf_budget.clear();
+                jit.call_compile_budget.clear();
+                jit.loop_compile_budget.clear();
             }
             jit.hits = 0;
             jit.bailouts = 0;
@@ -3215,6 +3224,12 @@ mod tests {
         state.teardown();
         assert!(state.start_automatic_compile(AutomaticCompileKind::Call).is_some());
         assert!(state.start_automatic_compile(AutomaticCompileKind::Loop).is_some());
+
+        // Clearing `retry` ensures expired TinyLeaf debt resumes on the very next probe.
+        state.record_automatic_compile(AutomaticCompileKind::TinyLeaf, Instant::now(), charge);
+        assert!(state.start_automatic_compile(AutomaticCompileKind::TinyLeaf).is_none());
+        state.tiny_leaf_budget.debt_until = Some(Instant::now());
+        assert!(state.start_automatic_compile(AutomaticCompileKind::TinyLeaf).is_some());
     }
 
     #[cfg(feature = "cranelift_jit")]
@@ -3285,6 +3300,23 @@ mod tests {
         let (glue_loop, glue_calls, glue_non_inline, _) =
             compiler::analyze_profitability(&glue, &[], None, &[]);
         assert!(!glue_loop && glue_calls == 16 && glue_non_inline == 16 && glue.len() < glue_calls * 32);
+        // OSR loop profitability scopes call count to `[loop_header_pc .. loop_end_pc)` so
+        // epilogue reporting calls outside the loop do not veto hot-loop compilation.
+        let epilogue_heavy = [
+            192, 193, 137, 1, 4, 87, 131, 25, 0, 137, 3, 3, 33, 67, 64, 92, 178, 1, 1, 84, 178, 2,
+            130, 3, 0, 137, 194, 195, 32, 196, 34, 194, 197, 32, 198, 34, 69, 135,
+        ];
+        assert_eq!(
+            compiler::analyze_osr_loop_profitability(&epilogue_heavy, 3, &[], &[]),
+            (22, 1, 1)
+        );
+        let call_heavy_loop = [
+            0o300, 0o040, 0o300, 0o040, 0o300, 0o040, 0o300, 0o040, 0o202, 0, 0, 0o207,
+        ];
+        assert_eq!(
+            compiler::analyze_osr_loop_profitability(&call_heavy_loop, 0, &[], &[]),
+            (11, 4, 4)
+        );
     }
 
     #[cfg(all(feature = "cranelift_jit", feature = "isolate_vm"))]

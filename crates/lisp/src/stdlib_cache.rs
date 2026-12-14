@@ -322,6 +322,13 @@ pub struct WarmLockGuard {
 }
 
 #[cfg(feature = "vm")]
+impl Drop for WarmLockGuard {
+    fn drop(&mut self) {
+        let _ = self._file.unlock();
+    }
+}
+
+#[cfg(feature = "vm")]
 /// Try locking the cache writer file. The OS releases the lock when the writer exits.
 pub fn try_acquire_warm_lock(version_root: &Path) -> Result<Option<WarmLockGuard>, Error> {
     fs::create_dir_all(version_root)

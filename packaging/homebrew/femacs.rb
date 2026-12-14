@@ -1,30 +1,30 @@
 class Femacs < Formula
   desc "Command-line launchers (femacs, fe) for the Fe editor on macOS"
   homepage "https://femacs.com/"
-  version "0.0.3"
+  version "0.0.4"
   license "GPL-3.0-or-later"
 
   on_macos do
     on_arm do
-      url "https://github.com/femacs/femacs/releases/download/v0.0.3/femacs-v0.0.3-aarch64-apple-darwin.tar.gz"
-      sha256 "0ee14b32807e6aa2d42a0f70551f2e51c1dfc829e52240fa168c9d3210b1cf94"
+      url "https://github.com/femacs/femacs/releases/download/v0.0.4/femacs-v0.0.4-aarch64-apple-darwin.tar.gz"
+      sha256 "1f15440e59219cc27cd6527f489ec8bd9a44ad033504b390a166d8d7e7d0755a"
     end
 
     on_intel do
-      url "https://github.com/femacs/femacs/releases/download/v0.0.3/femacs-v0.0.3-x86_64-apple-darwin.tar.gz"
-      sha256 "2195c325bb79a33edb20102a9d6e5518f4d02f4c03691e83f83ba32f22599df0"
+      url "https://github.com/femacs/femacs/releases/download/v0.0.4/femacs-v0.0.4-x86_64-apple-darwin.tar.gz"
+      sha256 "f9f22b6be96fcf47cbd44f44403bc8a01c94036dd411bf028e09442f98475131"
     end
   end
 
   on_linux do
     on_arm do
-      url "https://github.com/femacs/femacs/releases/download/v0.0.3/femacs-v0.0.3-aarch64-unknown-linux-gnu.tar.gz"
-      sha256 "8d0581e0f9daad988ae31d8076371000058cca65b244ab99cb1aee4485ac0444"
+      url "https://github.com/femacs/femacs/releases/download/v0.0.4/femacs-v0.0.4-aarch64-unknown-linux-gnu.tar.gz"
+      sha256 "337758dfc83c5975f952846a98b4ae2aa4f338e30bef1e281c2c160237abc4b6"
     end
 
     on_intel do
-      url "https://github.com/femacs/femacs/releases/download/v0.0.3/femacs-v0.0.3-x86_64-unknown-linux-gnu.tar.gz"
-      sha256 "0a6867380eb998e35bc8c34ae72b7405c54ae74fbec600f4e780ed86492e2bce"
+      url "https://github.com/femacs/femacs/releases/download/v0.0.4/femacs-v0.0.4-x86_64-unknown-linux-gnu.tar.gz"
+      sha256 "8947ed69dcf5855aaba92a98b4325eb2e0e2f5d120f8d69ee0fa3752135eb64d"
     end
   end
 

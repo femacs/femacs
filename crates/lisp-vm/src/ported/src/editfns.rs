@@ -1176,11 +1176,14 @@ pub extern "C-unwind" fn make_buffer_string_both (start: ptrdiff_t, start_byte: 
     {
       update_buffer_properties (start, end);
 
-      tem = Fnext_property_change (make_fixnum (start), Qnil (), make_fixnum (end));
-      tem1 = Ftext_properties_at (make_fixnum (start), Qnil ());
+      if !buffer_intervals (current_buffer! ()).is_null ()
+        {
+          tem = Fnext_property_change (make_fixnum (start), Qnil (), make_fixnum (end));
+          tem1 = Ftext_properties_at (make_fixnum (start), Qnil ());
 
-      if XFIXNUM (tem) != end || !NILP (tem1)
-        { copy_intervals_to_string (result, (current_buffer! ()), start, end - start); }
+          if XFIXNUM (tem) != end || !NILP (tem1)
+            { copy_intervals_to_string (result, (current_buffer! ()), start, end - start); }
+        }
     }
 
   return result;

@@ -572,6 +572,9 @@ pub extern "C-unwind" fn update_compositions (mut from: ptrdiff_t, mut to: ptrdi
   if ! (BEGV! () <= from && from <= to && to <= ZV! ())
     { return; }
 
+  if buffer_intervals (current_buffer! ()).is_null ()
+    { return; }
+
   if (check_mask & CHECK_HEAD) != 0
     {
       /* FROM should be at composition boundary.  But, insertion or

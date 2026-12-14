@@ -3145,5 +3145,86 @@ pub fn insert1_safe (arg: Lisp_Object) {
     { insert1 (arg) }
 }
 
+pub struct SearchBufferSnapshot {
+    pub begv: ptrdiff_t,
+    pub begv_byte: ptrdiff_t,
+    pub zv: ptrdiff_t,
+    pub zv_byte: ptrdiff_t,
+    pub pt: ptrdiff_t,
+    pub pt_byte: ptrdiff_t,
+    pub canon_tab: Lisp_Object,
+    pub eqv_tab: Lisp_Object,
+    pub buffer: Lisp_Object,
+    pub chars_modiff: EMACS_INT,
+    pub multibyte: bool,
+}
+
+#[inline(always)]
+pub fn current_buffer_char_after_pos (p: ptrdiff_t) -> Lisp_Object {
+    let cb = /* SAFETY: reads active `current_buffer` pointer. */ unsafe { current_buffer! () };
+    assert! (!cb.is_null ());
+    if !(BUF_BEGV (cb) <= p && p < BUF_ZV (cb)) {
+        return Qnil ();
+    }
+    /* SAFETY: `cb` verified non-null live buffer and `p` verified in `[BEGV, ZV)`. */
+    let pos_byte = unsafe {
+        if (*(*cb).text).z == (*(*cb).text).z_byte {
+            p
+        } else {
+            buf_charpos_to_bytepos (cb as *mut c_void, p)
+        }
+    };
+    let ptr = BUF_BYTE_ADDRESS (cb, pos_byte);
+    /* SAFETY: `pos_byte` is in `[BEGV_BYTE, ZV_BYTE)` and `ptr` is valid buffer data. */
+    let ch = unsafe {
+        if !NILP (BVAR! (cb, enable_multibyte_characters_)) {
+            STRING_CHAR (ptr)
+        } else {
+            *ptr as c_int
+        }
+    };
+    make_fixnum (ch as EMACS_INT)
+}
+
+#[inline(always)]
+pub fn current_buffer_search_snapshot () -> SearchBufferSnapshot {
+    let cb = /* SAFETY: reads active `current_buffer` pointer. */ unsafe { current_buffer! () };
+    assert! (!cb.is_null ());
+    /* SAFETY: `cb` verified non-null live buffer. */
+    unsafe {
+        SearchBufferSnapshot {
+            begv: BUF_BEGV (cb),
+            begv_byte: BUF_BEGV_BYTE (cb),
+            zv: BUF_ZV (cb),
+            zv_byte: BUF_ZV_BYTE (cb),
+            pt: BUF_PT (cb),
+            pt_byte: BUF_PT_BYTE (cb),
+            canon_tab: BVAR! (cb, case_canon_table_),
+            eqv_tab: BVAR! (cb, case_eqv_table_),
+            buffer: make_lisp_ptr (cb as *mut c_void, Lisp_Type::Lisp_Vectorlike),
+            chars_modiff: (*(*cb).text).chars_modiff as EMACS_INT,
+            multibyte: !NILP (BVAR! (cb, enable_multibyte_characters_)),
+        }
+    }
+}
+
+#[inline(always)]
+pub fn current_buffer_finish_search (np: ptrdiff_t, np_byte: ptrdiff_t, snap: &SearchBufferSnapshot) {
+    let cb = /* SAFETY: reads active `current_buffer` pointer. */ unsafe { current_buffer! () };
+    assert! (!cb.is_null ());
+    eassert! (BUF_BEGV (cb) <= np && np <= BUF_ZV (cb));
+    /* SAFETY: `cb` verified non-null live buffer. */
+    let reuse_byte = np_byte > 0
+        && snap.zv != snap.zv_byte
+        && BASE_EQ (make_lisp_ptr (cb as *mut c_void, Lisp_Type::Lisp_Vectorlike), snap.buffer)
+        && unsafe { (*(*cb).text).chars_modiff as EMACS_INT } == snap.chars_modiff
+        && unsafe { !NILP (BVAR! (cb, enable_multibyte_characters_)) } == snap.multibyte;
+    if reuse_byte {
+        SET_PT_BOTH (np, np_byte);
+    } else {
+        SET_PT (np);
+    }
+}
+
 
 

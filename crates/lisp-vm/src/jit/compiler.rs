@@ -30,7 +30,8 @@ use super::runtime::{
     ARITH_OP_REM, BUF_OP0_BOBP, BUF_OP0_BOLP, BUF_OP0_CURRENT_BUFFER, BUF_OP0_CURRENT_COLUMN,
     BUF_OP0_EOBP, BUF_OP0_EOLP, BUF_OP0_FOLLOWING_CHAR, BUF_OP0_POINT, BUF_OP0_POINT_MAX,
     BUF_OP0_POINT_MIN, BUF_OP0_PRECEDING_CHAR, BUF_OP1_CHAR_AFTER, BUF_OP1_GOTO_CHAR,
-    BUF_OP1_INDENT_TO, BUF_OP1_SET_BUFFER, CMP_OP_EQ_NUM, CMP_OP_GE, CMP_OP_GT, CMP_OP_LE,
+    BUF_OP1_INDENT_TO, BUF_OP1_MATCH_BEGINNING, BUF_OP1_MATCH_END, BUF_OP1_SET_BUFFER,
+    CMP_OP_EQ_NUM, CMP_OP_GE, CMP_OP_GT, CMP_OP_LE,
     CMP_OP_LT, CONS_OFF_CAR, CONS_OFF_CDR, CTX_OFF_CALL_ICS, CTX_OFF_DEBUG_PTR,
     CTX_OFF_DEPTH_LEFT, CTX_OFF_EPOCH_PTR, CTX_OFF_EXPECTED_EPOCH, CTX_OFF_HELPERS,
     CTX_OFF_LISPSYM_BASE, CTX_OFF_OSR_EXIT_DEPTH, CTX_OFF_OSR_EXIT_KIND, CTX_OFF_OSR_EXIT_PC,
@@ -471,6 +472,8 @@ fn decode_and_verify(
             0o211 => BcOp::Dup,
             0o212 => BcOp::SaveExcursion,
             0o214 => BcOp::SaveRestriction,
+            0o224 => BcOp::BufOp1(BUF_OP1_MATCH_BEGINNING),
+            0o225 => BcOp::BufOp1(BUF_OP1_MATCH_END),
             0o230 => BcOp::StringEqual,
             0o231 => BcOp::StringLessp,
             0o232 => BcOp::Equal,
@@ -478,7 +481,7 @@ fn decode_and_verify(
             0o234 => BcOp::Elt,
             0o235 => BcOp::Member,
             0o236 => BcOp::Assq,
-            0o213 | 0o215..=0o221 | 0o223..=0o227 if allow_osr_bail => {
+            0o213 | 0o215..=0o221 | 0o223 | 0o226 | 0o227 if allow_osr_bail => {
                 BcOp::OsrBail(start_pc)
             }
             0o237 => BcOp::Nreverse,

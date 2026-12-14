@@ -284,38 +284,42 @@ pub extern "C-unwind" fn RE_SETUP_SYNTAX_TABLE_FOR_OBJECT (object: Lisp_Object,
 							    frombyte: ptrdiff_t)
 {
   SETUP_BUFFER_SYNTAX_TABLE ();
-  /* SAFETY: low-level VM/OS subsystem boundary; caller upholds active Lisp thread ownership, tagged `Lisp_Object` / buffer pointer validity, and `NonLocalExit` error propagation. */ unsafe { (*gl_state.as_mut_ptr ()).object = object; }
-  if BUFFERP (unsafe { (*gl_state.as_mut_ptr ()).object })
+  // SAFETY: low-level VM/OS subsystem boundary; caller upholds active Lisp thread ownership, tagged `Lisp_Object` / buffer pointer validity, and `NonLocalExit` error propagation.
+  unsafe {
+  let gl = gl_state.as_mut_ptr ();
+  (*gl).object = object;
+  if BUFFERP (object)
     {
-      let buf: *mut buffer = XBUFFER (unsafe { (*gl_state.as_mut_ptr ()).object });
-      unsafe { (*gl_state.as_mut_ptr ()).b_property = BEG as ptrdiff_t; }
-      /* SAFETY: low-level VM/OS subsystem boundary; caller upholds active Lisp thread ownership, tagged `Lisp_Object` / buffer pointer validity, and `NonLocalExit` error propagation. */ unsafe { (*gl_state.as_mut_ptr ()).e_property = BUF_ZV (buf); }
+      let buf: *mut buffer = XBUFFER (object);
+      (*gl).b_property = BEG as ptrdiff_t;
+      (*gl).e_property = BUF_ZV (buf);
     }
-  else if NILP (unsafe { (*gl_state.as_mut_ptr ()).object })
+  else if NILP (object)
     {
-      unsafe { (*gl_state.as_mut_ptr ()).b_property = BEG as ptrdiff_t; }
-      /* SAFETY: low-level VM/OS subsystem boundary; caller upholds active Lisp thread ownership, tagged `Lisp_Object` / buffer pointer validity, and `NonLocalExit` error propagation. */ unsafe { (*gl_state.as_mut_ptr ()).e_property = ZV! () }; /* FIXME: Why not +1 like in SETUP_SYNTAX_TABLE? */
+      (*gl).b_property = BEG as ptrdiff_t;
+      (*gl).e_property = ZV! (); /* FIXME: Why not +1 like in SETUP_SYNTAX_TABLE? */
     }
-  else if EQ (unsafe { (*gl_state.as_mut_ptr ()).object }, Qt ())
+  else if EQ (object, Qt ())
     {
-      unsafe { (*gl_state.as_mut_ptr ()).b_property = 0; }
-      /* SAFETY: low-level VM/OS subsystem boundary; caller upholds active Lisp thread ownership, tagged `Lisp_Object` / buffer pointer validity, and `NonLocalExit` error propagation. */ unsafe { (*gl_state.as_mut_ptr ()).e_property = PTRDIFF_MAX; }
+      (*gl).b_property = 0;
+      (*gl).e_property = PTRDIFF_MAX;
     }
   else
     {
-      unsafe { (*gl_state.as_mut_ptr ()).b_property = 0; }
-      /* SAFETY: low-level VM/OS subsystem boundary; caller upholds active Lisp thread ownership, tagged `Lisp_Object` / buffer pointer validity, and `NonLocalExit` error propagation. */ unsafe { (*gl_state.as_mut_ptr ()).e_property = 1 + SCHARS ({ (*gl_state.as_mut_ptr ()).object }); }
+      (*gl).b_property = 0;
+      (*gl).e_property = 1 + SCHARS (object);
     }
-  if unsafe { (*parse_sexp_lookup_properties.as_mut_ptr ()) }
+  if (*parse_sexp_lookup_properties.as_mut_ptr ())
     {
-      unsafe { (*gl_state.as_mut_ptr ()).start = (*gl_state.as_mut_ptr ()).b_property; }
-      /* SAFETY: low-level VM/OS subsystem boundary; caller upholds active Lisp thread ownership, tagged `Lisp_Object` / buffer pointer validity, and `NonLocalExit` error propagation. */ unsafe { (*gl_state.as_mut_ptr ()).stop = (*gl_state.as_mut_ptr ()).e_property; }
+      (*gl).start = (*gl).b_property;
+      (*gl).stop = (*gl).e_property;
       /* Don't cover any char, to make sure we'll call `update_syntax_table`
        * the very next time we need the syntax of a character.  */
-      unsafe { (*gl_state.as_mut_ptr ()).e_property = (*gl_state.as_mut_ptr ()).b_property; }
-      unsafe { (*gl_state.as_mut_ptr ()).backward_i = uninitialized_interval; }
-      /* SAFETY: low-level VM/OS subsystem boundary; caller upholds active Lisp thread ownership, tagged `Lisp_Object` / buffer pointer validity, and `NonLocalExit` error propagation. */ unsafe { (*gl_state.as_mut_ptr ()).forward_i = uninitialized_interval; }
+      (*gl).e_property = (*gl).b_property;
+      (*gl).backward_i = uninitialized_interval;
+      (*gl).forward_i = uninitialized_interval;
     }
+  }
 }
 
 /* Update gl_state to an appropriate interval which contains CHARPOS.  The

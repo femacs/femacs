@@ -20,8 +20,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 use crate::alloc::memory_full;
 use crate::common::*;
 
-/// Threshold in bytes (`256 KiB`) above which buffer mutations can switch to `RopeText`-direct mode.
-pub const ROPE_DIRECT_BYTES: isize = 262_144;
+/// Threshold in bytes (`2 MiB`) above which buffer mutations can switch to `RopeText`-direct mode.
+pub const ROPE_DIRECT_BYTES: isize = 2 * 1024 * 1024;
 /// Threshold in bytes (`16 MiB`) above which buffer mutations ALWAYS stay Rope-authoritative.
 pub const ROPE_ALWAYS_DIRECT_BYTES: isize = 16 * 1024 * 1024;
 
@@ -254,6 +254,9 @@ pub unsafe fn should_use_rope_direct(
         }
         if total_after >= ROPE_ALWAYS_DIRECT_BYTES {
             return true;
+        }
+        if (edit_byte_1based - (*text).gpt_byte).abs() <= 65_536 {
+            return false;
         }
         // A small append at the existing gap of an untracked unibyte buffer
         // can keep amortizing gap growth without building a Rope for every

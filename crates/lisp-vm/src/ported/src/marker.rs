@@ -10,10 +10,89 @@ use crate::common::*;
 
 const _: () = ();
 
-static cached_charpos: VmGlobal<ptrdiff_t> = VmGlobal::<ptrdiff_t>::new (0);
-static cached_bytepos: VmGlobal<ptrdiff_t> = VmGlobal::<ptrdiff_t>::new (0);
-static cached_buffer: VmGlobal<*mut buffer> = VmGlobal::<*mut buffer>::new (std::ptr::null_mut ());
-static cached_modiff: VmGlobal<modiff_count> = VmGlobal::<modiff_count>::new (0);
+#[derive(Clone, Copy)]
+struct ByteCharCache {
+  buf: *mut buffer,
+  modiff: modiff_count,
+  charpos: ptrdiff_t,
+  bytepos: ptrdiff_t,
+}
+
+static byte_char_cache: VmGlobal<ByteCharCache> = VmGlobal::<ByteCharCache>::new (ByteCharCache {
+  buf: std::ptr::null_mut (),
+  modiff: 0,
+  charpos: 0,
+  bytepos: 0,
+});
+
+#[inline(always)]
+unsafe fn walk_forward_to_charpos (
+  b: *mut buffer,
+  mut pos: ptrdiff_t,
+  mut pos_byte: ptrdiff_t,
+  target_charpos: ptrdiff_t,
+) -> ptrdiff_t {
+  // SAFETY: Caller supplies live multibyte buffer `b` with readable gap and `pos <= target_charpos <= BUF_Z(b)`.
+  unsafe {
+    let gpt_byte = BUF_GPT_BYTE! (b);
+    if pos_byte < gpt_byte {
+      let mut p = BUF_BYTE_ADDRESS (b, pos_byte) as *const u8;
+      while pos < target_charpos && pos_byte < gpt_byte {
+        let b0 = *p;
+        let len = if b0 < 0x80 { 1 } else { BYTES_BY_CHAR_HEAD (b0 as c_int) as ptrdiff_t };
+        p = p.offset (len);
+        pos_byte += len;
+        pos += 1;
+      }
+    }
+    if pos < target_charpos {
+      let mut p = BUF_BYTE_ADDRESS (b, pos_byte) as *const u8;
+      while pos < target_charpos {
+        let b0 = *p;
+        let len = if b0 < 0x80 { 1 } else { BYTES_BY_CHAR_HEAD (b0 as c_int) as ptrdiff_t };
+        p = p.offset (len);
+        pos_byte += len;
+        pos += 1;
+      }
+    }
+    pos_byte
+  }
+}
+
+#[inline(always)]
+unsafe fn walk_forward_to_bytepos (
+  b: *mut buffer,
+  mut pos: ptrdiff_t,
+  mut pos_byte: ptrdiff_t,
+  target_bytepos: ptrdiff_t,
+) -> ptrdiff_t {
+  // SAFETY: Caller supplies live multibyte buffer `b` with readable gap and character-aligned `pos_byte <= target_bytepos`.
+  unsafe {
+    let gpt_byte = BUF_GPT_BYTE! (b);
+    if pos_byte < gpt_byte {
+      let limit = target_bytepos.min (gpt_byte);
+      let mut p = BUF_BYTE_ADDRESS (b, pos_byte) as *const u8;
+      while pos_byte < limit {
+        let b0 = *p;
+        let len = if b0 < 0x80 { 1 } else { BYTES_BY_CHAR_HEAD (b0 as c_int) as ptrdiff_t };
+        p = p.offset (len);
+        pos_byte += len;
+        pos += 1;
+      }
+    }
+    if pos_byte < target_bytepos {
+      let mut p = BUF_BYTE_ADDRESS (b, pos_byte) as *const u8;
+      while pos_byte < target_bytepos {
+        let b0 = *p;
+        let len = if b0 < 0x80 { 1 } else { BYTES_BY_CHAR_HEAD (b0 as c_int) as ptrdiff_t };
+        p = p.offset (len);
+        pos_byte += len;
+        pos += 1;
+      }
+    }
+    pos
+  }
+}
 
 #[cfg (feature = "marker_debug")]
 #[unsafe(no_mangle)]
@@ -54,8 +133,12 @@ macro_rules! byte_char_debug_check {
 #[unsafe(no_mangle)]
 pub unsafe extern "C-unwind" fn clear_charpos_cache (b: *mut buffer)
 {
-  if cached_buffer.get () == b {
-    cached_buffer.set (core::ptr::null_mut ());
+  let cache = byte_char_cache.as_mut_ptr ();
+  // SAFETY: Active Lisp thread owns `VmGlobal<ByteCharCache>`.
+  unsafe {
+    if (*cache).buf == b {
+      (*cache).buf = core::ptr::null_mut ();
+    }
   }
 }
 
@@ -130,35 +213,47 @@ pub unsafe extern "C-unwind" fn buf_charpos_to_bytepos (b: *mut c_void, charpos:
       return charpos;
     }
 
-    /* P-513: mirror P-504 for char->byte.  With a readable gap, a request
-       close to point is cheaper to reach by walking byte lengths from PT
-       than by entering the Rope.  Distant positions and GAP_STALE keep the
-       Rope path below; the gap is never materialized for the scan.  */
+    let modiff = BUF_MODIFF! (b);
+    let cache_ptr = byte_char_cache.as_mut_ptr ();
+    let cache = *cache_ptr;
+    let cache_valid = cache.buf == b && cache.modiff == modiff;
+    if cache_valid && cache.charpos == charpos {
+      return cache.bytepos;
+    }
+
+    /* P-513 / P-526: with a readable gap, a request close to point or the cached
+       cursor is cheaper to reach by walking contiguous UTF-8 heads than via Rope.  */
     if ((*(*b).text).bits & BUFFER_TEXT_ROPE_ACTIVE) != 0
       && ((*(*b).text).bits & BUFFER_TEXT_GAP_STALE) == 0
     {
-      let pt: ptrdiff_t = BUF_PT (b);
-      let diff: ptrdiff_t = charpos - pt;
+      let pt = BUF_PT (b);
+      let mut anchor_pos = pt;
+      let mut anchor_byte = BUF_PT_BYTE (b);
+      let mut best_abs_diff = (charpos - anchor_pos).abs ();
+      if cache_valid {
+        let cdiff = (charpos - cache.charpos).abs ();
+        if cdiff < best_abs_diff {
+          best_abs_diff = cdiff;
+          anchor_pos = cache.charpos;
+          anchor_byte = cache.bytepos;
+        }
+      }
       let near_distance: ptrdiff_t = BYTECHAR_DISTANCE_INITIAL as ptrdiff_t;
-      if -near_distance <= diff && diff <= near_distance
+      if best_abs_diff <= near_distance
         {
-          let mut pos: ptrdiff_t = pt;
-          let mut pos_byte: ptrdiff_t = BUF_PT_BYTE (b);
-          while pos < charpos
-            {
-              pos_byte += buf_next_char_len (b, pos_byte) as ptrdiff_t;
-              pos += 1;
-            }
-          while pos > charpos
-            {
-              pos_byte -= buf_prev_char_len (b, pos_byte) as ptrdiff_t;
-              pos -= 1;
-            }
+          let mut pos: ptrdiff_t = anchor_pos;
+          let mut pos_byte: ptrdiff_t = anchor_byte;
+          if pos < charpos {
+            pos_byte = walk_forward_to_charpos (b, pos, pos_byte, charpos);
+          } else {
+            while pos > charpos
+              {
+                pos_byte -= buf_prev_char_len (b, pos_byte) as ptrdiff_t;
+                pos -= 1;
+              }
+          }
           byte_char_debug_check! (b, charpos, pos_byte);
-          cached_buffer.set (b);
-          cached_modiff.set (BUF_MODIFF! (b));
-          cached_charpos.set (charpos);
-          cached_bytepos.set (pos_byte);
+          *cache_ptr = ByteCharCache { buf: b, modiff, charpos, bytepos: pos_byte };
           return pos_byte;
         }
     }
@@ -168,10 +263,7 @@ pub unsafe extern "C-unwind" fn buf_charpos_to_bytepos (b: *mut c_void, charpos:
       let bpos = rope.char_to_byte ((charpos - BUF_BEG (b)).max (0) as usize) as ptrdiff_t
         + BUF_BEG_BYTE (b);
       byte_char_debug_check! (b, charpos, bpos);
-      cached_buffer.set (b);
-      cached_modiff.set (BUF_MODIFF! (b));
-      cached_charpos.set (charpos);
-      cached_bytepos.set (bpos);
+      *cache_ptr = ByteCharCache { buf: b, modiff, charpos, bytepos: bpos };
       return bpos;
     }
 
@@ -203,9 +295,9 @@ pub unsafe extern "C-unwind" fn buf_charpos_to_bytepos (b: *mut c_void, charpos:
       return value;
     }
 
-    if cached_buffer.get () == b && BUF_MODIFF! (b) == cached_modiff.get () {
+    if cache_valid {
       if let Some (value) = consider_charpos (
-        b, charpos, cached_charpos.get (), || cached_bytepos.get (),
+        b, charpos, cache.charpos, || cache.bytepos,
         &mut best_above, &mut best_above_byte, &mut best_below, &mut best_below_byte,
       ) {
         return value;
@@ -229,18 +321,13 @@ pub unsafe extern "C-unwind" fn buf_charpos_to_bytepos (b: *mut c_void, charpos:
     eassert! (best_below <= charpos && charpos <= best_above);
     if charpos - best_below < best_above - charpos {
       let record = charpos - best_below > 5000;
-      while best_below < charpos {
-        best_below += 1;
-        best_below_byte += buf_next_char_len (b, best_below_byte) as ptrdiff_t;
-      }
+      best_below_byte = walk_forward_to_charpos (b, best_below, best_below_byte, charpos);
+      best_below = charpos;
       if record {
         build_marker (b as *mut c_void, best_below, best_below_byte);
       }
       byte_char_debug_check! (b, best_below, best_below_byte);
-      cached_buffer.set (b);
-      cached_modiff.set (BUF_MODIFF! (b));
-      cached_charpos.set (best_below);
-      cached_bytepos.set (best_below_byte);
+      *cache_ptr = ByteCharCache { buf: b, modiff, charpos: best_below, bytepos: best_below_byte };
       best_below_byte
     } else {
       let record = best_above - charpos > 5000;
@@ -252,10 +339,7 @@ pub unsafe extern "C-unwind" fn buf_charpos_to_bytepos (b: *mut c_void, charpos:
         build_marker (b as *mut c_void, best_above, best_above_byte);
       }
       byte_char_debug_check! (b, best_above, best_above_byte);
-      cached_buffer.set (b);
-      cached_modiff.set (BUF_MODIFF! (b));
-      cached_charpos.set (best_above);
-      cached_bytepos.set (best_above_byte);
+      *cache_ptr = ByteCharCache { buf: b, modiff, charpos: best_above, bytepos: best_above_byte };
       best_above_byte
     }
   }
@@ -315,37 +399,49 @@ pub unsafe extern "C-unwind" fn buf_bytepos_to_charpos (b: *mut c_void, bytepos:
       return bytepos;
     }
 
-    /* P-504: with a readable gap, a request close to point is cheaper to
-       reach by walking the existing byte-length functions from PT than by
-       entering the Rope.  Distant positions and GAP_STALE keep the Rope
-       path below; the gap is never materialized for the scan.  */
+    let modiff = BUF_MODIFF! (b);
+    let cache_ptr = byte_char_cache.as_mut_ptr ();
+    let cache = *cache_ptr;
+    let cache_valid = cache.buf == b && cache.modiff == modiff;
+    if cache_valid && cache.bytepos == bytepos {
+      return cache.charpos;
+    }
+
+    /* P-504 / P-526: with a readable gap, a request close to point or the cached
+       cursor is cheaper to reach by walking contiguous UTF-8 heads than via Rope.  */
     if ((*(*b).text).bits & BUFFER_TEXT_ROPE_ACTIVE) != 0
       && ((*(*b).text).bits & BUFFER_TEXT_GAP_STALE) == 0
     {
       let pt_byte: ptrdiff_t = BUF_PT_BYTE (b);
-      let diff: ptrdiff_t = bytepos - pt_byte;
+      let mut anchor_pos = BUF_PT (b);
+      let mut anchor_byte = pt_byte;
+      let mut best_abs_diff = (bytepos - anchor_byte).abs ();
+      if cache_valid {
+        let cdiff = (bytepos - cache.bytepos).abs ();
+        if cdiff < best_abs_diff {
+          best_abs_diff = cdiff;
+          anchor_pos = cache.charpos;
+          anchor_byte = cache.bytepos;
+        }
+      }
       let near_distance: ptrdiff_t = BYTECHAR_DISTANCE_INITIAL as ptrdiff_t;
-      if -near_distance <= diff && diff <= near_distance
+      if best_abs_diff <= near_distance
         {
           eassert! (bytepos >= BUF_Z_BYTE! (b)
                     || CHAR_HEAD_P (BUF_FETCH_BYTE (b, bytepos) as c_int));
-          let mut pos: ptrdiff_t = BUF_PT (b);
-          let mut pos_byte: ptrdiff_t = pt_byte;
-          while pos_byte < bytepos
-            {
-              pos_byte += buf_next_char_len (b, pos_byte) as ptrdiff_t;
-              pos += 1;
-            }
-          while pos_byte > bytepos
-            {
-              pos_byte -= buf_prev_char_len (b, pos_byte) as ptrdiff_t;
-              pos -= 1;
-            }
+          let mut pos: ptrdiff_t = anchor_pos;
+          let mut pos_byte: ptrdiff_t = anchor_byte;
+          if pos_byte < bytepos {
+            pos = walk_forward_to_bytepos (b, pos, pos_byte, bytepos);
+          } else {
+            while pos_byte > bytepos
+              {
+                pos_byte -= buf_prev_char_len (b, pos_byte) as ptrdiff_t;
+                pos -= 1;
+              }
+          }
           byte_char_debug_check! (b, pos, bytepos);
-          cached_buffer.set (b);
-          cached_modiff.set (BUF_MODIFF! (b));
-          cached_charpos.set (pos);
-          cached_bytepos.set (bytepos);
+          *cache_ptr = ByteCharCache { buf: b, modiff, charpos: pos, bytepos };
           return pos;
         }
     }
@@ -355,10 +451,7 @@ pub unsafe extern "C-unwind" fn buf_bytepos_to_charpos (b: *mut c_void, bytepos:
       let cpos = rope.byte_to_char ((bytepos - BUF_BEG_BYTE (b)).max (0) as usize) as ptrdiff_t
         + BUF_BEG (b);
       byte_char_debug_check! (b, cpos, bytepos);
-      cached_buffer.set (b);
-      cached_modiff.set (BUF_MODIFF! (b));
-      cached_charpos.set (cpos);
-      cached_bytepos.set (bytepos);
+      *cache_ptr = ByteCharCache { buf: b, modiff, charpos: cpos, bytepos };
       return cpos;
     }
 
@@ -392,9 +485,9 @@ pub unsafe extern "C-unwind" fn buf_bytepos_to_charpos (b: *mut c_void, bytepos:
       return value;
     }
 
-    if cached_buffer.get () == b && BUF_MODIFF! (b) == cached_modiff.get () {
+    if cache_valid {
       if let Some (value) = consider_bytepos (
-        b, bytepos, cached_bytepos.get (), || cached_charpos.get (),
+        b, bytepos, cache.bytepos, || cache.charpos,
         &mut best_above, &mut best_above_byte, &mut best_below, &mut best_below_byte,
       ) {
         return value;
@@ -417,18 +510,13 @@ pub unsafe extern "C-unwind" fn buf_bytepos_to_charpos (b: *mut c_void, bytepos:
 
     if bytepos - best_below_byte < best_above_byte - bytepos {
       let record = bytepos - best_below_byte > 5000;
-      while best_below_byte < bytepos {
-        best_below += 1;
-        best_below_byte += buf_next_char_len (b, best_below_byte) as ptrdiff_t;
-      }
+      best_below = walk_forward_to_bytepos (b, best_below, best_below_byte, bytepos);
+      best_below_byte = bytepos;
       if record && !BUF_MARKERS! (b).is_null () {
         build_marker (b as *mut c_void, best_below, best_below_byte);
       }
       byte_char_debug_check! (b, best_below, best_below_byte);
-      cached_buffer.set (b);
-      cached_modiff.set (BUF_MODIFF! (b));
-      cached_charpos.set (best_below);
-      cached_bytepos.set (best_below_byte);
+      *cache_ptr = ByteCharCache { buf: b, modiff, charpos: best_below, bytepos: best_below_byte };
       best_below
     } else {
       let record = best_above_byte - bytepos > 5000;
@@ -440,10 +528,7 @@ pub unsafe extern "C-unwind" fn buf_bytepos_to_charpos (b: *mut c_void, bytepos:
         build_marker (b as *mut c_void, best_above, best_above_byte);
       }
       byte_char_debug_check! (b, best_above, best_above_byte);
-      cached_buffer.set (b);
-      cached_modiff.set (BUF_MODIFF! (b));
-      cached_charpos.set (best_above);
-      cached_bytepos.set (best_above_byte);
+      *cache_ptr = ByteCharCache { buf: b, modiff, charpos: best_above, bytepos: best_above_byte };
       best_above
     }
   }

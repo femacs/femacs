@@ -3752,6 +3752,9 @@ const _: () = core::assert! (std::mem::offset_of! (vector_block, next) == 4088);
 /* Chain of vector blocks.  */
 
 static vector_blocks: VmGlobal<*mut vector_block> = VmGlobal::<*mut vector_block>::new (std::ptr::null_mut ());
+const VECTOR_BLOCK_CACHE_MAX: usize = 128;
+static vector_block_cache: VmGlobal<*mut vector_block> = VmGlobal::<*mut vector_block>::new (std::ptr::null_mut ());
+static vector_block_cache_len: VmGlobal<usize> = VmGlobal::<usize>::new (0);
 
 /* Vector free lists, where NTH item points to a chain of free
    vectors of the same NBYTES size, so NTH == VINDEX (NBYTES),
@@ -3817,10 +3820,18 @@ unsafe fn allocate_vector_block () -> *mut vector_block
 {
   // SAFETY: VM GC heap, tagged `Lisp_Object` layout, or conservative stack/alloca boundary; executed on the owning Lisp thread under the VM global lock with valid object/block pointers.
   unsafe {
-  let block = aligned_alloc! (VECTOR_BLOCK_SIZE as usize,
-			      std::mem::size_of::<vector_block> ()) as *mut vector_block;
-  if block.is_null ()
-    { memory_full (std::mem::size_of::<vector_block> ()); }
+  let cached = *vector_block_cache.as_mut_ptr ();
+  let block: *mut vector_block = if !cached.is_null () {
+    *vector_block_cache.as_mut_ptr () = (*cached).next;
+    *vector_block_cache_len.as_mut_ptr () = (*vector_block_cache_len.as_mut_ptr ()).saturating_sub (1);
+    cached
+  } else {
+    let b = aligned_alloc! (VECTOR_BLOCK_SIZE as usize,
+                            std::mem::size_of::<vector_block> ()) as *mut vector_block;
+    if b.is_null ()
+      { memory_full (std::mem::size_of::<vector_block> ()); }
+    b
+  };
 
   (*block).inc_markbits = [0; VECTOR_BLOCK_MARK_WORDS];
 
@@ -3899,12 +3910,13 @@ unsafe fn allocate_vector_from_block (nbytes: ptrdiff_t) -> *mut Lisp_Vector
 
   /* First, try to allocate from a free list
      containing vectors of the requested size.  */
+  let free_lists = (*vector_free_lists.as_mut_ptr ()).as_mut_ptr ();
   index = VINDEX (nbytes);
-  if !(*vector_free_lists.as_mut_ptr ())[index as usize].is_null ()
+  if !(*free_lists.add (index as usize)).is_null ()
     {
-      vector = (*vector_free_lists.as_mut_ptr ())[index as usize];
+      vector = *free_lists.add (index as usize);
       ASAN_UNPOISON_VECTOR_CONTENTS! (vector, nbytes - header_size);
-      (*vector_free_lists.as_mut_ptr ())[index as usize] = next_vector (vector);
+      *free_lists.add (index as usize) = next_vector (vector);
       return vector;
     }
 
@@ -3914,14 +3926,15 @@ unsafe fn allocate_vector_from_block (nbytes: ptrdiff_t) -> *mut Lisp_Vector
   index = max! (VINDEX (nbytes + VBLOCK_BYTES_MIN), (*last_inserted_vector_free_idx.as_mut_ptr ()));
   while index < VECTOR_FREE_LIST_ARRAY_SIZE
     {
-      if !(*vector_free_lists.as_mut_ptr ())[index as usize].is_null ()
+      let head = *free_lists.add (index as usize);
+      if !head.is_null ()
 	{
 	  /* This vector is larger than requested.  */
-	  vector = (*vector_free_lists.as_mut_ptr ())[index as usize];
+	  vector = head;
 	  let vector_nbytes: ptrdiff_t = pseudovector_nbytes (&raw const (*vector).header);
 	  eassert! (vector_nbytes > nbytes);
 	  ASAN_UNPOISON_VECTOR_CONTENTS! (vector, nbytes - header_size);
-	  (*vector_free_lists.as_mut_ptr ())[index as usize] = next_vector (vector);
+	  *free_lists.add (index as usize) = next_vector (vector);
 
 	  /* Excess bytes are used for the smaller vector,
 	     which should be set on an appropriate free list.  */
@@ -4309,7 +4322,15 @@ unsafe fn sweep_vectors ()
 	  *bprev = (*block).next;
 	  /* C 3331-3335 (`#ifndef GC_MALLOC_CHECK`) is live.  */
 	  mem_delete (mem_find (std::ptr::addr_of_mut! ((*block).data) as *mut c_void));
-	  xfree (block as *mut c_void);
+	  if (*vector_block_cache_len.as_mut_ptr ()) < VECTOR_BLOCK_CACHE_MAX
+	    && !pdumper_object_p (block as *const c_void)
+	  {
+	    (*block).next = *vector_block_cache.as_mut_ptr ();
+	    *vector_block_cache.as_mut_ptr () = block;
+	    *vector_block_cache_len.as_mut_ptr () += 1;
+	  } else {
+	    xfree (block as *mut c_void);
+	  }
 	}
       else
 	{ bprev = &raw mut (*block).next; }
@@ -10257,6 +10278,17 @@ pub(crate) fn teardown_isolate_heap ()
         xfree (vb as *mut c_void);
       }
       vb = next;
+    }
+
+    let mut vbc = *vector_block_cache.as_ptr ();
+    *vector_block_cache.as_mut_ptr () = std::ptr::null_mut ();
+    *vector_block_cache_len.as_mut_ptr () = 0;
+    while !vbc.is_null () {
+      let next = (*vbc).next;
+      if !pdumper_object_p (vbc as *const c_void) {
+        xfree (vbc as *mut c_void);
+      }
+      vbc = next;
     }
 
     let mut lv = *large_vectors.as_ptr ();

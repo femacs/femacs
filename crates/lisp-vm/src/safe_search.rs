@@ -25,12 +25,15 @@ pub fn search_command(
     }
 
     CHECK_STRING(string);
-    let begv = current_buffer_begv();
-    let begv_byte = current_buffer_begv_byte();
-    let zv = current_buffer_zv();
-    let zv_byte = current_buffer_zv_byte();
-    let pt = current_buffer_pt();
-    let pt_byte = current_buffer_pt_byte();
+    let snap = current_buffer_search_snapshot();
+    let (begv, begv_byte, zv, zv_byte, pt, pt_byte) = (
+        snap.begv,
+        snap.begv_byte,
+        snap.zv,
+        snap.zv_byte,
+        snap.pt,
+        snap.pt_byte,
+    );
 
     let (lim, lim_byte) = if NILP(bound) {
         if n > 0 {
@@ -52,20 +55,10 @@ pub fn search_command(
         }
     };
 
-    let (canon_tab, eqv_tab) = current_buffer_case_tables();
+    let (canon_tab, eqv_tab) = (snap.canon_tab, snap.eqv_tab);
     set_char_table_extras(canon_tab, 2, eqv_tab);
 
     let fold = !NILP(Vcase_fold_search.get());
-    // Keep the existing point calculation for a one-byte range. If the
-    // search supplies a byte position for a multibyte range, check that
-    // callbacks from maybe_quit did not invalidate it.
-    let searched_buffer = (zv != zv_byte).then(|| {
-        (
-            current_buffer_object(),
-            current_buffer_chars_modiff(),
-            current_buffer_multibyte_p(),
-        )
-    });
     let (np, np_byte) = crate::search::search_buffer_safe(
         string,
         pt,
@@ -92,19 +85,7 @@ pub fn search_command(
         return Qnil();
     }
 
-    let cur_begv = current_buffer_begv();
-    let cur_zv = current_buffer_zv();
-    eassert!(cur_begv <= np && np <= cur_zv);
-    if np_byte > 0
-        && let Some((buffer, chars_modiff, multibyte)) = searched_buffer
-        && BASE_EQ(current_buffer_object(), buffer)
-        && current_buffer_chars_modiff() == chars_modiff
-        && current_buffer_multibyte_p() == multibyte
-    {
-        SET_PT_BOTH(np, np_byte);
-    } else {
-        SET_PT(np);
-    }
+    current_buffer_finish_search(np, np_byte, &snap);
     make_fixnum(np)
 }
 
@@ -174,18 +155,11 @@ pub fn match_limit(num: Lisp_Object, beginningp: bool) -> Lisp_Object {
     if n < 0 {
         args_out_of_range(num, make_fixnum(0));
     }
-    let num_regs = crate::search::search_regs_num_regs();
-    if num_regs <= 0 {
-        crate::search::error_no_match_data();
+    match crate::search::search_regs_limit(n, beginningp) {
+        Err(()) => crate::search::error_no_match_data(),
+        Ok(None) => Qnil(),
+        Ok(Some(pos)) => make_fixnum(pos),
     }
-    if n >= num_regs {
-        return Qnil();
-    }
-    let (start, end) = crate::search::search_regs_pair(n);
-    if start < 0 {
-        return Qnil();
-    }
-    make_fixnum(if beginningp { start } else { end })
 }
 
 #[inline(always)]

@@ -73,7 +73,9 @@ impl FxPtrSet {
 
     #[inline(always)]
     fn hash_ptr(key: usize) -> usize {
-        (key >> 3).wrapping_mul(0x9E37_79B9_7F4A_7C15_u64 as usize)
+        let x = key ^ (key >> 12) ^ (key >> 24);
+        let h = x.wrapping_mul(0x9E37_79B9_7F4A_7C15_u64 as usize);
+        h ^ (h >> 32)
     }
 
     #[inline]
@@ -394,7 +396,7 @@ pub(crate) struct IsolateGcState {
     pending_major_elapsed_ns: u64,
     static_root_slots: FxPtrSet,
     static_root_indexed_len: core::ffi::c_int,
-    internal_env_verified_slot: usize,
+    verified_static_root_cache: [usize; 16],
     nursery: NurseryState,
     major: MajorState,
     stats: GcStats,
@@ -425,7 +427,7 @@ impl IsolateGcState {
             pending_major_elapsed_ns: 0,
             static_root_slots: FxPtrSet::new(),
             static_root_indexed_len: 0,
-            internal_env_verified_slot: 0,
+            verified_static_root_cache: [0; 16],
             nursery: NurseryState::new(),
             major: MajorState::new(),
             stats: GcStats::new(),
@@ -497,7 +499,7 @@ pub(crate) unsafe fn teardown_isolate_gc(gc: &mut IsolateGcState) {
     gc.pending_major_elapsed_ns = 0;
     gc.static_root_slots.clear();
     gc.static_root_indexed_len = 0;
-    gc.internal_env_verified_slot = 0;
+    gc.verified_static_root_cache = [0; 16];
 
     gc.major = MajorState::new();
     gc.stats = GcStats::default();
@@ -590,7 +592,7 @@ pub unsafe fn reset_state() {
             gc.pending_major_elapsed_ns = 0;
             gc.static_root_slots.clear();
             gc.static_root_indexed_len = 0;
-            gc.internal_env_verified_slot = 0;
+            gc.verified_static_root_cache = [0; 16];
             gc.nursery.fast_published = false;
             gc.nursery.remembered_nursery.clear();
             gc.nursery.remembered_containers.clear();
@@ -936,7 +938,7 @@ unsafe fn is_verified_static_root_slot_slow(key: usize) -> bool {
             if n < gc.static_root_indexed_len {
                 gc.static_root_slots.clear();
                 gc.static_root_indexed_len = 0;
-                gc.internal_env_verified_slot = 0;
+                gc.verified_static_root_cache = [0; 16];
             }
             let table = crate::alloc::staticvec.as_ptr();
             let start = gc.static_root_indexed_len.max(0) as usize;
@@ -948,12 +950,13 @@ unsafe fn is_verified_static_root_slot_slow(key: usize) -> bool {
                 }
             }
             gc.static_root_indexed_len = n;
-            let env_ptr = crate::eval::Vinternal_interpreter_environment.as_ptr() as usize;
-            if gc.static_root_slots.contains(env_ptr) {
-                gc.internal_env_verified_slot = env_ptr;
-            }
         }
-        gc.static_root_slots.contains(key)
+        if gc.static_root_slots.contains(key) {
+            gc.verified_static_root_cache[(key >> 3) & 15] = key;
+            true
+        } else {
+            false
+        }
     }
 }
 
@@ -967,7 +970,7 @@ pub(crate) unsafe fn is_verified_static_root_slot(slot: *const Lisp_Object) -> b
     // SAFETY: Executes on the owning Lisp thread under the active isolate/VM context.
     unsafe {
         let gc = &*current_gc_ptr();
-        if key == gc.internal_env_verified_slot {
+        if gc.verified_static_root_cache[(key >> 3) & 15] == key {
             return true;
         }
         is_verified_static_root_slot_slow(key)
@@ -2999,5 +3002,44 @@ mod tests {
                 gc.fast_allocs = 0;
             }
         }
+    }
+
+    #[test]
+    fn fx_ptr_set_distributes_block_aligned_addresses() {
+        let mut sblk_set = FxPtrSet::new();
+        let mut sblk_buckets = std::collections::HashSet::new();
+        for i in 1..=512usize {
+            let addr = i << 15; // 32 KiB string_block alignment
+            assert!(sblk_set.insert(addr));
+        }
+        let sblk_mask = sblk_set.capacity() - 1;
+        for i in 1..=512usize {
+            let addr = i << 15;
+            assert!(sblk_set.contains(addr));
+            sblk_buckets.insert(FxPtrSet::hash_ptr(addr) & sblk_mask);
+        }
+        assert!(
+            sblk_buckets.len() >= 256,
+            "32 KiB block hashes collided excessively: {} buckets",
+            sblk_buckets.len()
+        );
+
+        let mut vblk_set = FxPtrSet::new();
+        let mut vblk_buckets = std::collections::HashSet::new();
+        for i in 1..=512usize {
+            let addr = i << 12; // 4 KiB vector_block alignment
+            assert!(vblk_set.insert(addr));
+        }
+        let vblk_mask = vblk_set.capacity() - 1;
+        for i in 1..=512usize {
+            let addr = i << 12;
+            assert!(vblk_set.contains(addr));
+            vblk_buckets.insert(FxPtrSet::hash_ptr(addr) & vblk_mask);
+        }
+        assert!(
+            vblk_buckets.len() >= 256,
+            "4 KiB block hashes collided excessively: {} buckets",
+            vblk_buckets.len()
+        );
     }
 }

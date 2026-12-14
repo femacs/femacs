@@ -133,14 +133,14 @@ macro_rules! ISBLANK {
 macro_rules! ISGRAPH {
   ($c:expr) => {
     (if SINGLE_BYTE_CHAR_P ($c as intmax_t) { ($c) > ' ' as c_int && !(($c) >= 0o177 && ($c) <= 0o240) }
-    else { graphicp ($c) }) as c_int
+    else { crate::safe_character::graphicp_impl ($c) }) as c_int
   };
 }
 
 macro_rules! ISPRINT {
   ($c:expr) => {
     (if SINGLE_BYTE_CHAR_P ($c as intmax_t) { ($c) >= ' ' as c_int && !(($c) >= 0o177 && ($c) <= 0o237) }
-    else { printablep ($c) }) as c_int
+    else { crate::safe_character::printablep_impl ($c) }) as c_int
   };
 }
 
@@ -149,7 +149,7 @@ macro_rules! ISALNUM {
     (if IS_REAL_ASCII! ($c) != 0 { ($c) >= 'a' as c_int && ($c) <= 'z' as c_int
 			     || ($c) >= 'A' as c_int && ($c) <= 'Z' as c_int
 			     || ($c) >= '0' as c_int && ($c) <= '9' as c_int }
-    else { alphanumericp ($c) }) as c_int
+    else { crate::safe_character::alphanumericp_impl ($c) }) as c_int
   };
 }
 
@@ -157,7 +157,7 @@ macro_rules! ISALPHA {
   ($c:expr) => {
     (if IS_REAL_ASCII! ($c) != 0 { ($c) >= 'a' as c_int && ($c) <= 'z' as c_int
 			     || ($c) >= 'A' as c_int && ($c) <= 'Z' as c_int }
-    else { alphabeticp ($c) }) as c_int
+    else { crate::safe_character::alphabeticp_impl ($c) }) as c_int
   };
 }
 
@@ -1120,7 +1120,29 @@ macro_rules! REG_UNSET { ($e:expr) => { ($e).is_null () }; }
 // surrounding `regex_compile`; it is defined inside that function (P-57).
 
 macro_rules! RE_TRANSLATE {
-  ($TBL:expr, $C:expr) => { char_table_translate ($TBL, $C) };
+  ($TBL:expr, $C:expr) => {{
+    let tbl_ = $TBL;
+    let c_ = $C;
+    if ASCII_CHAR_P (c_ as isize) {
+      let ascii_ = (*XCHAR_TABLE (tbl_)).ascii;
+      if SUB_CHAR_TABLE_P (ascii_) {
+        let v_ = FAM_ELEM! ((*XSUB_CHAR_TABLE (ascii_)).contents, c_ as isize);
+        if FIXNATP (v_) && (XFIXNAT (v_) as u64) <= (MAX_CHAR as u64) {
+          XFIXNAT (v_) as c_int
+        } else if NILP (v_) {
+          char_table_translate (tbl_, c_)
+        } else if CHARACTERP (v_) {
+          XFIXNUM (v_) as c_int
+        } else {
+          c_
+        }
+      } else {
+        char_table_translate (tbl_, c_)
+      }
+    } else {
+      char_table_translate (tbl_, c_)
+    }
+  }};
 }
 // C 1197: `TRANSLATE(d)` reads the local `translate` of `regex_compile`, so it is defined
 // inside that function (P-57).
@@ -3857,8 +3879,19 @@ pub unsafe extern "C-unwind" fn re_search_2 (bufp: *mut re_pattern_buffer, str1:
 
   RE_SETUP_SYNTAX_TABLE_FOR_OBJECT ((*re_match_object.as_mut_ptr ()), startpos);
 
+  let search_count: specpdl_ref = SPECPDL_INDEX ();
+  let mut pushed_search_unwind = false;
+  let search_cur_buf = current_buffer! ();
+  if (*(*search_cur_buf).text).bits & BUFFER_TEXT_INHIBIT_SHRINKING == 0
+    {
+      record_unwind_protect_ptr (Some (unwind_re_match), search_cur_buf as *mut c_void);
+      (*(*search_cur_buf).text).bits |= BUFFER_TEXT_INHIBIT_SHRINKING;
+      pushed_search_unwind = true;
+    }
+
+  let ret: ptrdiff_t = 'search_done: {
   /* Loop through the string, looking for a place to start matching.  */
-  loop
+  'search_loop: loop
     {
       /* C's `advance:` label: the two `goto advance` sites leave this block.  */
       'advance: {
@@ -3871,7 +3904,35 @@ pub unsafe extern "C-unwind" fn re_search_2 (bufp: *mut re_pattern_buffer, str1:
 	  if ! ((if startpos <= size1 { *string1.offset (startpos - 1) }
 		 else { *string2.offset (startpos - size1 - 1) })
 		 == '\n' as re_char)
-	    { break 'advance; }
+	    {
+	      if range > 0
+		{
+		  let (seg_ptr, seg_len): (*const re_char, usize) = if startpos < size1
+		    { (string1.offset (startpos), (size1 - startpos) as usize) }
+		  else
+		    { (string2.offset (startpos - size1), (size2 - (startpos - size1)) as usize) };
+		  let chunk_len = seg_len.min (range as usize);
+		  if chunk_len == 0
+		    { break 'search_done -1; }
+		  let found = memchr (seg_ptr as *const c_void, b'\n' as c_int, chunk_len);
+		  if !found.is_null ()
+		    {
+		      let delta = (found as *const re_char).offset_from (seg_ptr) + 1;
+		      startpos += delta;
+		      range -= delta;
+		    }
+		  else if chunk_len == range as usize
+		    { break 'search_done -1; }
+		  else
+		    {
+		      startpos += chunk_len as ptrdiff_t;
+		      range -= chunk_len as ptrdiff_t;
+		      continue 'search_loop;
+		    }
+		}
+	      else
+		{ break 'advance; }
+	    }
 	}
 
       /* If a fastmap is supplied, skip quickly over characters that
@@ -3887,6 +3948,35 @@ pub unsafe extern "C-unwind" fn re_search_2 (bufp: *mut re_pattern_buffer, str1:
 
 	  if range > 0	/* Searching forwards.  */
 	    {
+	      if anchored_start
+		{
+		  let ch = if !NILP (translate)
+		    {
+		      if multibyte
+			{
+			  let c = STRING_CHAR (d);
+			  CHAR_LEADING_CODE (RE_TRANSLATE! (translate, c)) as isize
+			}
+		      else
+			{
+			  buf_ch = *d as c_int;
+			  let mut ch = RE_CHAR_TO_MULTIBYTE! (buf_ch);
+			  let translated = RE_TRANSLATE! (translate, ch);
+			  if translated != ch
+			      && { ch = RE_CHAR_TO_UNIBYTE! (translated); ch >= 0 }
+			    { buf_ch = ch; }
+			  buf_ch as isize
+			}
+		    }
+		  else if multibyte
+		    { CHAR_LEADING_CODE (STRING_CHAR (d)) as isize }
+		  else
+		    { *d as isize };
+		  if *fastmap.offset (ch) == 0
+		    { break 'advance; }
+		}
+	      else
+		{
 	      let irange: ptrdiff_t = range;
 	      let mut lim: ptrdiff_t = 0;
 	      let mut leave = false;
@@ -3956,6 +4046,7 @@ pub unsafe extern "C-unwind" fn re_search_2 (bufp: *mut re_pattern_buffer, str1:
 		}
 	      startpos += irange - range;
 	      let _ = leave;
+		}
 	    }
 	  else				/* Searching backwards.  */
 	    {
@@ -3983,16 +4074,16 @@ pub unsafe extern "C-unwind" fn re_search_2 (bufp: *mut re_pattern_buffer, str1:
       /* If can't match the null string, and that's all we have left, fail.  */
       if range >= 0 && startpos == total_size && !fastmap.is_null ()
 	  && !can_be_null_ (bufp)
-	{ return -1; }
+	{ break 'search_done -1; }
 
       val = re_match_2_internal (bufp, string1, size1, string2, size2,
 				 startpos, regs, stop);
 
       if val >= 0
-	{ return startpos; }
+	{ break 'search_done startpos; }
 
       if val == -2
-	{ return -2; }
+	{ break 'search_done -2; }
       }
 
     /* advance: */
@@ -4036,6 +4127,10 @@ pub unsafe extern "C-unwind" fn re_search_2 (bufp: *mut re_pattern_buffer, str1:
 	}
     }
   -1
+  };
+  if pushed_search_unwind
+    { unbind_to (search_count, Qnil ()); }
+  ret
 
   }
 } /* re_search_2 */
@@ -4753,12 +4848,15 @@ unsafe fn re_match_2_internal (bufp: *mut re_pattern_buffer,
   eassume! (0 <= size2);
   eassume! (0 <= pos && pos <= stop && stop <= size1 + size2);
 
+  #[cfg(debug_assertions)]
   let trace_enabled = {
     let flag = REG_TRACE_ON.as_mut_ptr ();
     if *flag < 0
       { *flag = (!getenv (c"FEMACS_REG_TRACE".as_ptr ()).is_null ()) as c_int; }
     *flag != 0
   };
+  #[cfg(not(debug_assertions))]
+  let trace_enabled = false;
   let mut previous_opcode: c_int = -1;
 
   /* General temporaries.  */
@@ -4868,10 +4966,15 @@ unsafe fn re_match_2_internal (bufp: *mut re_pattern_buffer,
   // `INIT_FAIL_STACK ()` below are C 4181-4183).
   let mut sa_avail: ptrdiff_t = MAX_ALLOCA;
   let sa_count: specpdl_ref = SPECPDL_INDEX ();
-  /* The port's third name (PORTING.md P-05/P-117 ⑧): this function captures the pool's height
-     the way `USE_SAFE_ALLOCA!` does, so `SAFE_FREE!` below releases the scope's own requests.  */
-  let sa_mark: usize = { sa_stack_mark () };
+  let mut sa_mark: usize = 0;
+  let mut sa_used: bool = false;
   let count: specpdl_ref = SPECPDL_INDEX ();
+
+  const INIT_FAIL_SLOTS: usize = INIT_FAILURE_ALLOC * (TYPICAL_FAILURE_SIZE as usize);
+  let mut init_fail_buf =
+    [core::mem::MaybeUninit::<fail_stack_elt_t>::uninit (); INIT_FAIL_SLOTS];
+  let mut inline_regs =
+    core::mem::MaybeUninit::<[*const re_char; 34]>::uninit ();
 
   /* Failure-stack and matching macros (C 911-1160, 3658-3681): every one of them names a
      local of this function, so they are defined here, after those locals (PORTING.md
@@ -4883,6 +4986,10 @@ unsafe fn re_match_2_internal (bufp: *mut re_pattern_buffer,
   macro_rules! REGEX_REALLOCATE {
     ($destination:ident, $source:expr, $osize:expr, $nsize:expr) => {
       {
+	if !sa_used {
+	  sa_mark = sa_stack_mark ();
+	  sa_used = true;
+	}
 	$destination = SAFE_ALLOCA! (sa_avail, $nsize) as *mut c_void;
 	memcpy ($destination, $source as *const c_void, $osize as usize);
       }
@@ -4892,11 +4999,8 @@ unsafe fn re_match_2_internal (bufp: *mut re_pattern_buffer,
   macro_rules! INIT_FAIL_STACK {
     () => {
       {
-	fail_stack.stack = SAFE_ALLOCA! (sa_avail, (INIT_FAILURE_ALLOC as ptrdiff_t)
-					 * TYPICAL_FAILURE_SIZE
-			     * (std::mem::size_of::<fail_stack_elt_t> () as ptrdiff_t))
-	  as *mut fail_stack_elt_t;
-	fail_stack.size = INIT_FAILURE_ALLOC as ptrdiff_t;
+	fail_stack.stack = init_fail_buf.as_mut_ptr () as *mut fail_stack_elt_t;
+	fail_stack.size = INIT_FAIL_SLOTS as ptrdiff_t;
 	fail_stack.avail = 0;
 	fail_stack.frame = 0;
       }
@@ -4968,7 +5072,9 @@ unsafe fn re_match_2_internal (bufp: *mut re_pattern_buffer,
         if GROW_FAIL_STACK! (fail_stack, $destination) == 0
 	  {
 	    unbind_to (count, Qnil ());
-	    SAFE_FREE! (sa_count, sa_mark);
+	    if sa_used {
+	      SAFE_FREE! (sa_count, sa_mark);
+	    }
 	    return -2;
 	  }
         DEBUG_PRINT! (c"\n  Doubled stack; size now: %td\n".as_ptr (), fail_stack.size);
@@ -5259,10 +5365,13 @@ unsafe fn re_match_2_internal (bufp: *mut re_pattern_buffer,
      buffer modifications, but even with no modifications, the buffer text may
      be relocated during GC by `compact_buffer` which would invalidate
      our C pointers to buffer text.  */
-  if (*(*(current_buffer! ())).text).bits & BUFFER_TEXT_INHIBIT_SHRINKING == 0
+  let mut pushed_unwind = false;
+  let cur_buf = current_buffer! ();
+  if (*(*cur_buf).text).bits & BUFFER_TEXT_INHIBIT_SHRINKING == 0
     {
-      record_unwind_protect_ptr (Some (unwind_re_match), (current_buffer! ()) as *mut c_void);
-      (*(*(current_buffer! ())).text).bits |= BUFFER_TEXT_INHIBIT_SHRINKING;
+      record_unwind_protect_ptr (Some (unwind_re_match), cur_buf as *mut c_void);
+      (*(*cur_buf).text).bits |= BUFFER_TEXT_INHIBIT_SHRINKING;
+      pushed_unwind = true;
     }
 
   let mut memo_state: memo = if MEMOIZE_FAILURES != 0 { memo_init (bufp) } else { memo { total_failures: 0, max_offset: 0, state_failures: std::ptr::null_mut (), nb_counters: 0, inhibit: false } };
@@ -5275,16 +5384,27 @@ unsafe fn re_match_2_internal (bufp: *mut re_pattern_buffer,
   let re_nsub: ptrdiff_t = num_regs - 1;
   if 0 < re_nsub
     {
-      regstart = SAFE_ALLOCA! (sa_avail,
-			       (re_nsub * 4 + 1)
-			       * std::mem::size_of::<*mut *const re_char> () as ptrdiff_t)
-	as *mut *const re_char;
+      if re_nsub <= 8
+	{
+	  regstart = inline_regs.as_mut_ptr () as *mut *const re_char;
+	}
+      else
+	{
+	  if !sa_used {
+	    sa_mark = sa_stack_mark ();
+	    sa_used = true;
+	  }
+	  regstart = SAFE_ALLOCA! (sa_avail,
+				   (re_nsub * 4 + 2)
+				   * std::mem::size_of::<*mut *const re_char> () as ptrdiff_t)
+	    as *mut *const re_char;
+	}
       regend = regstart.offset (num_regs);
       best_regstart = regend.offset (re_nsub);
       best_regend = best_regstart.offset (re_nsub);
 
       /* Initialize subexpression text positions to unset, to mark ones
-	 that no start_memory/stop_memory has been seen for.  */
+         that no start_memory/stop_memory has been seen for.  */
       let mut apos: *mut *const re_char = regstart.offset (1);
       while apos < best_regstart.offset (1)
 	{
@@ -5540,37 +5660,86 @@ unsafe fn re_match_2_internal (bufp: *mut re_pattern_buffer,
 	  /* The cost of testing 'translate' is comparatively small.  */
 	  if target_multibyte
 	    {
-	    loop
+	    if multibyte && NILP (translate)
 	      {
-		let mut pat_charlen: c_int = 0;
-		let mut buf_charlen: c_int = 0;
-		let mut pat_ch: c_int = 0;
-		let mut buf_ch: c_int = 0;
-
-		PREFETCH! (d = dfail);
-		if goto_fail { break 'cmd; }
-		if multibyte
-		  { pat_ch = string_char_and_length (p, &raw mut pat_charlen); }
-		else
+		while mcnt > 0 && d < dend && *p < 0x80 && *d < 0x80
 		  {
-		    pat_ch = RE_CHAR_TO_MULTIBYTE! (*p as c_int);
-		    pat_charlen = 1;
+		    if *p != *d
+		      {
+			d = dfail;
+			goto_fail = true;
+			break 'cmd;
+		      }
+		    p = p.offset (1);
+		    d = d.offset (1);
+		    mcnt -= 1;
+		    nchars += 1;
 		  }
-		buf_ch = string_char_and_length (d, &raw mut buf_charlen);
-
-		if TRANSLATE! (buf_ch) != pat_ch
+	      }
+	    else if multibyte && !NILP (translate)
+	      {
+		let ascii_tbl = (*XCHAR_TABLE (translate)).ascii;
+		if SUB_CHAR_TABLE_P (ascii_tbl)
 		  {
-		    d = dfail;
-		    goto_fail = true;
-		    break 'cmd;
+		    let ascii_ptr = fam_base (core::ptr::addr_of_mut! ((*XSUB_CHAR_TABLE (ascii_tbl)).contents));
+		    while mcnt > 0 && d < dend && *p < 0x80 && *d < 0x80
+		      {
+			let v = *ascii_ptr.add (*d as usize);
+			let ch = if FIXNATP (v) && (XFIXNAT (v) as u64) <= (MAX_CHAR as u64)
+			  { XFIXNAT (v) as c_int }
+			else if NILP (v)
+			  { break; }
+			else if CHARACTERP (v)
+			  { XFIXNUM (v) as c_int }
+			else
+			  { *d as c_int };
+			if ch != *p as c_int
+			  {
+			    d = dfail;
+			    goto_fail = true;
+			    break 'cmd;
+			  }
+			p = p.offset (1);
+			d = d.offset (1);
+			mcnt -= 1;
+			nchars += 1;
+		      }
 		  }
+	      }
+	    if mcnt > 0
+	      {
+		loop
+		  {
+		    let mut pat_charlen: c_int = 0;
+		    let mut buf_charlen: c_int = 0;
+		    let mut pat_ch: c_int = 0;
+		    let mut buf_ch: c_int = 0;
 
-		p = p.offset (pat_charlen as isize);
-		d = d.offset (buf_charlen as isize);
-		mcnt -= pat_charlen;
-		nchars += 1;
-		if mcnt > 0 { continue; }
-		break;
+		    PREFETCH! (d = dfail);
+		    if goto_fail { break 'cmd; }
+		    if multibyte
+		      { pat_ch = string_char_and_length (p, &raw mut pat_charlen); }
+		    else
+		      {
+			pat_ch = RE_CHAR_TO_MULTIBYTE! (*p as c_int);
+			pat_charlen = 1;
+		      }
+		    buf_ch = string_char_and_length (d, &raw mut buf_charlen);
+
+		    if TRANSLATE! (buf_ch) != pat_ch
+		      {
+			d = dfail;
+			goto_fail = true;
+			break 'cmd;
+		      }
+
+		    p = p.offset (pat_charlen as isize);
+		    d = d.offset (buf_charlen as isize);
+		    mcnt -= pat_charlen;
+		    nchars += 1;
+		    if mcnt > 0 { continue; }
+		    break;
+		  }
 	      }
 	    }
 	  else
@@ -5626,17 +5795,27 @@ unsafe fn re_match_2_internal (bufp: *mut re_pattern_buffer,
 
 	  DEBUG_PRINT! (c"EXECUTING anychar.\n".as_ptr ());
 
-	  PREFETCH! ();
-	  if goto_fail { break 'cmd; }
-	  buf_ch = RE_STRING_CHAR_AND_LENGTH! (d, buf_charlen,
-					       target_multibyte);
-	  buf_ch = TRANSLATE! (buf_ch);
-	  if buf_ch == '\n' as c_int
-	    { goto_fail = true; break 'cmd; }
+	  if NILP (translate) && d < dend && *d < 0x80
+	    {
+	      if *d == b'\n'
+		{ goto_fail = true; break 'cmd; }
+	      d = d.offset (1);
+	      nchars += 1;
+	    }
+	  else
+	    {
+	      PREFETCH! ();
+	      if goto_fail { break 'cmd; }
+	      buf_ch = RE_STRING_CHAR_AND_LENGTH! (d, buf_charlen,
+						   target_multibyte);
+	      buf_ch = TRANSLATE! (buf_ch);
+	      if buf_ch == '\n' as c_int
+		{ goto_fail = true; break 'cmd; }
 
-	  DEBUG_PRINT! (c"  Matched \"%d\".\n".as_ptr (), *d as c_int);
-	  d = d.offset (buf_charlen as isize);
-	  nchars += 1;
+	      DEBUG_PRINT! (c"  Matched \"%d\".\n".as_ptr (), *d as c_int);
+	      d = d.offset (buf_charlen as isize);
+	      nchars += 1;
+	    }
 	}
 
 	charset |
@@ -5648,31 +5827,61 @@ unsafe fn re_match_2_internal (bufp: *mut re_pattern_buffer,
 		       if *p.offset (-1) as re_opcode_t == charset_not
 		       { c"_not".as_ptr () } else { c"".as_ptr () });
 
-	  PREFETCH! ();
-	  if goto_fail { break 'cmd; }
 	  let mut len: c_int = 0;
-	  let corig: c_int = RE_STRING_CHAR_AND_LENGTH! (d, len, target_multibyte);
-	  let mut c: c_int = corig;
-	  if target_multibyte
+	  let corig: c_int;
+	  let mut c: c_int;
+	  if d < dend && *d < 0x80
 	    {
-	      let mut c1: c_int;
-
-	      c = TRANSLATE! (c);
-	      c1 = RE_CHAR_TO_UNIBYTE! (c);
-	      if c1 >= 0
+	      len = 1;
+	      corig = *d as c_int;
+	      c = corig;
+	      if target_multibyte
 		{
-		  unibyte_char = true;
-		  c = c1;
+		  c = TRANSLATE! (corig);
+		  if ASCII_CHAR_P (c as isize)
+		    {
+		      unibyte_char = true;
+		    }
+		  else
+		    {
+		      let c1 = RE_CHAR_TO_UNIBYTE! (c);
+		      if c1 >= 0
+			{
+			  unibyte_char = true;
+			  c = c1;
+			}
+		    }
+		}
+	      else
+		{
+		  let mut c1: c_int = RE_CHAR_TO_MULTIBYTE! (c);
+
+		  if ! CHAR_BYTE8_P (c1)
+		    {
+		      c1 = TRANSLATE! (c1);
+		      c1 = RE_CHAR_TO_UNIBYTE! (c1);
+		      if c1 >= 0
+			{
+			  unibyte_char = true;
+			  c = c1;
+			}
+		    }
+		  else
+		    { unibyte_char = true; }
 		}
 	    }
 	  else
 	    {
-	      let mut c1: c_int = RE_CHAR_TO_MULTIBYTE! (c);
-
-	      if ! CHAR_BYTE8_P (c1)
+	      PREFETCH! ();
+	      if goto_fail { break 'cmd; }
+	      corig = RE_STRING_CHAR_AND_LENGTH! (d, len, target_multibyte);
+	      c = corig;
+	      if target_multibyte
 		{
-		  c1 = TRANSLATE! (c1);
-		  c1 = RE_CHAR_TO_UNIBYTE! (c1);
+		  let mut c1: c_int;
+
+		  c = TRANSLATE! (c);
+		  c1 = RE_CHAR_TO_UNIBYTE! (c);
 		  if c1 >= 0
 		    {
 		      unibyte_char = true;
@@ -5680,7 +5889,22 @@ unsafe fn re_match_2_internal (bufp: *mut re_pattern_buffer,
 		    }
 		}
 	      else
-		{ unibyte_char = true; }
+		{
+		  let mut c1: c_int = RE_CHAR_TO_MULTIBYTE! (c);
+
+		  if ! CHAR_BYTE8_P (c1)
+		    {
+		      c1 = TRANSLATE! (c1);
+		      c1 = RE_CHAR_TO_UNIBYTE! (c1);
+		      if c1 >= 0
+			{
+			  unibyte_char = true;
+			  c = c1;
+			}
+		    }
+		  else
+		    { unibyte_char = true; }
+		}
 	    }
 
 	  p = p.offset (-1);
@@ -5928,19 +6152,51 @@ unsafe fn re_match_2_internal (bufp: *mut re_pattern_buffer,
 	on_failure_jump_memo |
 	on_failure_jump_prememo |
 	on_failure_jump_nomemo => 'cmd: {
+	  let is_memo_op = *p.offset (-1) as re_opcode_t == on_failure_jump_memo;
 	  if MEMOIZE_FAILURES != 0
-	      && *p.offset (-1) as re_opcode_t == on_failure_jump_memo
+	      && is_memo_op
 	      && memo_has_failed_p (&raw const memo_state, bufp, p.offset (-1),
 	                            POINTER_TO_OFFSET! (d) - pos)
 	    {
 	      goto_fail = true;
 	      break 'cmd;
 	    }
+	  let op_start = p.offset (-1);
 	  EXTRACT_NUMBER_AND_INCR! (mcnt, p);
 	  DEBUG_PRINT! (c"EXECUTING on_failure_jump %d (to %p):\n".as_ptr (),
 			mcnt, p.offset (mcnt as isize));
 
-	  PUSH_FAILURE_POINT! (p.offset (-3), d);
+	  // Fused greedy `.*` loop when backtracking without translate across contiguous bytes.
+	  if !is_memo_op
+	      && !trace_enabled
+	      && NILP (translate)
+	      && mcnt == 4
+	      && (p as usize).wrapping_add (4) <= pend as usize
+	      && *p as re_opcode_t == anychar
+	      && *p.offset (1) as re_opcode_t == jump
+	      && extract_number (p.offset (2)) == -7
+	    {
+	      let mut steps_since_quit: usize = 0;
+	      while d < dend && *d != b'\n'
+		{
+		  let b = *d;
+		  let step: isize = if !target_multibyte || b < 0x80 {
+		    1
+		  } else {
+		    BYTES_BY_CHAR_HEAD (b as c_int) as isize
+		  };
+		  PUSH_FAILURE_POINT! (op_start, d);
+		  d = d.offset (step);
+		  nchars += 1;
+		  steps_since_quit += 1;
+		  if (steps_since_quit & 1023) == 0 {
+		    maybe_quit ();
+		  }
+		}
+	      maybe_quit ();
+	    }
+
+	  PUSH_FAILURE_POINT! (op_start, d);
 	}
 
 	/* This operation is used for greedy *.  ...  */
@@ -5985,7 +6241,12 @@ unsafe fn re_match_2_internal (bufp: *mut re_pattern_buffer,
 
 	/* Unconditionally jump (without popping any failure points).  */
 	jump => {
-	  goto_unconditional_jump = true;
+	  maybe_quit ();
+	  EXTRACT_NUMBER_AND_INCR! (mcnt, p);
+	  DEBUG_PRINT! (c"EXECUTING jump %d ".as_ptr (), mcnt);
+	  p = p.offset (mcnt as isize);
+	  DEBUG_PRINT! (c"(to %p).\n".as_ptr (), p);
+	  continue 'matcher;
 	}
 
 	/* Have to succeed matching what follows at least n times.
@@ -6607,11 +6868,14 @@ unsafe fn re_match_2_internal (bufp: *mut re_pattern_buffer,
 
         /* If the regs structure we return has more elements than
            were in the pattern, set the extra elements to -1.  */
+        let rnum: ptrdiff_t = (*regs).num_regs;
+        let rstart: *mut ptrdiff_t = (*regs).start;
+        let rend: *mut ptrdiff_t = (*regs).end;
         let mut reg: ptrdiff_t = num_regs;
-        while reg < (*regs).num_regs
+        while reg < rnum
           {
-            *(*regs).start.offset (reg) = -1;
-            *(*regs).end.offset (reg) = -1;
+            *rstart.offset (reg) = -1;
+            *rend.offset (reg) = -1;
             reg += 1;
           }
       }
@@ -6651,8 +6915,12 @@ unsafe fn re_match_2_internal (bufp: *mut re_pattern_buffer,
                (end1 as isize) - (string2 as isize),
                (end2 as isize) - (string2 as isize));
     }
-  unbind_to (count, Qnil ());
-  SAFE_FREE! (sa_count, sa_mark);
+  if pushed_unwind {
+    unbind_to (count, Qnil ());
+  }
+  if sa_used {
+    SAFE_FREE! (sa_count, sa_mark);
+  }
 
   /* The factor of 50 below is a heuristic that needs to be tuned.
      It means we consider 50 buffer positions examined by this function

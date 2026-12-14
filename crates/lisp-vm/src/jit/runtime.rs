@@ -324,6 +324,8 @@ pub const BUF_OP1_GOTO_CHAR: u64 = 0;
 pub const BUF_OP1_CHAR_AFTER: u64 = 1;
 pub const BUF_OP1_SET_BUFFER: u64 = 2;
 pub const BUF_OP1_INDENT_TO: u64 = 3;
+pub const BUF_OP1_MATCH_BEGINNING: u64 = 4;
+pub const BUF_OP1_MATCH_END: u64 = 5;
 
 #[inline(always)]
 unsafe fn guard_jit_call<F: FnOnce() -> Lisp_Object>(ctx: *mut JitCallCtx, f: F) -> u64 {
@@ -1985,7 +1987,9 @@ unsafe extern "C" fn helper_buffer_op1(ctx: *mut JitCallCtx, op: u64, arg: u64) 
                 BUF_OP1_GOTO_CHAR => crate::common::Fgoto_char(v),
                 BUF_OP1_CHAR_AFTER => crate::common::Fchar_after(v),
                 BUF_OP1_SET_BUFFER => crate::common::Fset_buffer(v),
-                _ => crate::common::Findent_to(v, Qnil()),
+                BUF_OP1_INDENT_TO => crate::common::Findent_to(v, Qnil()),
+                BUF_OP1_MATCH_BEGINNING => crate::common::Fmatch_beginning(v),
+                _ => crate::common::Fmatch_end(v),
             }
         })
     }
@@ -2277,7 +2281,16 @@ pub(crate) unsafe fn invoke_jit_entry_with_state(
         (*fp).saved_fp = saved_fp;
         (*bc).fp = fp as *mut c_void;
 
-        let depth_left = (*max_lisp_eval_depth.as_mut_ptr())
+        if (*jit).cached_qt == 0 {
+            (*jit).cached_qt = Qt() as u64;
+            (*jit).cached_qunbound = Qunbound() as u64;
+            (*jit).cached_lispsym_base = lispsym.as_mut_ptr() as usize;
+            (*jit).cached_debug_on_next_call_ptr = debug_on_next_call.as_ptr();
+            (*jit).cached_symbols_with_pos_ptr = symbols_with_pos_enabled.as_ptr();
+            (*jit).cached_max_lisp_eval_depth_ptr =
+                max_lisp_eval_depth.as_mut_ptr() as *const EMACS_INT;
+        }
+        let depth_left = (*(*jit).cached_max_lisp_eval_depth_ptr)
             .saturating_sub((*ct).m_lisp_eval_depth as EMACS_INT)
             .max(1) as u32;
         let mut ctx = JitCallCtx {
@@ -2289,7 +2302,7 @@ pub(crate) unsafe fn invoke_jit_entry_with_state(
             max_stack: slot_count,
             quit_counter: 1,
             unwind_pending: 0,
-            qt_val: Qt() as u64,
+            qt_val: (*jit).cached_qt,
             depth_left,
             _pad: 0,
             self_entry: entry as usize,
@@ -2297,9 +2310,9 @@ pub(crate) unsafe fn invoke_jit_entry_with_state(
             expected_epoch: (*jit).function_def_epoch,
             epoch_ptr: &raw const (*jit).function_def_epoch,
             call_ics,
-            lispsym_base: lispsym.as_mut_ptr() as usize,
-            qunbound_val: Qunbound() as u64,
-            debug_on_next_call_ptr: debug_on_next_call.as_ptr(),
+            lispsym_base: (*jit).cached_lispsym_base,
+            qunbound_val: (*jit).cached_qunbound,
+            debug_on_next_call_ptr: (*jit).cached_debug_on_next_call_ptr,
             osr_exit_kind: OSR_EXIT_RETURN,
             osr_exit_depth: 0,
             osr_exit_pc: 0,
@@ -2307,7 +2320,7 @@ pub(crate) unsafe fn invoke_jit_entry_with_state(
             bytestr_epoch_ptr: &raw const (*jit).bytestr_mutation_epoch,
             jit_state: jit as *mut c_void,
             ct: ct as *mut c_void,
-            symbols_with_pos_ptr: symbols_with_pos_enabled.as_ptr(),
+            symbols_with_pos_ptr: (*jit).cached_symbols_with_pos_ptr,
         };
 
         let result = entry(&raw mut ctx, frame_base as *const u64, actual_nargs as i64);

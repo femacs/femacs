@@ -198,7 +198,10 @@ fn make_char_unibyte(c: c_int) -> c_int {
     }
 }
 
-fn do_casify_natnum(ctx: &mut CasingContext, obj: Lisp_Object) -> Lisp_Object {
+fn casify_natnum_with<F>(obj: Lisp_Object, casify_fn: F) -> Lisp_Object
+where
+    F: FnOnce(c_int) -> c_int,
+{
     let flagbits: c_int = CHAR_ALT | CHAR_SUPER | CHAR_HYPER | CHAR_SHIFT | CHAR_CTL | CHAR_META;
     let mut ch = XFIXNAT(obj) as c_int;
 
@@ -213,7 +216,7 @@ fn do_casify_natnum(ctx: &mut CasingContext, obj: Lisp_Object) -> Lisp_Object {
     if !multibyte {
         ch = make_char_multibyte(ch);
     }
-    let cased = case_single_character(ctx, ch);
+    let cased = casify_fn(ch);
     if cased == ch {
         return obj;
     }
@@ -224,6 +227,10 @@ fn do_casify_natnum(ctx: &mut CasingContext, obj: Lisp_Object) -> Lisp_Object {
         cased
     };
     make_fixed_natnum(final_cased as EMACS_INT | flags as EMACS_INT)
+}
+
+fn do_casify_natnum(ctx: &mut CasingContext, obj: Lisp_Object) -> Lisp_Object {
+    casify_natnum_with(obj, |ch| case_single_character(ctx, ch))
 }
 
 fn do_casify_multibyte_string(ctx: &mut CasingContext, obj: Lisp_Object) -> Lisp_Object {
@@ -294,6 +301,20 @@ fn do_casify_unibyte_string(ctx: &mut CasingContext, obj: Lisp_Object) -> Lisp_O
 }
 
 pub fn casify_object(flag: CaseAction, obj: Lisp_Object) -> Lisp_Object {
+    if FIXNATP(obj) && (flag == CASE_DOWN || flag == CASE_UP) {
+        let down_tbl = current_buffer_downcase_table();
+        if NILP(char_table_extra_slot_ref(down_tbl, 1)) {
+            Fset_case_table(down_tbl);
+        }
+        return casify_natnum_with(obj, |ch| {
+            if flag == CASE_DOWN {
+                downcase(ch)
+            } else {
+                upcase(ch)
+            }
+        });
+    }
+
     let mut ctx = prepare_casing_context(flag, false);
 
     if FIXNATP(obj) {

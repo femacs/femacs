@@ -361,6 +361,13 @@ unsafe fn compile_pattern (pattern: Lisp_Object, regp: *mut re_registers,   // C
   let mut cp: *mut regexp_cache = std::ptr::null_mut ();
   let mut cpp: *mut *mut regexp_cache;
   let mut lru_nonbusy: *mut *mut regexp_cache;
+  let ws_re = *Vsearch_spaces_regexp.as_mut_ptr ();
+  let pat_chars = SCHARS (pattern);
+  let pat_bytes = SBYTES (pattern);
+  let pat_mb = STRING_MULTIBYTE (pattern);
+  let pat_data = SDATA (pattern) as *const c_void;
+  let cur_cs_unibyte = *charset_unibyte.as_mut_ptr ();
+  let cur_st = BVAR! ((current_buffer! ()), syntax_table_);
 
   cpp = searchbuf_head.as_mut_ptr ();
   lru_nonbusy = std::ptr::null_mut ();
@@ -377,17 +384,21 @@ unsafe fn compile_pattern (pattern: Lisp_Object, regp: *mut re_registers,   // C
       let mut compile_it: bool = NILP ((*cp).regexp);
       if ! compile_it
 	{
-	  if SCHARS ((*cp).regexp) == SCHARS (pattern)
-	      && !(*cp).busy
-	      && STRING_MULTIBYTE ((*cp).regexp) == STRING_MULTIBYTE (pattern)
-	      && !NILP (Fstring_equal ((*cp).regexp, pattern))
+	  let cached_pat = (*cp).regexp;
+	  if !(*cp).busy
 	      && BASE_EQ ((*cp).buf.translate, translate)
 	      && (*cp).posix == posix
+	      && SCHARS (cached_pat) == pat_chars
+	      && STRING_MULTIBYTE (cached_pat) == pat_mb
+	      && (BASE_EQ (cached_pat, pattern)
+		  || (SBYTES (cached_pat) == pat_bytes
+		      && memcmp (SDATA (cached_pat) as *const c_void, pat_data,
+				 pat_bytes as usize) == 0))
 	      && (BASE_EQ ((*cp).syntax_table, Qt ())
-		  || BASE_EQ ((*cp).syntax_table,
-			      BVAR! ((current_buffer! ()), syntax_table_)))
-	      && !NILP (Fequal ((*cp).f_whitespace_regexp, (*Vsearch_spaces_regexp.as_mut_ptr ())))
-	      && (*cp).buf.charset_unibyte == (*charset_unibyte.as_mut_ptr ())
+		  || BASE_EQ ((*cp).syntax_table, cur_st))
+	      && (BASE_EQ ((*cp).f_whitespace_regexp, ws_re)
+		  || !NILP (Fequal ((*cp).f_whitespace_regexp, ws_re)))
+	      && (*cp).buf.charset_unibyte == cur_cs_unibyte
 	    { break 'search; }
 
 	  /* If we're at the end of the cache, compile into the last
@@ -414,9 +425,13 @@ unsafe fn compile_pattern (pattern: Lisp_Object, regp: *mut re_registers,   // C
   /* When we get here, cp (aka *cpp) contains the compiled pattern,
      either because we found it in the cache or because we just compiled it.
      Move it to the front of the queue to mark it as most recently used.  */
-  *cpp = (*cp).next;
-  (*cp).next = (*searchbuf_head.as_mut_ptr ());
-  (*searchbuf_head.as_mut_ptr ()) = cp;
+  let head = *searchbuf_head.as_mut_ptr ();
+  if cp != head
+    {
+      *cpp = (*cp).next;
+      (*cp).next = head;
+      (*searchbuf_head.as_mut_ptr ()) = cp;
+    }
 
   /* Advise the searching functions about the space we have allocated
      for register data.  */
@@ -1373,6 +1388,27 @@ pub fn search_regs_num_regs () -> ptrdiff_t {
   unsafe { search_regs! ().num_regs }
 }
 
+#[inline(always)]
+pub fn search_regs_limit (idx: ptrdiff_t, beginningp: bool) -> Result<Option<ptrdiff_t>, ()> {
+  assert! (idx >= 0);
+  /* SAFETY: reads current thread's `search_regs` once on the owning Lisp thread. */
+  unsafe {
+    let regs: *const re_registers = core::ptr::addr_of! (search_regs! ());
+    let n = (*regs).num_regs;
+    if n <= 0 {
+      return Err (());
+    }
+    if idx >= n {
+      return Ok (None);
+    }
+    let start = *(*regs).start.offset (idx as isize);
+    if start < 0 {
+      return Ok (None);
+    }
+    Ok (Some (if beginningp { start } else { *(*regs).end.offset (idx as isize) }))
+  }
+}
+
 pub fn search_regs_pair (idx: ptrdiff_t) -> (ptrdiff_t, ptrdiff_t) {
   let n = search_regs_num_regs ();
   assert! (0 <= idx && idx < n);
@@ -1550,6 +1586,68 @@ macro_rules! TRANSLATE {                                       // C 1137-1149
 static search_regs_1: VmGlobal<re_registers> = VmGlobal::<re_registers>::new (// C 1155
   re_registers { num_regs: 0, start: std::ptr::null_mut (), end: std::ptr::null_mut () });
 
+#[inline(always)]
+unsafe fn convert_search_regs_to_charpos (regs: *mut re_registers, begv_byte: ptrdiff_t)
+{
+  // SAFETY: Active Lisp thread inside `search_buffer_re`; `regs` points to initialized `search_regs` or `search_regs_1`.
+  unsafe {
+    let nregs = (*regs).num_regs;
+    let starts = (*regs).start;
+    let ends = (*regs).end;
+    if nregs > 0 && *starts.offset (0) >= 0
+      {
+	let s0_byte = *starts.offset (0) + begv_byte;
+	let s0_char = BYTE_TO_CHAR (s0_byte);
+	*starts.offset (0) = s0_char;
+	let e0_byte = *ends.offset (0) + begv_byte;
+	let mut e0_char: ptrdiff_t = if e0_byte == s0_byte { s0_char } else { -1 };
+	let mut i: ptrdiff_t = 1;
+	while i < nregs
+	  {
+	    let s_off = *starts.offset (i as isize);
+	    if s_off >= 0
+	      {
+		let sb = s_off + begv_byte;
+		let sc = if sb == s0_byte
+		  { s0_char }
+		else if sb == e0_byte && e0_char >= 0
+		  { e0_char }
+		else
+		  { BYTE_TO_CHAR (sb) };
+		*starts.offset (i as isize) = sc;
+		let eb = *ends.offset (i as isize) + begv_byte;
+		let ec = if eb == sb
+		  { sc }
+		else if eb == s0_byte
+		  { s0_char }
+		else if eb == e0_byte && e0_char >= 0
+		  { e0_char }
+		else
+		  { BYTE_TO_CHAR (eb) };
+		if eb == e0_byte
+		  { e0_char = ec; }
+		*ends.offset (i as isize) = ec;
+	      }
+	    i += 1;
+	  }
+	*ends.offset (0) = if e0_char >= 0 { e0_char } else { BYTE_TO_CHAR (e0_byte) };
+      }
+    else
+      {
+	let mut i: ptrdiff_t = 0;
+	while i < nregs
+	  {
+	    if *starts.offset (i as isize) >= 0
+	      {
+		*starts.offset (i as isize) = BYTE_TO_CHAR (*starts.offset (i as isize) + begv_byte);
+		*ends.offset (i as isize) = BYTE_TO_CHAR (*ends.offset (i as isize) + begv_byte);
+	      }
+	    i += 1;
+	  }
+      }
+  }
+}
+
 unsafe fn search_buffer_re (string: Lisp_Object, pos: ptrdiff_t, pos_byte: ptrdiff_t,   // C 1157-1296
 			    lim: ptrdiff_t, lim_byte: ptrdiff_t, n: EMACS_INT,
 			    trt: Lisp_Object, inverse_trt: Lisp_Object, posix: bool)
@@ -1600,16 +1698,20 @@ unsafe fn search_buffer_re (string: Lisp_Object, pos: ptrdiff_t, pos_byte: ptrdi
   freeze_buffer_relocation ();
   freeze_pattern (cache_entry);
 
+  let regs_ptr: *mut re_registers =
+    if preserve_match_data { std::ptr::addr_of_mut! (search_regs! ()) } else { search_regs_1.as_mut_ptr () };
+  let begv_byte: ptrdiff_t = BEGV_BYTE! ();
+
   while n < 0
     {
       let mut val: ptrdiff_t;
 
       (*re_match_object.as_mut_ptr ()) = Qnil ();
       val = re_search_2 (bufp, p1 as *const c_char, s1, p2 as *const c_char, s2,
-			 pos_byte - BEGV_BYTE! (), lim_byte - pos_byte,
-			 if preserve_match_data { std::ptr::addr_of_mut! (search_regs! ()) } else { search_regs_1.as_mut_ptr () },
+			 pos_byte - begv_byte, lim_byte - pos_byte,
+			 regs_ptr,
 			 /* Don't allow match past current point */
-			 pos_byte - BEGV_BYTE! ());
+			 pos_byte - begv_byte);
       if val == -2
 	{
 	  unbind_to (count, Qnil ());
@@ -1619,28 +1721,17 @@ unsafe fn search_buffer_re (string: Lisp_Object, pos: ptrdiff_t, pos_byte: ptrdi
 	{
 	  if preserve_match_data
 	    {
-	      pos_byte = *search_regs! ().start.offset (0) + BEGV_BYTE! ();
-	      let mut i: ptrdiff_t = 0;
-	      while i < search_regs! ().num_regs
-		{
-		  if *search_regs! ().start.offset (i as isize) >= 0
-		    {
-		      *search_regs! ().start.offset (i as isize)
-			= BYTE_TO_CHAR (*search_regs! ().start.offset (i as isize) + BEGV_BYTE! ());
-		      *search_regs! ().end.offset (i as isize)
-			= BYTE_TO_CHAR (*search_regs! ().end.offset (i as isize) + BEGV_BYTE! ());
-		    }
-		  i += 1;
-		}
+	      pos_byte = *(*regs_ptr).start.offset (0) + begv_byte;
+	      convert_search_regs_to_charpos (regs_ptr, begv_byte);
 	      XSETBUFFER! (last_thing_searched! (), (current_buffer! ()));
 	      /* Set pos to the new position. */
-	      pos = *search_regs! ().start.offset (0);
+	      pos = *(*regs_ptr).start.offset (0);
 	    }
 	  else
 	    {
-	      pos_byte = *(*search_regs_1.as_mut_ptr ()).start.offset (0) + BEGV_BYTE! ();
+	      pos_byte = *(*regs_ptr).start.offset (0) + begv_byte;
 	      /* Set pos to the new position.  */
-	      pos = BYTE_TO_CHAR (*(*search_regs_1.as_mut_ptr ()).start.offset (0) + BEGV_BYTE! ());
+	      pos = BYTE_TO_CHAR (pos_byte);
 	    }
 	}
       else
@@ -1657,9 +1748,9 @@ unsafe fn search_buffer_re (string: Lisp_Object, pos: ptrdiff_t, pos_byte: ptrdi
 
       (*re_match_object.as_mut_ptr ()) = Qnil ();
       val = re_search_2 (bufp, p1 as *const c_char, s1, p2 as *const c_char, s2,
-			 pos_byte - BEGV_BYTE! (), lim_byte - pos_byte,
-			 if preserve_match_data { std::ptr::addr_of_mut! (search_regs! ()) } else { search_regs_1.as_mut_ptr () },
-			 lim_byte - BEGV_BYTE! ());
+			 pos_byte - begv_byte, lim_byte - pos_byte,
+			 regs_ptr,
+			 lim_byte - begv_byte);
       if val == -2
 	{
 	  unbind_to (count, Qnil ());
@@ -1669,26 +1760,15 @@ unsafe fn search_buffer_re (string: Lisp_Object, pos: ptrdiff_t, pos_byte: ptrdi
 	{
 	  if preserve_match_data
 	    {
-	      pos_byte = *search_regs! ().end.offset (0) + BEGV_BYTE! ();
-	      let mut i: ptrdiff_t = 0;
-	      while i < search_regs! ().num_regs
-		{
-		  if *search_regs! ().start.offset (i as isize) >= 0
-		    {
-		      *search_regs! ().start.offset (i as isize)
-			= BYTE_TO_CHAR (*search_regs! ().start.offset (i as isize) + BEGV_BYTE! ());
-		      *search_regs! ().end.offset (i as isize)
-			= BYTE_TO_CHAR (*search_regs! ().end.offset (i as isize) + BEGV_BYTE! ());
-		    }
-		  i += 1;
-		}
+	      pos_byte = *(*regs_ptr).end.offset (0) + begv_byte;
+	      convert_search_regs_to_charpos (regs_ptr, begv_byte);
 	      XSETBUFFER! (last_thing_searched! (), (current_buffer! ()));
-	      pos = *search_regs! ().end.offset (0);
+	      pos = *(*regs_ptr).end.offset (0);
 	    }
 	  else
 	    {
-	      pos_byte = *(*search_regs_1.as_mut_ptr ()).end.offset (0) + BEGV_BYTE! ();
-	      pos = BYTE_TO_CHAR (*(*search_regs_1.as_mut_ptr ()).end.offset (0) + BEGV_BYTE! ());
+	      pos_byte = *(*regs_ptr).end.offset (0) + begv_byte;
+	      pos = BYTE_TO_CHAR (pos_byte);
 	    }
 	}
       else

@@ -117,18 +117,24 @@ impl Sha256Ctx {
         self.add_length(full_len);
 
         for chunk in bytes[..full_len].chunks_exact(64) {
-            let mut w = [0u32; 64];
-            for (dst, src) in w[..16].iter_mut().zip(chunk.chunks_exact(4)) {
-                *dst = u32::from_be_bytes([src[0], src[1], src[2], src[3]]);
-            }
-            for i in 16..64 {
-                let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
-                let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
-                w[i] = w[i - 16]
-                    .wrapping_add(s0)
-                    .wrapping_add(w[i - 7])
-                    .wrapping_add(s1);
-            }
+            let mut w = [
+                u32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]),
+                u32::from_be_bytes([chunk[4], chunk[5], chunk[6], chunk[7]]),
+                u32::from_be_bytes([chunk[8], chunk[9], chunk[10], chunk[11]]),
+                u32::from_be_bytes([chunk[12], chunk[13], chunk[14], chunk[15]]),
+                u32::from_be_bytes([chunk[16], chunk[17], chunk[18], chunk[19]]),
+                u32::from_be_bytes([chunk[20], chunk[21], chunk[22], chunk[23]]),
+                u32::from_be_bytes([chunk[24], chunk[25], chunk[26], chunk[27]]),
+                u32::from_be_bytes([chunk[28], chunk[29], chunk[30], chunk[31]]),
+                u32::from_be_bytes([chunk[32], chunk[33], chunk[34], chunk[35]]),
+                u32::from_be_bytes([chunk[36], chunk[37], chunk[38], chunk[39]]),
+                u32::from_be_bytes([chunk[40], chunk[41], chunk[42], chunk[43]]),
+                u32::from_be_bytes([chunk[44], chunk[45], chunk[46], chunk[47]]),
+                u32::from_be_bytes([chunk[48], chunk[49], chunk[50], chunk[51]]),
+                u32::from_be_bytes([chunk[52], chunk[53], chunk[54], chunk[55]]),
+                u32::from_be_bytes([chunk[56], chunk[57], chunk[58], chunk[59]]),
+                u32::from_be_bytes([chunk[60], chunk[61], chunk[62], chunk[63]]),
+            ];
 
             let mut a = self.state[0];
             let mut b = self.state[1];
@@ -139,27 +145,85 @@ impl Sha256Ctx {
             let mut g = self.state[6];
             let mut h = self.state[7];
 
-            for i in 0..64 {
-                let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
-                let ch = g ^ (e & (f ^ g));
-                let temp1 = h
-                    .wrapping_add(s1)
-                    .wrapping_add(ch)
-                    .wrapping_add(K256[i])
-                    .wrapping_add(w[i]);
-                let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
-                let maj = (a & b) | (c & (a | b));
-                let temp2 = s0.wrapping_add(maj);
-
-                h = g;
-                g = f;
-                f = e;
-                e = d.wrapping_add(temp1);
-                d = c;
-                c = b;
-                b = a;
-                a = temp1.wrapping_add(temp2);
+            macro_rules! sha256_step {
+                ($a:ident, $b:ident, $c:ident, $d:ident, $e:ident, $f:ident, $g:ident, $h:ident, $k:expr, $wv:expr) => {{
+                    let s1 = $e.rotate_right(6) ^ $e.rotate_right(11) ^ $e.rotate_right(25);
+                    let ch = $g ^ ($e & ($f ^ $g));
+                    let t1 = $h
+                        .wrapping_add(s1)
+                        .wrapping_add(ch)
+                        .wrapping_add($k)
+                        .wrapping_add($wv);
+                    let s0 = $a.rotate_right(2) ^ $a.rotate_right(13) ^ $a.rotate_right(22);
+                    let maj = ($a & $b) | ($c & ($a | $b));
+                    let t2 = s0.wrapping_add(maj);
+                    $d = $d.wrapping_add(t1);
+                    $h = t1.wrapping_add(t2);
+                }};
             }
+
+            macro_rules! sha256_word_next {
+                ($idx:expr) => {{
+                    let x15 = w[($idx + 1) & 15];
+                    let x2 = w[($idx + 14) & 15];
+                    let s0 = x15.rotate_right(7) ^ x15.rotate_right(18) ^ (x15 >> 3);
+                    let s1 = x2.rotate_right(17) ^ x2.rotate_right(19) ^ (x2 >> 10);
+                    let nw = w[$idx & 15]
+                        .wrapping_add(s0)
+                        .wrapping_add(w[($idx + 9) & 15])
+                        .wrapping_add(s1);
+                    w[$idx & 15] = nw;
+                    nw
+                }};
+            }
+
+            // Rounds 0..16 use w[0..16] directly.
+            sha256_step!(a, b, c, d, e, f, g, h, K256[0], w[0]);
+            sha256_step!(h, a, b, c, d, e, f, g, K256[1], w[1]);
+            sha256_step!(g, h, a, b, c, d, e, f, K256[2], w[2]);
+            sha256_step!(f, g, h, a, b, c, d, e, K256[3], w[3]);
+            sha256_step!(e, f, g, h, a, b, c, d, K256[4], w[4]);
+            sha256_step!(d, e, f, g, h, a, b, c, K256[5], w[5]);
+            sha256_step!(c, d, e, f, g, h, a, b, K256[6], w[6]);
+            sha256_step!(b, c, d, e, f, g, h, a, K256[7], w[7]);
+
+            sha256_step!(a, b, c, d, e, f, g, h, K256[8], w[8]);
+            sha256_step!(h, a, b, c, d, e, f, g, K256[9], w[9]);
+            sha256_step!(g, h, a, b, c, d, e, f, K256[10], w[10]);
+            sha256_step!(f, g, h, a, b, c, d, e, K256[11], w[11]);
+            sha256_step!(e, f, g, h, a, b, c, d, K256[12], w[12]);
+            sha256_step!(d, e, f, g, h, a, b, c, K256[13], w[13]);
+            sha256_step!(c, d, e, f, g, h, a, b, K256[14], w[14]);
+            sha256_step!(b, c, d, e, f, g, h, a, K256[15], w[15]);
+
+            macro_rules! sha256_rounds8 {
+                ($base:expr) => {{
+                    let w0 = sha256_word_next!($base);
+                    sha256_step!(a, b, c, d, e, f, g, h, K256[$base], w0);
+                    let w1 = sha256_word_next!($base + 1);
+                    sha256_step!(h, a, b, c, d, e, f, g, K256[$base + 1], w1);
+                    let w2 = sha256_word_next!($base + 2);
+                    sha256_step!(g, h, a, b, c, d, e, f, K256[$base + 2], w2);
+                    let w3 = sha256_word_next!($base + 3);
+                    sha256_step!(f, g, h, a, b, c, d, e, K256[$base + 3], w3);
+                    let w4 = sha256_word_next!($base + 4);
+                    sha256_step!(e, f, g, h, a, b, c, d, K256[$base + 4], w4);
+                    let w5 = sha256_word_next!($base + 5);
+                    sha256_step!(d, e, f, g, h, a, b, c, K256[$base + 5], w5);
+                    let w6 = sha256_word_next!($base + 6);
+                    sha256_step!(c, d, e, f, g, h, a, b, K256[$base + 6], w6);
+                    let w7 = sha256_word_next!($base + 7);
+                    sha256_step!(b, c, d, e, f, g, h, a, K256[$base + 7], w7);
+                }};
+            }
+
+            // Rounds 16..64 unrolled with compile-time literal constants.
+            sha256_rounds8!(16);
+            sha256_rounds8!(24);
+            sha256_rounds8!(32);
+            sha256_rounds8!(40);
+            sha256_rounds8!(48);
+            sha256_rounds8!(56);
 
             self.state[0] = self.state[0].wrapping_add(a);
             self.state[1] = self.state[1].wrapping_add(b);

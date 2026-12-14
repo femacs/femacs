@@ -762,6 +762,9 @@ pub fn eolp() -> Lisp_Object {
 }
 
 pub fn char_after(pos: Lisp_Object) -> Lisp_Object {
+    if FIXNUMP(pos) {
+        return current_buffer_char_after_pos(XFIXNUM(pos) as ptrdiff_t);
+    }
     let begv = current_buffer_begv();
     let zv = current_buffer_zv();
     let begv_byte = current_buffer_begv_byte();

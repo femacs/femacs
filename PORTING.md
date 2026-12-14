@@ -18,6 +18,26 @@
 
 ## 0. 总则
 
+### P-526：正则/Unicode/缓冲/Rope/JSON/JIT 分批热点优化（2026-12-14）
+
+基于 Phase A 基准诊断与热点剖析，围绕 Unicode 折叠正则检索、本地缓冲编辑、JSON 编解码、SHA-256、解释求值及 Cranelift JIT 派发开销实施分批优化，保留 `#![forbid(unsafe_code)]` 安全模块边界（`check-unsafe-boundary.el` 保持 `error_count: 0`）、全套 ERT 与 `A11_ALL_PASS` 语义不变量：
+
+1. **GC、分配器与密码散列（`gc_engine.rs`、`alloc.rs`、`sys/sha256.rs`、`safe_json.rs`）**：
+   - `FxPtrSet::hash_ptr` 引入 64 位位混洗消除 `4K/32K` 对齐块地址哈希碰撞，并将 `verified_static_root_cache` 扩至 16 项；`allocate_vector_from_block` 提前读取 `vector_free_lists` TLS 指针并缓存待释放 `vector_block`（上限 128 块，线程/isolate 退出时统一释放）。
+   - `sys/sha256.rs` 将 SHA-256 压缩改为编译期 64 轮展开与 16 字滚动消息表；`safe_json.rs` 预分配输出容量、引入 `JSON_OUT_SCRATCH`/`JSON_IN_SCRATCH` TLS 复用缓冲、2 位十进制查找表与纯 ASCII `out_string` 直写快路径。
+2. **字符表、Unicode 谓词、Casefiddle 与数字解析（`include/lisp.rs`、`chartab.rs`、`safe_character.rs`、`safe_casefiddle.rs`、`syntax.rs`）**：
+   - 非 ASCII `CHAR_TABLE_REF` 改为内联迭代下钻（命中压缩 `uniprop` 字符串或继承父表时回退 `char_table_ref`），同步将 `sub_char_table_ref` 改为迭代循环；`set_char_table_extras` 在 `BASE_EQ(*slot, val)` 时跳过冗余写入屏障。
+   - `safe_character::{alphabeticp,alphanumericp,graphicp,printablep}_impl` 标为 `#[inline(always)]`；`safe_casefiddle` 为 `FIXNATP` `CASE_DOWN`/`CASE_UP` 增加纯字符快路径跳过 `prepare_casing_context` 与 `SYNTAX`；`RE_SETUP_SYNTAX_TABLE_FOR_OBJECT` 复用 `gl_state` TLS 指针；`string_to_number_after_ws` 为纯十进制短整数增加直算快路径。
+3. **正则、检索、缓冲与 Rope 阈值（`regex-emacs.rs`、`search.rs`、`safe_search.rs`、`include/buffer.rs`、`safe_buffer.rs`、`marker.rs`、`composite.rs`、`editfns.rs`、`rope/mod.rs`）**：
+   - `re_match_2_internal` 改为栈上 400 槽 `init_fail_buf`、34 槽 `inline_regs` 与懒分配 `sa_used`，`re_search_2` 一次置位 `BUFFER_TEXT_INHIBIT_SHRINKING` 并在行首锚定失配时调用 `memchr('\n')` 跳跃，新增非空 `translate` 下的 ASCII `exactn` 与 ASCII `charset` 快路径；`search_command`/`char_after`/`match_limit` 合并多轮 TLS 查找为单次缓冲/寄存器快照（`SearchBufferSnapshot`、`current_buffer_char_after_pos`、`search_regs_limit`）。
+   - `marker.rs` 将字节/字符缓存收拢为单一 `VmGlobal` 并按近锚点向前遍历；`composite.rs`/`editfns.rs` 在 `buffer_intervals` 为空时短路文本属性更新与复制；`rope/mod.rs` 将 `ROPE_DIRECT_BYTES` 调至 `2 MiB`，距 `gpt_byte` `<= 64 KiB` 的就地编辑保留在平铺 gap 缓冲（`>= 16 MiB` 大缓冲仍无条件维持 Rope 权威态）。
+4. **求值器、字节码与 JIT 调度（`eval.rs`、`bytecode.rs`、`jit/{mod,compiler,runtime}.rs`）**：
+   - `try_eval_leaf_fixnum_subr` 区分扁平与两层嵌套求值并保持未知符号/参数类型安全回退；`unbind_to` 内联 `SPECPDL_UNWIND_{PTR,INT,VOID}` 处理；`bytecode.rs` 先判 `CLOSUREP(fun)`、`exec_byte_code` 前置拦截 `JIT_FAST_REJECTED` 并在 `exec_byte_code_inner` 复用 `jit_state` 判断。
+   - 将 `CLOSURE_CACHE_LEN` 设为 256、`ClosureJitFast` 压紧至 32 字节、`closure_meta` 内联进 `IsolateJitState`、`try_execute_closure_fast` 标为 `#[inline(never)]` 缩小解释器热体体积；非循环直通函数仅对 `fixed_arity` 准入自动 Tier-1，`invoke_jit_entry_with_state` 在 isolate 内缓存 `Qt`/`Qunbound`/`lispsym`/标志指针省去每调用 6 次 TLS 访问，并在 JIT 后端下沉 `match-beginning`/`match-end` 指令。
+5. **实测验证**：
+   - 静态与单元门禁：`gc_engine::`（4/4）、`jit::`（14/14）、`sha256`（1/1）、`rope::`（4/4）、`check-unsafe-boundary.el`（0 错误）、`check-own-voice.el`（0 失败）及 `test-phase3-rope-acceptance.el`（`A11_ALL_PASS`：`avx2`、`115.92MB`、`:gap-stale t`、`p50=8.1us`、`100MiB` 检索 `39.841ms`）全部通过；定向 ERT `alloc`/`chartab`/`search`/`regex-emacs`/`data`/`json` 全绿，`editfns`（29/33）与 `casefiddle`（8/12）零新增失败。
+   - 配对基准与 `--jit-only` 门禁（x86-64 同机 `cycles=2`/`n=12` 对照参照与 `P-515`）：`unicode-case-fold-search` `1.039×`（相对 `P-515` `0.717×`）、`regex-anchored` `0.984×`、`regex-sparse-lines` `0.435×`、`buffer-edits` `0.735×`、`buffer-local-edits` `0.421×`、`utf8-edit-save` `0.865×`、`json` `1.032×`、`json-objects` `0.544×`、`mixed-allocation` `0.701×`、`compile` 相对 `P-515` `1.046×`；`--jit-only` 全部通过（`BENCH_JIT_WORKLOADS_PASS`，`sustained-compile` `0.76×`：`570.000 ms` vs `751.702 ms`，`compile=15.931 ms`）。
+
 ### P-525：Cranelift JIT 收益准入、IC/OSR 分层、单次 TLS 新生代分配与 `sustained-compile` 持续编译门禁（2026-12-14）
 
 真实多秒级编译器负载（如持续编译与解释器混合执行）分析显示四项性能瓶颈：自动 Tier-1 接纳了大量无循环直通胶水包装函数导致本机/VM 往返与缓存抖动、调用点缺少针对常用 1 参数纯谓词及固定/变参内联函数的直接旁路与多态 `MEGAMORPHIC` 短路、`ClosureFastMeta` 64 槽缓存存在哈希冲突及 `force_compile_closure`/`exec_byte_code` 对模板或代次不一致状态的处理漏洞、`Fcons` 新生代快路径每单元两次读取 TLS isolate 指针且增量 Major GC 将 Fixnum/`nil`/hash 空槽键误入灰栈。

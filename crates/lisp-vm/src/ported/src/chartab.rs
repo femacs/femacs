@@ -292,8 +292,8 @@ pub type uniprop_encoder_t =
 /* 1 iff TABLE is a uniprop table.  */
 macro_rules! UNIPROP_TABLE_P {
   ($TABLE:expr) =>
-    { (EQ ((*XCHAR_TABLE ($TABLE)).purpose, Qchar_code_property_table ())
-       && CHAR_TABLE_EXTRA_SLOTS (XCHAR_TABLE ($TABLE)) == 5) };
+    { (CHAR_TABLE_EXTRA_SLOTS (XCHAR_TABLE ($TABLE)) == 5
+       && EQ ((*XCHAR_TABLE ($TABLE)).purpose, Qchar_code_property_table ())) };
 }
 
 /* Return a decoder for values in the uniprop table TABLE.  */
@@ -445,20 +445,21 @@ pub extern "C-unwind" fn copy_char_table (table: Lisp_Object) -> Lisp_Object
   }
 }
 
-unsafe fn sub_char_table_ref (table: Lisp_Object, c: c_int, is_uniprop: bool) -> Lisp_Object
+unsafe fn sub_char_table_ref (mut table: Lisp_Object, c: c_int, is_uniprop: bool) -> Lisp_Object
 {
   // SAFETY: low-level VM/OS subsystem boundary; caller upholds active Lisp thread ownership, tagged `Lisp_Object` / buffer pointer validity, and `NonLocalExit` error propagation.
   unsafe {
-  let tbl: *mut Lisp_Sub_Char_Table = XSUB_CHAR_TABLE (table);
-  let mut val: Lisp_Object;
-  let idx: c_int = CHARTAB_IDX! (c, (*tbl).depth, (*tbl).min_char);
-
-  val = FAM_ELEM! ((*tbl).contents, idx);
-  if is_uniprop && UNIPROP_COMPRESSED_FORM_P! (val)
-    { val = uniprop_table_uncompress (table, idx); }
-  if SUB_CHAR_TABLE_P (val)
-    { val = sub_char_table_ref (val, c, is_uniprop); }
-  return val;
+  loop
+    {
+      let tbl: *mut Lisp_Sub_Char_Table = XSUB_CHAR_TABLE (table);
+      let idx: c_int = CHARTAB_IDX! (c, (*tbl).depth, (*tbl).min_char);
+      let mut val: Lisp_Object = FAM_ELEM! ((*tbl).contents, idx);
+      if is_uniprop && UNIPROP_COMPRESSED_FORM_P! (val)
+	{ val = uniprop_table_uncompress (table, idx); }
+      if !SUB_CHAR_TABLE_P (val)
+	{ return val; }
+      table = val;
+    }
 
   }
 }

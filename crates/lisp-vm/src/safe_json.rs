@@ -106,8 +106,123 @@ static JSON_PLAIN_CHAR: [u8; 256] = [
     0, 0, 0, 0, 0, 0, 0, 0,
 ];
 
-struct JsonOut {
+thread_local! {
+    static JSON_OUT_SCRATCH: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
+    static JSON_IN_SCRATCH: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+#[derive(Clone, Copy)]
+enum ScratchSlot {
+    Out,
+    In,
+}
+
+struct ScratchVec {
     buf: Vec<u8>,
+    slot: ScratchSlot,
+}
+
+impl ScratchVec {
+    fn take(slot: ScratchSlot, min_cap: usize) -> Self {
+        let cell = match slot {
+            ScratchSlot::Out => &JSON_OUT_SCRATCH,
+            ScratchSlot::In => &JSON_IN_SCRATCH,
+        };
+        let mut buf = cell
+            .try_with(|c| c.try_borrow_mut().ok().map(|mut v| core::mem::take(&mut *v)))
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        buf.clear();
+        if buf.capacity() < min_cap {
+            buf.reserve(min_cap);
+        }
+        Self { buf, slot }
+    }
+}
+
+impl core::ops::Deref for ScratchVec {
+    type Target = Vec<u8>;
+    #[inline(always)]
+    fn deref(&self) -> &Vec<u8> {
+        &self.buf
+    }
+}
+
+impl core::ops::DerefMut for ScratchVec {
+    #[inline(always)]
+    fn deref_mut(&mut self) -> &mut Vec<u8> {
+        &mut self.buf
+    }
+}
+
+impl Drop for ScratchVec {
+    fn drop(&mut self) {
+        if self.buf.capacity() == 0 || self.buf.capacity() > 2 * 1024 * 1024 {
+            return;
+        }
+        let mut returned = core::mem::take(&mut self.buf);
+        returned.clear();
+        let cell = match self.slot {
+            ScratchSlot::Out => &JSON_OUT_SCRATCH,
+            ScratchSlot::In => &JSON_IN_SCRATCH,
+        };
+        let _ = cell.try_with(|c| {
+            if let Ok(mut guard) = c.try_borrow_mut() {
+                if returned.capacity() > guard.capacity() {
+                    *guard = returned;
+                }
+            }
+        });
+    }
+}
+
+const DEC_DIGITS_LUT: &[u8; 200] = b"\
+0001020304050607080910111213141516171819\
+2021222324252627282930313233343536373839\
+4041424344454647484950515253545556575859\
+6061626364656667686970717273747576777879\
+8081828384858687888990919293949596979899";
+
+#[inline(always)]
+fn append_fixnum_decimal(x: EMACS_INT, buf: &mut Vec<u8>) {
+    if (0..=9).contains(&x) {
+        buf.push(b'0' + x as u8);
+        return;
+    }
+    if (10..=99).contains(&x) {
+        let idx = (x as usize) * 2;
+        buf.extend_from_slice(&DEC_DIGITS_LUT[idx..idx + 2]);
+        return;
+    }
+    let mut mag: u64 = if x < 0 {
+        buf.push(b'-');
+        x.unsigned_abs() as u64
+    } else {
+        x as u64
+    };
+    let mut tmp = [0u8; 20];
+    let mut pos = 20usize;
+    while mag >= 100 {
+        let q = mag / 100;
+        let r = ((mag % 100) as usize) * 2;
+        mag = q;
+        pos -= 2;
+        tmp[pos..pos + 2].copy_from_slice(&DEC_DIGITS_LUT[r..r + 2]);
+    }
+    if mag >= 10 {
+        let r = (mag as usize) * 2;
+        pos -= 2;
+        tmp[pos..pos + 2].copy_from_slice(&DEC_DIGITS_LUT[r..r + 2]);
+    } else {
+        pos -= 1;
+        tmp[pos] = b'0' + (mag as u8);
+    }
+    buf.extend_from_slice(&tmp[pos..]);
+}
+
+struct JsonOut {
+    buf: ScratchVec,
     chars_delta: ptrdiff_t,
     maxdepth: c_int,
     conf: JsonConfiguration,
@@ -125,10 +240,19 @@ impl JsonOut {
         let buf = &mut self.buf;
         let chars_delta = &mut self.chars_delta;
         let ok = with_lisp_string_bytes(str_obj, |bytes, multibyte| -> bool {
-            buf.reserve(bytes.len() + 2);
+            let start = skip.min(bytes.len());
+            let tail = &bytes[start..];
+            if tail.iter().all(|&b| JSON_PLAIN_CHAR[b as usize] != 0) {
+                buf.reserve(tail.len() + 2);
+                buf.push(b'"');
+                buf.extend_from_slice(tail);
+                buf.push(b'"');
+                return true;
+            }
+            buf.reserve(tail.len() + 2);
             buf.push(b'"');
 
-            let mut p = skip.min(bytes.len());
+            let mut p = start;
             let end = bytes.len();
             while p < end {
                 let run = p;
@@ -289,8 +413,9 @@ impl JsonOut {
 
     fn out_array(&mut self, obj: Lisp_Object) {
         self.nest();
-        self.buf.push(b'[');
         let n = ASIZE(obj);
+        self.buf.reserve((n as usize).saturating_mul(4) + 2);
+        self.buf.push(b'[');
         for i in 0..n {
             if i > 0 {
                 self.buf.push(b',');
@@ -316,7 +441,7 @@ impl JsonOut {
         } else if EQ(obj, self.conf.false_object) {
             self.buf.extend_from_slice(b"false");
         } else if FIXNUMP(obj) {
-            fixnum_append_decimal(XFIXNUM(obj), &mut self.buf);
+            append_fixnum_decimal(XFIXNUM(obj), &mut self.buf);
         } else if STRINGP(obj) {
             self.out_string(obj, 0);
         } else if EQ(obj, self.qt_obj) {
@@ -343,8 +468,15 @@ fn serialize_to_out(object: Lisp_Object, kw_args: &[Lisp_Object]) -> JsonOut {
     let mut conf = JsonConfiguration::default();
     json_parse_args(kw_args, &mut conf, false);
 
+    let init_cap = if VECTORP(object) {
+        (ASIZE(object) as usize)
+            .saturating_mul(16)
+            .clamp(64, 1 << 20)
+    } else {
+        256
+    };
     let mut jo = JsonOut {
-        buf: Vec::with_capacity(64),
+        buf: ScratchVec::take(ScratchSlot::Out, init_cap),
         chars_delta: 0,
         maxdepth: 50,
         conf,
@@ -434,7 +566,7 @@ trait JsonSource {
 }
 
 struct SliceSource {
-    bytes: Vec<u8>,
+    bytes: ScratchVec,
     cursor: usize,
     multibyte: bool,
 }
@@ -646,7 +778,8 @@ struct SafeJsonParser<S: JsonSource> {
 
 impl SafeJsonParser<SliceSource> {
     fn from_lisp_string(string: Lisp_Object, conf: JsonConfiguration) -> Self {
-        let bytes = lisp_string_bytes_vec(string);
+        let mut bytes = ScratchVec::take(ScratchSlot::In, SBYTES(string) as usize);
+        copy_lisp_string_bytes_to_vec(string, &mut bytes);
         Self {
             source: SliceSource {
                 bytes,

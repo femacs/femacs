@@ -1562,8 +1562,35 @@ pub fn CHAR_TABLE_REF_ASCII (ct: Lisp_Object, idx: isize) -> Lisp_Object {
 pub fn CHAR_TABLE_REF (ct: Lisp_Object, idx: isize) -> Lisp_Object {
     if ASCII_CHAR_P (idx) {
         CHAR_TABLE_REF_ASCII (ct, idx)
+    } else if idx < 0 || idx > MAX_CHAR as isize {
+        char_table_ref (ct, idx as c_int)
     } else {
-        { char_table_ref (ct, idx as c_int) }
+        const CHARTAB_SHIFT: [u8; 4] = [
+            (CHARTAB_SIZE_BITS_1 + CHARTAB_SIZE_BITS_2 + CHARTAB_SIZE_BITS_3) as u8,
+            (CHARTAB_SIZE_BITS_2 + CHARTAB_SIZE_BITS_3) as u8,
+            CHARTAB_SIZE_BITS_3 as u8,
+            0,
+        ];
+        /* SAFETY: VM GC heap, tagged `Lisp_Object` layout, or conservative stack/alloca boundary; executed on the owning Lisp thread under the VM global lock with valid object/block pointers. */ unsafe {
+            let tbl = XCHAR_TABLE (ct);
+            let maybe_uniprop = CHAR_TABLE_EXTRA_SLOTS (tbl) == 5;
+            let mut val = FAM_ELEM! ((*tbl).contents, idx >> CHARTAB_SHIFT[0]);
+            while SUB_CHAR_TABLE_P (val) {
+                let sub = XSUB_CHAR_TABLE (val);
+                let sub_idx = (idx - (*sub).min_char as isize) >> CHARTAB_SHIFT[(*sub).depth as usize];
+                val = FAM_ELEM! ((*sub).contents, sub_idx);
+                if maybe_uniprop && STRINGP (val) {
+                    return char_table_ref (ct, idx as c_int);
+                }
+            }
+            if NILP (val) {
+                val = (*tbl).defalt;
+                if NILP (val) && CHAR_TABLE_P ((*tbl).parent) {
+                    return char_table_ref ((*tbl).parent, idx as c_int);
+                }
+            }
+            val
+        }
     }
 }
 
@@ -2451,8 +2478,13 @@ pub fn set_char_table_purpose (table: Lisp_Object, val: Lisp_Object) {
 #[inline(always)]
 pub fn set_char_table_extras (table: Lisp_Object, idx: isize, val: Lisp_Object) {
     eassert! (0 <= idx && idx < CHAR_TABLE_EXTRA_SLOTS (XCHAR_TABLE (table)));
-    crate::gc_engine::write_barrier_slot (table, val);
-    /* SAFETY: VM GC heap, tagged `Lisp_Object` layout, or conservative stack/alloca boundary; executed on the owning Lisp thread under the VM global lock with valid object/block pointers. */ unsafe { FAM_ELEM! ((*XCHAR_TABLE (table)).extras, idx) = val }
+    /* SAFETY: VM GC heap, tagged `Lisp_Object` layout, or conservative stack/alloca boundary; executed on the owning Lisp thread under the VM global lock with valid object/block pointers. */ unsafe {
+        let slot = fam_base (core::ptr::addr_of_mut! ((*XCHAR_TABLE (table)).extras)).add (idx as usize);
+        if !BASE_EQ (*slot, val) {
+            crate::gc_engine::write_barrier_slot (table, val);
+            *slot = val;
+        }
+    }
 }
 
 // C defines this INLINE in lisp.h 4078; the mirror had declared it as an external symbol
@@ -7041,6 +7073,27 @@ pub fn string_to_number_after_ws (string: Lisp_Object, base: c_int) -> Lisp_Obje
         let mut p: *const c_char = SSDATA (string);
         while *p == b' ' as c_char || *p == b'\t' as c_char {
             p = p.add (1);
+        }
+        if base == 10 {
+            let b0 = *p as u8;
+            if b0.is_ascii_digit () {
+                let mut q = p;
+                let mut acc: EMACS_INT = 0;
+                let mut digits: usize = 0;
+                while digits < 17 {
+                    let b = *q as u8;
+                    if !b.is_ascii_digit () {
+                        break;
+                    }
+                    acc = acc * 10 + (b - b'0') as EMACS_INT;
+                    q = q.add (1);
+                    digits += 1;
+                }
+                let next = *q as u8;
+                if next != b'.' && next != b'e' && next != b'E' && !next.is_ascii_digit () {
+                    return make_fixnum (acc);
+                }
+            }
         }
         string_to_number (p, base, core::ptr::null_mut ())
     }

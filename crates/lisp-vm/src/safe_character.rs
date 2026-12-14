@@ -14,8 +14,8 @@ fn check_char_table(x: Lisp_Object) {
 #[inline(always)]
 pub fn uniprop_table_p(table: Lisp_Object) -> bool {
     CHAR_TABLE_P(table)
-        && EQ(char_table_purpose_ref(table), Qchar_code_property_table())
         && char_table_extra_slots_count(table) == 5
+        && EQ(char_table_purpose_ref(table), Qchar_code_property_table())
 }
 
 /// A minimal host can boot before the Unicode category table is installed.
@@ -233,6 +233,7 @@ pub fn get_byte(position: Lisp_Object, string: Lisp_Object) -> Lisp_Object {
     make_fixnum(out as EMACS_INT)
 }
 
+#[inline(always)]
 pub fn alphabeticp_impl(c: c_int) -> bool {
     let Some(gen_cat) = unicode_general_category(c) else {
         return false;
@@ -248,6 +249,7 @@ pub fn alphabeticp_impl(c: c_int) -> bool {
         || gen_cat == UNICODE_CATEGORY_Nl as EMACS_INT
 }
 
+#[inline(always)]
 pub fn alphanumericp_impl(c: c_int) -> bool {
     let Some(gen_cat) = unicode_general_category(c) else {
         return false;
@@ -264,6 +266,7 @@ pub fn alphanumericp_impl(c: c_int) -> bool {
         || gen_cat == UNICODE_CATEGORY_Nd as EMACS_INT
 }
 
+#[inline(always)]
 pub fn graphicp_impl(c: c_int) -> bool {
     let Some(gen_cat) = unicode_general_category(c) else {
         return false;
@@ -276,6 +279,7 @@ pub fn graphicp_impl(c: c_int) -> bool {
         || gen_cat == UNICODE_CATEGORY_Cn as EMACS_INT)
 }
 
+#[inline(always)]
 pub fn printablep_impl(c: c_int) -> bool {
     let Some(gen_cat) = unicode_general_category(c) else {
         return false;

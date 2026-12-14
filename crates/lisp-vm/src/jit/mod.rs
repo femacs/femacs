@@ -95,7 +95,7 @@ pub(crate) const JIT_FAST_REJECTED: u8 = 1;
 pub(crate) const JIT_FAST_COMPILED: u8 = 2;
 pub(crate) const JIT_FAST_COUNTING: u8 = 3;
 
-pub(crate) const CLOSURE_CACHE_LEN: usize = 512;
+pub(crate) const CLOSURE_CACHE_LEN: usize = 256;
 pub(crate) const CLOSURE_CACHE_MASK: usize = CLOSURE_CACHE_LEN - 1;
 
 #[inline(always)]
@@ -103,20 +103,21 @@ pub(crate) fn closure_cache_index(fun: Lisp_Object) -> usize {
     (((fun as usize) >> 4) ^ ((fun as usize) >> 13)) & CLOSURE_CACHE_MASK
 }
 
-/// Direct-mapped 64-byte per-slot JIT state aligned with `closure_meta[cm_idx]`.
-#[repr(C, align(64))]
+/// Direct-mapped 32-byte per-slot JIT state aligned with `closure_meta[cm_idx]`.
+#[repr(C, align(32))]
 #[derive(Clone, Copy)]
 pub(crate) struct ClosureJitFast {
     pub full_entry: *const u8,
     pub leaf_entry: *const u8,
     pub call_ics: *mut c_void,
-    pub max_stack: usize,
-    pub count: u32,
-    pub code_len: u32,
+    pub max_stack: u16,
+    pub count: u16,
+    pub code_len: u16,
     pub status: u8,
+    pub _pad: u8,
 }
 
-const _: () = core::assert!(core::mem::size_of::<ClosureJitFast>() == 64);
+const _: () = core::assert!(core::mem::size_of::<ClosureJitFast>() == 32);
 
 impl ClosureJitFast {
     pub(crate) const EMPTY: Self = Self {
@@ -127,6 +128,7 @@ impl ClosureJitFast {
         count: 0,
         code_len: 0,
         status: JIT_FAST_UNKNOWN,
+        _pad: 0,
     };
 }
 
@@ -1215,7 +1217,13 @@ pub(crate) struct IsolateJitState {
     pub(crate) osr_hits: u64,
     pub(crate) ic_misses: u64,
     pub(crate) active_jit_frames: u32,
-    pub(crate) closure_meta: Box<[ClosureFastMeta; CLOSURE_CACHE_LEN]>,
+    pub(crate) cached_qt: u64,
+    pub(crate) cached_qunbound: u64,
+    pub(crate) cached_lispsym_base: usize,
+    pub(crate) cached_debug_on_next_call_ptr: *const bool,
+    pub(crate) cached_symbols_with_pos_ptr: *const bool,
+    pub(crate) cached_max_lisp_eval_depth_ptr: *const EMACS_INT,
+    pub(crate) closure_meta: [ClosureFastMeta; CLOSURE_CACHE_LEN],
     pub(crate) closure_jit: Box<[ClosureJitFast; CLOSURE_CACHE_LEN]>,
     #[cfg(feature = "cranelift_jit")]
     pub(crate) slab: mem::JitCodeSlab,
@@ -1266,7 +1274,13 @@ impl IsolateJitState {
             osr_hits: 0,
             ic_misses: 0,
             active_jit_frames: 0,
-            closure_meta: Box::new([ClosureFastMeta::EMPTY; CLOSURE_CACHE_LEN]),
+            cached_qt: 0,
+            cached_qunbound: 0,
+            cached_lispsym_base: 0,
+            cached_debug_on_next_call_ptr: core::ptr::null(),
+            cached_symbols_with_pos_ptr: core::ptr::null(),
+            cached_max_lisp_eval_depth_ptr: core::ptr::null(),
+            closure_meta: [ClosureFastMeta::EMPTY; CLOSURE_CACHE_LEN],
             closure_jit: Box::new([ClosureJitFast::EMPTY; CLOSURE_CACHE_LEN]),
             #[cfg(feature = "cranelift_jit")]
             slab: mem::JitCodeSlab::new(),
@@ -1313,6 +1327,7 @@ impl IsolateJitState {
 
     /// Idempotently tear down compiled caches, ICs, and mapped executable W^X slabs.
     pub(crate) fn teardown(&mut self) {
+        self.cached_qt = 0;
         self.closure_meta.fill(ClosureFastMeta::EMPTY);
         self.closure_jit.fill(ClosureJitFast::EMPTY);
         self.cached_bytecode_strings.clear();
@@ -1663,7 +1678,7 @@ fn hot_threshold_for_len(jit: &IsolateJitState, code_len: usize) -> u64 {
 }
 
 /// Zero-TLS Tier-1 lookup & dispatch using caller's pre-verified `ClosureFastMeta[cm_idx]`.
-#[inline(always)]
+#[inline(never)]
 pub(crate) unsafe fn try_execute_closure_fast(
     jit: *mut IsolateJitState,
     cm_idx: usize,
@@ -1713,7 +1728,7 @@ pub(crate) unsafe fn try_execute_closure_fast(
                     }
                     let full_entry = cj.full_entry;
                     let call_ics = cj.call_ics as *mut runtime::JitCallSiteIc;
-                    let max_stack = cj.max_stack.max(caller_max_stack);
+                    let max_stack = (cj.max_stack as usize).max(caller_max_stack);
                     state.hits = state.hits.saturating_add(1);
                     let entry: JitEntryFn = core::mem::transmute(full_entry);
                     Some(runtime::invoke_jit_entry_with_state(
@@ -1880,10 +1895,11 @@ unsafe fn try_execute_closure_with_state(
                             full_entry: hit_full,
                             leaf_entry: hit_leaf,
                             call_ics: hit_ics as *mut c_void,
-                            max_stack: hit_max_stack,
+                            max_stack: u16::try_from(hit_max_stack).unwrap_or(u16::MAX),
                             count: 0,
-                            code_len: code_len as u32,
+                            code_len: code_len.min(u16::MAX as usize) as u16,
                             status: JIT_FAST_COMPILED,
+                            _pad: 0,
                         };
                     }
                 }
@@ -1904,8 +1920,8 @@ unsafe fn try_execute_closure_with_state(
                     if !need_compile {
                         if let Some(cm_idx) = cm_idx_opt {
                             let cj = &mut jit.closure_jit[cm_idx];
-                            cj.count = next as u32;
-                            cj.code_len = code_len as u32;
+                            cj.count = u16::try_from(next).unwrap_or(u16::MAX);
+                            cj.code_len = code_len.min(u16::MAX as usize) as u16;
                             cj.status = JIT_FAST_COUNTING;
                         }
                         return None;
@@ -1943,8 +1959,8 @@ unsafe fn try_execute_closure_with_state(
                             }
                             DispatchSlotState::Counting(c) => {
                                 let cj = &mut jit.closure_jit[cm_idx];
-                                cj.count = c as u32;
-                                cj.code_len = code_len as u32;
+                                cj.count = u16::try_from(c).unwrap_or(u16::MAX);
+                                cj.code_len = code_len.min(u16::MAX as usize) as u16;
                                 cj.status = JIT_FAST_COUNTING;
                             }
                             _ => {}
@@ -1962,10 +1978,11 @@ unsafe fn try_execute_closure_with_state(
                     full_entry: hit_full,
                     leaf_entry: hit_leaf,
                     call_ics: hit_ics as *mut c_void,
-                    max_stack: hit_max_stack,
+                    max_stack: u16::try_from(hit_max_stack).unwrap_or(u16::MAX),
                     count: 0,
-                    code_len: code_len as u32,
+                    code_len: code_len.min(u16::MAX as usize) as u16,
                     status: JIT_FAST_COMPILED,
+                    _pad: 0,
                 };
             }
         }
@@ -2431,7 +2448,7 @@ unsafe fn compile_and_insert(
         );
         let profitable = if code_slice.len() > 512 {
             false
-        } else if non_inline_calls == 0 && code_slice.len() <= 256 {
+        } else if fixed_arity && non_inline_calls == 0 && code_slice.len() <= 256 {
             true
         } else if calls_self && code_slice.len() <= 256 && non_inline_calls <= 2 {
             true
@@ -2738,10 +2755,11 @@ pub unsafe fn force_compile_closure(fun: Lisp_Object, sym_hint: Option<Lisp_Obje
                     full_entry: exec_ptr,
                     leaf_entry: leaf_ptr,
                     call_ics: call_ics_ptr,
-                    max_stack,
+                    max_stack: u16::try_from(max_stack).unwrap_or(u16::MAX),
                     count: 0,
-                    code_len: code_len as u32,
+                    code_len: code_len.min(u16::MAX as usize) as u16,
                     status: JIT_FAST_COMPILED,
+                    _pad: 0,
                 };
             }
             let target_bytestr = bytestr as usize;
@@ -2973,6 +2991,9 @@ DEFUN!(
             let jit = &mut *current_jit_ptr();
             let prev = jit.enabled;
             jit.enabled = !NILP(enabled);
+            if !prev && jit.enabled {
+                jit.closure_jit.fill(ClosureJitFast::EMPTY);
+            }
             prev
         };
         if prev { Qt() } else { Qnil() }

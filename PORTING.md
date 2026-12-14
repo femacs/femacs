@@ -18,6 +18,16 @@
 
 ## 0. 总则
 
+### P-527：OSR 局部循环收益判定、缓冲 charset 读取、线程 CPU 编译预算与全链路验收（2026-12-14）
+
+- **提交链**：`1bb7cb66`（P-526 热点批）→ `e491f55d`（tooling-inventory 与 SAFETY 刷新）→ `a99f5e90`（`jit: scope OSR profitability to loop body, clear stale budget debt, and unlock WarmLockGuard`）→ `c053c536`（`charset: buffer map file reads instead of per-byte FFI getc`）→ `58db56f5`（`jit: charge automatic compile budget by thread CPU time and widen OSR burst`）→ `2087ab3b`（`tools: avoid greedy hex escape in test-macos-delivery C-s fixture`）。
+- **核心改动**：
+  1. `crates/lisp-vm/src/jit/mod.rs`：将 `IsolateJitState::new()` 的 `loop_compile_budget` 从 `AutomaticCompileBudget::new(4, 96)` 调宽至 `AutomaticCompileBudget::new(12, 96)`；新增 `current_thread_cpu_time()`（macOS 使用 `CLOCK_THREAD_CPUTIME_ID = 16`、Linux 使用 `3`，经由 `crate::u_lib_gettime::clock_gettime` 与 `crate::sys_common::timespec`）和 `CompileTimer`，使自动 JIT 编译预算按线程 CPU 时间扣费并用墙钟经过时间夹紧，避免高宿主负载下因调度抢占误判突耗尽；扩展 `automatic_call_debt_leaves_loop_credit_available` 单测覆盖 6 ms 突发保持与时钟单调性断言。
+  2. `tools/test-macos-delivery.el` 与 `maintenance/tooling-inventory.json`：修正第 41 行 Python-to-Elisp 字面量转义缺陷（原 `"\x13delta\r"` 将 `\x13de` 贪婪解析为 `U+13DE`，改为 `(concat "\x13" "delta\r")`）并同步清单摘要（`13360` 字节、`sha256: 0f373baa71dc832e6a0127abb9e1421d40e1ff4a530c231742cff53d69ca7cc1`）。
+- **验收与限制裁定**：
+  - `58db56f5` 上 JIT 定向、VM 全量对比参照 `32.0.50`、下游 Eliscript (`9edb662f`) 两轮 seed 与全量 `bootstrap-release verify-bootstrap`、macOS 交付 `26/26` 及 Mach-O/签名静态审计全部通过；本机已安装 `/usr/local/bin/{elisp,femacs,fe}` 与 `/Applications/Fe.app` 并完成实测（`elisp` 按设计保持 `emacs-repository-version` 为 `nil` 与独立 `.pdmp` 缓存键；终端与 GUI 入口内嵌 `58db56f57df8260333b04a7344896dd773a805b7`）。
+  - 物理 Apple Silicon (`arm64`) 真机实测仍受限于无可用实体机而记为待测；正式对外发版标签与发布通道继续按指令暂缓，先送独立复核。
+
 ### P-526：正则/Unicode/缓冲/Rope/JSON/JIT 分批热点优化（2026-12-14）
 
 基于 Phase A 基准诊断与热点剖析，围绕 Unicode 折叠正则检索、本地缓冲编辑、JSON 编解码、SHA-256、解释求值及 Cranelift JIT 派发开销实施分批优化，保留 `#![forbid(unsafe_code)]` 安全模块边界（`check-unsafe-boundary.el` 保持 `error_count: 0`）、全套 ERT 与 `A11_ALL_PASS` 语义不变量：

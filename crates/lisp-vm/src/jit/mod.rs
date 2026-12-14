@@ -265,6 +265,58 @@ impl AutomaticCompileBudget {
 }
 
 #[cfg(feature = "cranelift_jit")]
+fn current_thread_cpu_time() -> Option<Duration> {
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    {
+        #[cfg(target_os = "macos")]
+        const CLOCK_THREAD_CPUTIME_ID: core::ffi::c_int = 16;
+        #[cfg(target_os = "linux")]
+        const CLOCK_THREAD_CPUTIME_ID: core::ffi::c_int = 3;
+
+        let mut ts = crate::sys_common::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        // SAFETY: `ts` is a valid stack-allocated `timespec` out-parameter for POSIX `clock_gettime`.
+        let rc = unsafe { crate::u_lib_gettime::clock_gettime(CLOCK_THREAD_CPUTIME_ID, &mut ts) };
+        if rc == 0 && ts.tv_sec >= 0 && ts.tv_nsec >= 0 {
+            return Some(Duration::new(ts.tv_sec as u64, ts.tv_nsec as u32));
+        }
+        None
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        None
+    }
+}
+
+#[cfg(feature = "cranelift_jit")]
+#[derive(Clone, Copy)]
+struct CompileTimer {
+    wall: Instant,
+    cpu: Option<Duration>,
+}
+
+#[cfg(feature = "cranelift_jit")]
+impl CompileTimer {
+    fn from_wall(wall: Instant) -> Self {
+        Self {
+            wall,
+            cpu: current_thread_cpu_time(),
+        }
+    }
+
+    fn elapsed_charge(self) -> Duration {
+        let wall = self.wall.elapsed();
+        if let (Some(start_cpu), Some(end_cpu)) = (self.cpu, current_thread_cpu_time()) {
+            end_cpu.saturating_sub(start_cpu).min(wall)
+        } else {
+            wall
+        }
+    }
+}
+
+#[cfg(feature = "cranelift_jit")]
 #[inline(always)]
 fn mix_ptr3(a: usize, b: usize, c: usize) -> usize {
     let mut h = (a as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
@@ -1251,7 +1303,7 @@ impl IsolateJitState {
             #[cfg(feature = "cranelift_jit")]
             call_compile_budget: AutomaticCompileBudget::new(4, 64),
             #[cfg(feature = "cranelift_jit")]
-            loop_compile_budget: AutomaticCompileBudget::new(4, 96),
+            loop_compile_budget: AutomaticCompileBudget::new(12, 96),
             hits: 0,
             compiles: 0,
             bailouts: 0,
@@ -1301,11 +1353,13 @@ impl IsolateJitState {
     }
 
     #[cfg(feature = "cranelift_jit")]
-    fn start_automatic_compile(&mut self, kind: AutomaticCompileKind) -> Option<Instant> {
+    fn start_automatic_compile(&mut self, kind: AutomaticCompileKind) -> Option<CompileTimer> {
         if self.threshold_override.is_some() {
-            return Some(Instant::now());
+            return Some(CompileTimer::from_wall(Instant::now()));
         }
-        self.automatic_compile_budget(kind).start()
+        self.automatic_compile_budget(kind)
+            .start()
+            .map(CompileTimer::from_wall)
     }
 
     #[cfg(feature = "cranelift_jit")]
@@ -2118,9 +2172,9 @@ pub(crate) unsafe fn lookup_or_compile_dyn_leaf_for_ic(
             Qt() as u64,
             Some(arg_sym as u64),
         );
-        let elapsed = t0.elapsed();
+        let elapsed = t0.elapsed_charge();
         let jit = &mut *current_jit_ptr();
-        jit.record_automatic_compile(AutomaticCompileKind::Call, t0, elapsed);
+        jit.record_automatic_compile(AutomaticCompileKind::Call, t0.wall, elapsed);
         jit.register_bytecode_string(bytestr);
         match res {
             Ok(Some((leaf_code, leaf_shape, leaf_param, dyn_sym_cidx))) => {
@@ -2297,9 +2351,9 @@ pub unsafe fn try_execute_osr(
                     entry_depth,
                     max_stack,
                 );
-                let elapsed = t0.elapsed();
+                let elapsed = t0.elapsed_charge();
                 let jit = &mut *current_jit_ptr();
-                jit.record_automatic_compile(AutomaticCompileKind::Loop, t0, elapsed);
+                jit.record_automatic_compile(AutomaticCompileKind::Loop, t0.wall, elapsed);
                 jit.register_bytecode_string(bytestr);
                 let artifact = match res {
                     Ok(art) => art,
@@ -2512,11 +2566,11 @@ unsafe fn compile_and_insert(
         true,
         None,
     );
-    let elapsed = t0.elapsed();
+    let elapsed = t0.elapsed_charge();
 
     // SAFETY: Owning Lisp thread holds exclusive access to the active isolate's JIT state; no other borrow is live here.
     let jit = unsafe { &mut *jit_ptr };
-    jit.record_automatic_compile(compile_kind, t0, elapsed);
+    jit.record_automatic_compile(compile_kind, t0.wall, elapsed);
     jit.register_bytecode_string(bytestr);
 
     let artifact = match res {
@@ -3219,6 +3273,14 @@ mod tests {
         assert!(state.start_automatic_compile(AutomaticCompileKind::Call).is_none());
         assert!(state.start_automatic_compile(AutomaticCompileKind::Loop).is_some());
 
+        let loop_burst_start = Instant::now();
+        state.record_automatic_compile(
+            AutomaticCompileKind::Loop,
+            loop_burst_start,
+            Duration::from_millis(6),
+        );
+        assert!(state.start_automatic_compile(AutomaticCompileKind::Loop).is_some());
+
         state.record_automatic_compile(AutomaticCompileKind::Loop, start, charge);
         assert!(state.start_automatic_compile(AutomaticCompileKind::Loop).is_none());
         state.teardown();
@@ -3230,6 +3292,13 @@ mod tests {
         assert!(state.start_automatic_compile(AutomaticCompileKind::TinyLeaf).is_none());
         state.tiny_leaf_budget.debt_until = Some(Instant::now());
         assert!(state.start_automatic_compile(AutomaticCompileKind::TinyLeaf).is_some());
+
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        {
+            let t1 = current_thread_cpu_time().expect("thread cpu time");
+            let t2 = current_thread_cpu_time().expect("thread cpu time");
+            assert!(t2 >= t1);
+        }
     }
 
     #[cfg(feature = "cranelift_jit")]

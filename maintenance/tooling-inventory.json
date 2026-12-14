@@ -6674,7 +6674,7 @@
       "uncertainty": null
     },
     {
-      "bytes": 13348,
+      "bytes": 13360,
       "decision": "retain",
       "family": "test",
       "path": "tools/test-macos-delivery.el",
@@ -6692,7 +6692,7 @@
       ],
       "reason": "owned pure-Elisp / static tooling input; explicit reader retained",
       "replacement": null,
-      "sha256": "72fd92538f4168b46cc8a5f2b4cdfdc6028743a472f8db326f27e16a3fbecef9",
+      "sha256": "0f373baa71dc832e6a0127abb9e1421d40e1ff4a530c231742cff53d69ca7cc1",
       "uncertainty": null
     },
     {

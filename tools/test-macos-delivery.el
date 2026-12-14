@@ -38,7 +38,7 @@
    (list "C-k" "\x0b" 7 7 "alpha \ngamma delta\n")
    (list "C-k-C-y" "\x0b\x19" 7 11 test-macos-delivery-seed)
    (list "C-g-recover" "\x18\x07\x01" 7 1 test-macos-delivery-seed)
-   (list "C-s" "\x13delta\r" 7 23 test-macos-delivery-seed)
+   (list "C-s" (concat "\x13" "delta\r") 7 23 test-macos-delivery-seed)
    (list "mark-copy-yank" "\x00\x06\ew\x19" 7 9 "alpha bbeta\ngamma delta\n")
    (list "mark-cut" "\x00\x06\x17" 7 7 "alpha eta\ngamma delta\n")
    (list "undo" "Z\x1f" 7 7 test-macos-delivery-seed)))

@@ -2438,6 +2438,7 @@ unsafe fn compile_and_insert(
     };
     // Automatic cost-benefit admission: skip large/call-heavy/straight-line glue before spending budget.
     // Explicit `force_compile_closure` and `FEMACS_JIT_THRESHOLD=...` always bypass this check.
+    // SAFETY: Active Lisp thread exclusively owns `jit_ptr` and `constants_slice` points to live Lisp constants.
     if unsafe { (*jit_ptr).threshold_override.is_none() } {
         let (bw_buf, bw_len) = unsafe { collect_bitwise_syms(constants_slice) };
         let (has_loop, _call_count, non_inline_calls, calls_self) = compiler::analyze_profitability(

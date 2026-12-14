@@ -3213,12 +3213,18 @@ pub fn current_buffer_finish_search (np: ptrdiff_t, np_byte: ptrdiff_t, snap: &S
     let cb = /* SAFETY: reads active `current_buffer` pointer. */ unsafe { current_buffer! () };
     assert! (!cb.is_null ());
     eassert! (BUF_BEGV (cb) <= np && np <= BUF_ZV (cb));
-    /* SAFETY: `cb` verified non-null live buffer. */
-    let reuse_byte = np_byte > 0
+    let reuse_byte = if np_byte > 0
         && snap.zv != snap.zv_byte
         && BASE_EQ (make_lisp_ptr (cb as *mut c_void, Lisp_Type::Lisp_Vectorlike), snap.buffer)
-        && unsafe { (*(*cb).text).chars_modiff as EMACS_INT } == snap.chars_modiff
-        && unsafe { !NILP (BVAR! (cb, enable_multibyte_characters_)) } == snap.multibyte;
+    {
+        // SAFETY: `cb` verified non-null live buffer with initialized `text`.
+        unsafe {
+            ((*(*cb).text).chars_modiff as EMACS_INT) == snap.chars_modiff
+                && !NILP (BVAR! (cb, enable_multibyte_characters_)) == snap.multibyte
+        }
+    } else {
+        false
+    };
     if reuse_byte {
         SET_PT_BOTH (np, np_byte);
     } else {

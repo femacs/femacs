@@ -220,7 +220,7 @@ fn abi_key_does_not_hash_itself() {
 fn owned_repo(name: &str) -> PathBuf {
     use std::sync::atomic::{AtomicU64, Ordering};
     static SEQUENCE: AtomicU64 = AtomicU64::new(0);
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap()
+    let root = crate::repo_root()
         .join("build/acceptance/runtime-build-contracts")
         .join(format!("{name}-{}-{}", std::process::id(), SEQUENCE.fetch_add(1, Ordering::Relaxed)));
     std::fs::create_dir_all(root.join("build/runtime")).unwrap();

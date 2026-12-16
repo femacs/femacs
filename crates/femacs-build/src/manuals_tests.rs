@@ -29,8 +29,8 @@ fn scratch() -> Scratch {
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../build/manuals-review")
+    let path = crate::repo_root()
+        .join("build/manuals-review")
         .join(format!(
             "{}-{nanos}-{}",
             std::process::id(),

@@ -22,7 +22,7 @@ fn parse(text: &str) -> Result<Vec<String>, String> {
             Some("c") => path.with_extension("rs").to_string_lossy().to_string(),
             _ => return Err(format!("not a C/Rust translation unit: {line}")),
         };
-        let repo = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let repo = crate::repo_root();
         let exists = repo.join(&unit).is_file()
             || repo.join("crates/lisp-vm/src/ported").join(&unit).is_file();
         if !exists || !seen.insert(unit.clone()) {

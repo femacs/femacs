@@ -148,10 +148,7 @@ pub(crate) fn inventory() -> Vec<ProbeSpec> {
     ]
 }
 fn source_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .expect("workspace")
-        .to_owned()
+    crate::repo_root()
 }
 fn step(repo: &Path, id: &str, program: impl Into<OsString>, args: Vec<OsString>) -> StepPlan {
     StepPlan {

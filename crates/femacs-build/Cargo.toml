@@ -7,8 +7,8 @@ license.workspace = true
 # Explicit small serialization/hash dependencies; all product inputs remain owned.
 # Cargo.lock fixes dependency versions for repeatable tool builds.
 [dependencies]
-fe-packaging = { path = "../packaging" }
-lisp = { path = "../crates/lisp", default-features = false }
+fe-packaging = { path = "../fe-packaging" }
+lisp = { path = "../lisp", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"

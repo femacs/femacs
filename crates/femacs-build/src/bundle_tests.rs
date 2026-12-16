@@ -12,10 +12,7 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 fn repo() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .expect("femacs-build lives under the repository root")
-        .to_path_buf()
+    crate::repo_root()
 }
 
 fn tag() -> String {

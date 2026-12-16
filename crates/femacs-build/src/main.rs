@@ -101,8 +101,16 @@ fn set_profile_env (cmd: &mut Command, role: &str)
 /// lookup and the whole-tree walks have to cover all of them.
 const UNIT_DIRS: &[&str] = &["src", "lib", "lib-src", "lwlib", "oldXMenu", "exec", "nt", "msdos"];
 
+pub(crate) fn repo_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(Path::parent)
+        .expect("crates/femacs-build lives two levels under the repository root")
+        .to_path_buf()
+}
+
 fn main() {
-    std::env::set_current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap()).expect("workspace root");
+    std::env::set_current_dir(repo_root()).expect("workspace root");
     let args: Vec<String> = std::env::args().skip(1).collect();
     let cmd = args.first().map(String::as_str).unwrap_or("help");
     let code = match cmd {

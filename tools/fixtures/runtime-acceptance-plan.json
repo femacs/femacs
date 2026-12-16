@@ -20,7 +20,7 @@
     {
       "id": "configuration-and-ownership",
       "kind": "unit",
-      "sources": ["femacs-build/src/runtime_tests.rs"],
+      "sources": ["crates/femacs-build/src/runtime_tests.rs"],
       "requires": ["exact-config-digest", "conflict-rejection", "private-abi-key", "variant-isolation"],
       "expected": "All declared cases, zero skips/errors; no source/environment mutation"
     },

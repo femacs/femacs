@@ -25,12 +25,7 @@ pub(crate) struct Published {
 }
 
 fn publication_path(path: &Path) -> Result<PathBuf, String> {
-    let repo = fs::canonicalize(
-        Path::new(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .ok_or("missing repository")?,
-    )
-    .map_err(|e| e.to_string())?;
+    let repo = fs::canonicalize(crate::repo_root()).map_err(|e| e.to_string())?;
     let actual = crate::tooling::resolved_output(path)?;
     if ![repo.join("build"), repo.join("dist")]
         .iter()
@@ -146,9 +141,7 @@ mod tests {
     struct Fixture(PathBuf);
     impl Fixture {
         fn new() -> Self {
-            let p = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                .parent()
-                .unwrap()
+            let p = crate::repo_root()
                 .join("build/bundle-tests")
                 .join(format!(
                     "{}-{}",

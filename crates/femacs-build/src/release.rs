@@ -62,9 +62,9 @@ pub(crate) const PUBLISH_CRATES: &[PublishCrate] = &[
     },
     PublishCrate {
         name: "femacs",
-        manifest: "cli/Cargo.toml",
-        readme: "cli/README.md",
-        license: "cli/LICENSE",
+        manifest: "crates/femacs/Cargo.toml",
+        readme: "crates/femacs/README.md",
+        license: "crates/femacs/LICENSE",
         role: "macOS editor command-line launchers (`femacs` and `fe`)",
         has_docs_rs: false,
         internal_deps: &[],

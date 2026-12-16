@@ -701,9 +701,7 @@ mod tests {
     impl Scratch {
         fn new() -> Self {
             let n = SEQ.fetch_add(1, Ordering::Relaxed);
-            let p = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                .parent()
-                .unwrap()
+            let p = crate::repo_root()
                 .join("build")
                 .join(format!("femacs-build-standalone-unit-{}-{n}", std::process::id()));
             fs::create_dir_all(&p).unwrap();

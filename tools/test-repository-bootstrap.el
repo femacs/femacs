@@ -70,7 +70,7 @@
                "crates/lisp-vm/src/ported/src/emacs.rs"
                "platform/macos/Core/MacTermRuntime.swift"
                "platform/macos/Metal/Metal4Renderer.swift"
-               "femacs-build/src/main.rs"
+               "crates/femacs-build/src/main.rs"
                "lisp/ldefs-boot.el"
                "admin/unidata/UnicodeData.txt"
                "admin/grammars/c.by"
@@ -123,7 +123,7 @@
     (when (or (string-match-p "emacs/" recipes-raw)
               (string-match-p "\\.\\./" recipes-raw))
       (error "external recipe path in generator-recipes.json"))
-    (dolist (source '("tools/bootstrap-resources.el" "femacs-build/src/macos.rs"))
+    (dolist (source '("tools/bootstrap-resources.el" "crates/femacs-build/src/macos.rs"))
       (let ((txt (fe-boot--read-file-string (expand-file-name source repo))))
         (when (string-match-p "emacs/configure" txt)
           (error "external configure reference in %s" source))))))

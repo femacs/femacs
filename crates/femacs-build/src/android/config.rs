@@ -17,10 +17,7 @@ pub(crate) struct UnitsManifest {
     pub library: Vec<String>,
 }
 pub(crate) fn repo() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .expect("workspace")
-        .to_owned()
+    crate::repo_root()
 }
 pub(crate) fn config_source(stem: Option<&str>) -> Result<Option<PathBuf>, String> {
     let explicit = std::env::var_os("FEMACS_CONFIG_FILE")

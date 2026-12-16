@@ -554,7 +554,7 @@ mod tests {
 
     fn package_fixture() -> (PathBuf, PathBuf) {
         static SEQUENCE: AtomicU64 = AtomicU64::new(0);
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap()
+        let root = crate::repo_root()
             .join("build/acceptance/runtime-license-contracts")
             .join(format!("{}-{}", std::process::id(), SEQUENCE.fetch_add(1, Ordering::Relaxed)))
             .join("Cellar/mpfr/fixture");

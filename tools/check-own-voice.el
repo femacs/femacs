@@ -21,7 +21,7 @@
 (defconst cov--platform-tree "platform")
 (defconst cov--platform-suffixes '(".swift" ".kt" ".cc"))
 
-(defconst cov--own-trees '("tools" ".github" "femacs-build"))
+(defconst cov--own-trees '("tools" ".github" "crates/femacs-build"))
 (defconst cov--own-suffixes
   '(".py" ".sh" ".c" ".h" ".rs" ".yml" ".yaml" ".toml"))
 (defconst cov--own-exempt
@@ -824,7 +824,7 @@ COUNTS is (READ QUOTED OWN)."
                          ("tools" . "demo.sh")
                          ("tools" . "demo.txt")
                          ("tools/probes/miri" . "Cargo.lock")
-                         ("femacs-build/src" . "main.rs")))
+                         ("crates/femacs-build/src" . "main.rs")))
            (write-f (expand-file-name (concat (car pair) "/" (cdr pair)) root) "# x\n"))
          (let ((walked (sort (mapcar #'file-name-nondirectory (cov--own-files root)) #'string<))
                (left (sort (cov--unscanned-own root) #'string<)))

@@ -17,7 +17,7 @@
    :title "No bare reference product name in owned prose"
    :command (list elisp-bin "--batch" "-Q" "--script" "tools/check-own-voice.el")
    :timeout-ms 60000
-   :cache-inputs '("tools/check-own-voice.el" "tools/testing" "crates" "femacs-build/src" "src" "lib" "lib-src" "platform")
+   :cache-inputs '("tools/check-own-voice.el" "tools/testing" "crates" "crates/femacs-build/src" "src" "lib" "lib-src" "platform")
    :tags '("static" "fast"))
 
   (fe-test-register-case
@@ -36,7 +36,7 @@
                    "tools/unsafe-boundary-manifest.json"
                    "Cargo.toml"
                    "crates"
-                   "femacs-build/src"
+                   "crates/femacs-build/src"
                    "src"
                    "lib"
                    "lib-src")
@@ -89,7 +89,7 @@
                      "crates/lisp/Cargo.toml"
                      "crates/elisp/Cargo.toml"
                      "crates/femacs-host/Cargo.toml"
-                     "femacs-build/Cargo.toml")
+                     "crates/femacs-build/Cargo.toml")
      :tags '("static" "fast"))
 
     (fe-test-register-case

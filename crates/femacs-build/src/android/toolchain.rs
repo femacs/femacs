@@ -296,7 +296,8 @@ mod invocation_tests {
     #[test]
     fn executable_alias_keeps_argv_zero_mode_through_symlink() {
         let _timer = crate::test_support::CaseTimer::new("executable_alias_keeps_argv_zero_mode");
-        let repo = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let repo_dir = crate::repo_root();
+        let repo = repo_dir.as_path();
         let run = crate::tooling::owned_new_output(repo, None, "tool-alias-test").unwrap();
         struct Scratch(PathBuf);
         impl Drop for Scratch {

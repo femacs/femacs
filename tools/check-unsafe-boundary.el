@@ -40,7 +40,7 @@
   '("src" "lib" "lib-src" "lwlib" "oldXMenu" "nt" "exec" "msdos"))
 
 (defconst cub--native-crate-trees
-  '("crates" "femacs-build" "cli" "packaging"))
+  '("crates"))
 
 (defconst cub--native-comp-required-exports
   '("Fcomp_el_to_eln_filename"

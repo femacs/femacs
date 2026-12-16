@@ -13,7 +13,7 @@
 
 (defconst check-android-imports--target "aarch64-linux-android")
 (defconst check-android-imports--default-so "build/port/aarch64-linux-android/libemacs.so")
-(defconst check-android-imports--default-pending "docs/baseline/android-imports-pending.txt")
+(defconst check-android-imports--default-pending "build-support/baseline/android-imports-pending.txt")
 
 (defun check-android-imports--die (msg &rest args)
   "Print MSG formatted with ARGS to stderr and exit non-zero."

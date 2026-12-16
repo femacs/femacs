@@ -129,7 +129,7 @@ fn prepare_terminal_env_with_paths(
             ("PATH_EXEC", "build/terminal/port/lib-src"),
             ("PATH_DATA", "etc"),
             ("PATH_DOC", "etc"),
-            ("PATH_INFO", "info"),
+            ("PATH_INFO", "build/info"),
             ("PATH_BITMAPS", "etc/images"),
         ] {
             s.push_str(&format!(

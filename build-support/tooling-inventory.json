@@ -37,7 +37,7 @@
       "decision": "retain",
       "family": "fixture",
       "git_blob": "b4332b1af731900dd0c94bee80571efd73f3f1e8",
-      "path": "spikes/accessor_probe.c",
+      "path": "tools/probes/accessor_probe.c",
       "readers": null,
       "reason": "retain required or unproved input; no removal inferred from language/name/literal absence",
       "replacement": null,
@@ -49,7 +49,7 @@
       "decision": "retain",
       "family": "fixture",
       "git_blob": "b6aeacd8ea4cb8d328139d83dca9f51c0d9af8c8",
-      "path": "spikes/accessor_probe.rs",
+      "path": "tools/probes/accessor_probe.rs",
       "readers": [
         {
           "anchor": "baseline line 2034",
@@ -60,7 +60,8 @@
       "reason": "retain required or unproved input; no removal inferred from language/name/literal absence",
       "replacement": null,
       "sha256": "368274df416ee83d1465cc7e1c0169cc990f10c9fc4170cfa306d8928eacfe93",
-      "uncertainty": "complete dynamic readers not proved; retained conservatively"
+      "uncertainty": "complete dynamic readers not proved; retained conservatively",
+      "current_sha256": "864f2709dc9b6cb07a49bd78f1b80474fee973365e85279838e00dbc86105b36"
     },
     {
       "bytes": 4356,
@@ -77,11 +78,11 @@
     {
       "bytes": 1709,
       "current_bytes": 1730,
-      "current_sha256": "d4450aebb2f584bb86bbaa237703816d68d979c2973568a03e452622b3953ca5",
+      "current_sha256": "f776001acea57336e340d38775cf4da815e7412a8338643144f78c5975370437",
       "decision": "retain",
       "family": "fixture",
       "git_blob": "ace22532bd2fee94b931bbb42acdae4613142ca8",
-      "path": "spikes/android_asset_probe.rs",
+      "path": "tools/probes/android_asset_probe.rs",
       "readers": [
         {
           "anchor": "baseline line 2039",
@@ -97,11 +98,11 @@
     {
       "bytes": 1666,
       "current_bytes": 1680,
-      "current_sha256": "1645fa9eec81031712317e76a7e2bced7f4b6507018c03e43bf1f9470fe2a6e5",
+      "current_sha256": "723f7dffbec2cd90e26a02eab612594fa205fccff2d2c7860e8d0026da87089a",
       "decision": "retain",
       "family": "fixture",
       "git_blob": "fed38633b8343d795374ce486016978c321a04e9",
-      "path": "spikes/android_inc_probe.rs",
+      "path": "tools/probes/android_inc_probe.rs",
       "readers": [
         {
           "anchor": "baseline line 2038",
@@ -164,11 +165,11 @@
     {
       "bytes": 2951,
       "current_bytes": 2958,
-      "current_sha256": "f02186bf067fb603fae721d324b3d35256d873db90a086d3cd686aa1515ad4af",
+      "current_sha256": "b86143d83e6851a18f18b0bce0b1e2f01de2a9e4fb7dbd01657711e4333826f2",
       "decision": "retain",
       "family": "fixture",
       "git_blob": "8b7a62a6a2f7a3522216f3ab5762af348811e135",
-      "path": "spikes/f_inc_probe.rs",
+      "path": "tools/probes/f_inc_probe.rs",
       "readers": [
         {
           "anchor": "baseline line 2037",
@@ -211,12 +212,13 @@
       "decision": "retain",
       "family": "fixture",
       "git_blob": "dd8791472ba943ff08e802f0dae840238a3a19ee",
-      "path": "spikes/fam_probe.rs",
+      "path": "tools/probes/fam_probe.rs",
       "readers": null,
       "reason": "retain required or unproved input; no removal inferred from language/name/literal absence",
       "replacement": null,
       "sha256": "bce14018708a1dae4aad3da8a26a789b231c7ea023891d28e8081947491e92a6",
-      "uncertainty": "complete dynamic readers not proved; retained conservatively"
+      "uncertainty": "complete dynamic readers not proved; retained conservatively",
+      "current_sha256": "def627f279bdfefae7ba4983737b3c4bb8ed5d1d764e45ab1f4a23d267de2be3"
     },
     {
       "bytes": 16711,
@@ -339,7 +341,7 @@
       "decision": "retain",
       "family": "fixture",
       "git_blob": "61960720b28b0884c1bfca41dbb7a1dc7782676c",
-      "path": "spikes/inline_probe.c",
+      "path": "tools/probes/inline_probe.c",
       "readers": null,
       "reason": "retain required or unproved input; no removal inferred from language/name/literal absence",
       "replacement": null,
@@ -351,7 +353,7 @@
       "decision": "retain",
       "family": "fixture",
       "git_blob": "8d66e1759b21abf2d17a2a847ccb48f3653ab403",
-      "path": "spikes/inline_probe.rs",
+      "path": "tools/probes/inline_probe.rs",
       "readers": [
         {
           "anchor": "baseline line 2034",
@@ -362,7 +364,8 @@
       "reason": "retain required or unproved input; no removal inferred from language/name/literal absence",
       "replacement": null,
       "sha256": "4bdc87d36aeb85140de760331ee518658834103c84006ec30342708a3a22155d",
-      "uncertainty": "complete dynamic readers not proved; retained conservatively"
+      "uncertainty": "complete dynamic readers not proved; retained conservatively",
+      "current_sha256": "8e29a7fb1aac2e644ee0566832e04557b3a8d5584619c4243580f7a480df9c49"
     },
     {
       "bytes": 148,
@@ -394,7 +397,7 @@
       "decision": "retain",
       "family": "fixture",
       "git_blob": "46bf567c995e85b0498c74789c991c286e8bd7f1",
-      "path": "spikes/jump.rs",
+      "path": "tools/probes/jump.rs",
       "readers": [
         {
           "anchor": "baseline line 2036",
@@ -438,7 +441,7 @@
       "decision": "retain",
       "family": "fixture",
       "git_blob": "f6a7d36d56d5ff02fbfecb261f8c6698fb75fac2",
-      "path": "spikes/layout.rs",
+      "path": "tools/probes/layout.rs",
       "readers": [
         {
           "anchor": "baseline line 2036",
@@ -456,7 +459,7 @@
       "decision": "retain",
       "family": "fixture",
       "git_blob": "4aa81528e6e7bd9284455cb15a37af72ebe09d5c",
-      "path": "spikes/layout_c.c",
+      "path": "tools/probes/layout_c.c",
       "readers": [
         {
           "anchor": "baseline line 9",
@@ -484,7 +487,7 @@
       "decision": "retain",
       "family": "fixture",
       "git_blob": "ead2f548c09c7fd56388e1ccbe07e1f0ec0fc8b2",
-      "path": "spikes/layout_fields.h",
+      "path": "tools/probes/layout_fields.h",
       "readers": [
         {
           "anchor": "baseline line 2",
@@ -586,12 +589,13 @@
       "decision": "retain",
       "family": "fixture",
       "git_blob": "d65023901ee1db02bd30e7db29505fd2e9d159f5",
-      "path": "spikes/macro_probe.rs",
+      "path": "tools/probes/macro_probe.rs",
       "readers": null,
       "reason": "retain required or unproved input; no removal inferred from language/name/literal absence",
       "replacement": null,
       "sha256": "fc7b43868ad09ed1d9fb4b0647125dceaaaeae49e41784389362e226c9c5d0fa",
-      "uncertainty": "complete dynamic readers not proved; retained conservatively"
+      "uncertainty": "complete dynamic readers not proved; retained conservatively",
+      "current_sha256": "6014494346409640125e19a0d4ad97723f5d6192fca89fa11edae4573c3440df"
     },
     {
       "bytes": 149,
@@ -612,7 +616,7 @@
       "decision": "retain",
       "family": "rust-build",
       "git_blob": "35087f2804a4d6252f06e5ac023fa5c5594ed92e",
-      "path": "spikes/miri/Cargo.lock",
+      "path": "tools/probes/miri/Cargo.lock",
       "readers": [
         {
           "anchor": "baseline line 194",
@@ -635,7 +639,7 @@
       "decision": "retain",
       "family": "rust-build",
       "git_blob": "2ecff4db227fd4f92b968eb137faee1cd34fc849",
-      "path": "spikes/miri/Cargo.toml",
+      "path": "tools/probes/miri/Cargo.toml",
       "readers": null,
       "reason": "retain required or unproved input; no removal inferred from language/name/literal absence",
       "replacement": null,
@@ -647,12 +651,13 @@
       "decision": "retain",
       "family": "fixture",
       "git_blob": "9b0fe63013f9bededb993ad9e4890108718f2332",
-      "path": "spikes/miri/src/main.rs",
+      "path": "tools/probes/miri/src/main.rs",
       "readers": null,
       "reason": "retain required or unproved input; no removal inferred from language/name/literal absence",
       "replacement": null,
       "sha256": "df6c4a8b53f4d2804913d318a79108e1dd67d2528f84c21bfac3e52a8df7c23f",
-      "uncertainty": "complete dynamic readers not proved; retained conservatively"
+      "uncertainty": "complete dynamic readers not proved; retained conservatively",
+      "current_sha256": "680128c07b1122849184152f75c172f2beabe6efc6accfb2d9a1fcca1495889a"
     },
     {
       "bytes": 5407,
@@ -669,11 +674,11 @@
     {
       "bytes": 3812,
       "current_bytes": 3840,
-      "current_sha256": "983d0adf4bf1afde177362938a8a3d8686d5e0646089de60e6805a8a800038af",
+      "current_sha256": "f163c639ca0cc0f25c8e1f87da4b2e746d5413fad541f771a7e70506fcfa6888",
       "decision": "retain",
       "family": "fixture",
       "git_blob": "62802d9dc3ff8f6e0cb4e8dc00c3263523c39168",
-      "path": "spikes/ns_inc_probe.rs",
+      "path": "tools/probes/ns_inc_probe.rs",
       "readers": [
         {
           "anchor": "baseline line 2039",
@@ -779,7 +784,7 @@
       "decision": "retain",
       "family": "fixture",
       "git_blob": "a0f59997a40e541ae080fbf1635662a6c352fd42",
-      "path": "spikes/scan.rs",
+      "path": "tools/probes/scan.rs",
       "readers": [
         {
           "anchor": "baseline line 2036",
@@ -795,11 +800,11 @@
     {
       "bytes": 2951,
       "current_bytes": 2958,
-      "current_sha256": "a156b8f2639ccf01fe8232f18e2a74dd225e30643b787b7efcfbbcbdf0236d08",
+      "current_sha256": "267b354b827e090cabf5ea79e0a366f82fc8b3e74e96a0a54366b039d39c2070",
       "decision": "retain",
       "family": "fixture",
       "git_blob": "fc2b2c56812abb5e732c9332fca5cd0b41233724",
-      "path": "spikes/sfnt_inc_probe.rs",
+      "path": "tools/probes/sfnt_inc_probe.rs",
       "readers": [
         {
           "anchor": "baseline line 2040",
@@ -842,19 +847,20 @@
       "decision": "retain",
       "family": "fixture",
       "git_blob": "acda583ea3ff536a2edc087383445c6f799942f1",
-      "path": "spikes/shadow_probe.rs",
+      "path": "tools/probes/shadow_probe.rs",
       "readers": null,
       "reason": "retain required or unproved input; no removal inferred from language/name/literal absence",
       "replacement": null,
       "sha256": "d7f2cebbbf981caead56c7f7a5b8bf590528f719fd64bae91d45428d58172803",
-      "uncertainty": "complete dynamic readers not proved; retained conservatively"
+      "uncertainty": "complete dynamic readers not proved; retained conservatively",
+      "current_sha256": "b04e5e8c647412c0fdfd04d70edafeee6618fd0b76cc146f31d550136251ccb3"
     },
     {
       "bytes": 924,
       "decision": "retain",
       "family": "historical-recipe",
       "git_blob": "9a281b6153e65f7cc1e2ed9176080418c1433d9e",
-      "path": "spikes/shim/README.md",
+      "path": "tools/probes/shim/README.md",
       "readers": [
         {
           "anchor": "baseline line 194",
@@ -872,7 +878,7 @@
       "decision": "retain",
       "family": "fixture",
       "git_blob": "76a1387755c426815e4bafb1becb2e3d3717c9bb",
-      "path": "spikes/shim/stdbit.h",
+      "path": "tools/probes/shim/stdbit.h",
       "readers": null,
       "reason": "retain required or unproved input; no removal inferred from language/name/literal absence",
       "replacement": null,
@@ -884,7 +890,7 @@
       "decision": "retain",
       "family": "fixture",
       "git_blob": "3604df7fd48539776b9ab0fbc5e830e716dfe399",
-      "path": "spikes/stdbit_family_probe.rs",
+      "path": "tools/probes/stdbit_family_probe.rs",
       "readers": [
         {
           "anchor": "baseline line 2041",
@@ -895,7 +901,8 @@
       "reason": "retain required or unproved input; no removal inferred from language/name/literal absence",
       "replacement": null,
       "sha256": "a521e0e5cfeb8d3f65ebe6541391066bd0b4f12606c07725a5542478bc5a9380",
-      "uncertainty": "complete dynamic readers not proved; retained conservatively"
+      "uncertainty": "complete dynamic readers not proved; retained conservatively",
+      "current_sha256": "d7b78f1ad4872df6762366748cf37c9d1b34d02314831f39083ac288ae7d981b"
     },
     {
       "bytes": 2100,
@@ -939,7 +946,7 @@
       "decision": "retain",
       "family": "fixture",
       "git_blob": "4726db8a94082b65a5ba72bbfcb146ffe37f3533",
-      "path": "spikes/syshdrs_probe.c",
+      "path": "tools/probes/syshdrs_probe.c",
       "readers": null,
       "reason": "retain required or unproved input; no removal inferred from language/name/literal absence",
       "replacement": null,
@@ -951,12 +958,13 @@
       "decision": "retain",
       "family": "fixture",
       "git_blob": "fa0de351c5e5bd37f8114fa02d7bcaf1fcb51647",
-      "path": "spikes/syshdrs_probe.rs",
+      "path": "tools/probes/syshdrs_probe.rs",
       "readers": null,
       "reason": "retain required or unproved input; no removal inferred from language/name/literal absence",
       "replacement": null,
       "sha256": "5f4b6b076b3b4631a8400246de0026e5ee25678c8558d632f54305f156340727",
-      "uncertainty": "complete dynamic readers not proved; retained conservatively"
+      "uncertainty": "complete dynamic readers not proved; retained conservatively",
+      "current_sha256": "900883809e0c4bf970d50dcf3c4d4ca7518c2a69c035922b8128f2f13ad08478"
     },
     {
       "bytes": 955,
@@ -1000,7 +1008,7 @@
       "decision": "retain",
       "family": "fixture",
       "git_blob": "9658ccab7fc12b1a0462b47558d9678206c360da",
-      "path": "spikes/va_probe.c",
+      "path": "tools/probes/va_probe.c",
       "readers": null,
       "reason": "retain required or unproved input; no removal inferred from language/name/literal absence",
       "replacement": null,
@@ -1012,7 +1020,7 @@
       "decision": "retain",
       "family": "fixture",
       "git_blob": "274ccb8d4d96f71eefd70c9ed0d369a6c946a052",
-      "path": "spikes/va_probe.rs",
+      "path": "tools/probes/va_probe.rs",
       "readers": [
         {
           "anchor": "baseline line 2035",
@@ -1101,7 +1109,7 @@
       "decision": "retain",
       "family": "fixture",
       "git_blob": "9a0a9a02c77cc74c24695741caf9f044b3009d64",
-      "path": "spikes/write_probe.c",
+      "path": "tools/probes/write_probe.c",
       "readers": null,
       "reason": "retain required or unproved input; no removal inferred from language/name/literal absence",
       "replacement": null,
@@ -1113,7 +1121,7 @@
       "decision": "retain",
       "family": "fixture",
       "git_blob": "02ef26e01ee28ca8cbe514ef12feaa7cc7671cb1",
-      "path": "spikes/write_probe.rs",
+      "path": "tools/probes/write_probe.rs",
       "readers": [
         {
           "anchor": "baseline line 2035",
@@ -1124,7 +1132,8 @@
       "reason": "retain required or unproved input; no removal inferred from language/name/literal absence",
       "replacement": null,
       "sha256": "a36b7db8f86ef951ae2d1860356ddf9132c03ec342394fc28e8d7116665defb7",
-      "uncertainty": "complete dynamic readers not proved; retained conservatively"
+      "uncertainty": "complete dynamic readers not proved; retained conservatively",
+      "current_sha256": "0ba413c81625f60017fcb33a86be36a8ec758fbdc191b109ee95dab7563a5071"
     },
     {
       "bytes": 1274,
@@ -4828,7 +4837,7 @@
       "uncertainty": null
     },
     {
-      "bytes": 16177,
+      "bytes": 16186,
       "decision": "retain",
       "family": "comparison-gate",
       "path": "tools/check-android-imports.el",
@@ -4846,8 +4855,9 @@
       ],
       "reason": "owned pure-Elisp / static tooling input; explicit reader retained",
       "replacement": null,
-      "sha256": "ef361ee6cc079cf3e362724a8e706aa42aa597bacbb6d38e1016d63b9b779c1e",
-      "uncertainty": null
+      "sha256": "d344330496b53b26b60cef3af86451109451cffe61d16fb033c7b0e617ca9ceb",
+      "uncertainty": null,
+      "current_sha256": "d344330496b53b26b60cef3af86451109451cffe61d16fb033c7b0e617ca9ceb"
     },
     {
       "bytes": 11616,
@@ -4970,7 +4980,7 @@
       "uncertainty": null
     },
     {
-      "bytes": 15032,
+      "bytes": 15048,
       "decision": "retain",
       "family": "comparison-gate",
       "path": "tools/check-ledger-ticks.el",
@@ -4988,11 +4998,12 @@
       ],
       "reason": "owned pure-Elisp / static tooling input; explicit reader retained",
       "replacement": null,
-      "sha256": "17d0b12cddaa13491a88a9a3b34c8722e4482665f9784fa713c98730fe4854d4",
-      "uncertainty": null
+      "sha256": "a873d64087afc7a2e758482a780a81ea26797eb17b4b4d62b414c0e48e1e5332",
+      "uncertainty": null,
+      "current_sha256": "a873d64087afc7a2e758482a780a81ea26797eb17b4b4d62b414c0e48e1e5332"
     },
     {
-      "bytes": 38381,
+      "bytes": 38384,
       "decision": "retain",
       "family": "comparison-gate",
       "path": "tools/check-own-voice.el",
@@ -5015,8 +5026,9 @@
       ],
       "reason": "owned pure-Elisp / static tooling input; explicit reader retained",
       "replacement": null,
-      "sha256": "5cafe6f3fd58f707d9efe234e69932792c96388155061eff4abce865858c1172",
-      "uncertainty": null
+      "sha256": "eed7db0d77ad07a2ca5f11d2a2c6ac4edfb6803a8e40974942d1dfe8ede227f3",
+      "uncertainty": null,
+      "current_sha256": "eed7db0d77ad07a2ca5f11d2a2c6ac4edfb6803a8e40974942d1dfe8ede227f3"
     },
     {
       "bytes": 59751,
@@ -5088,12 +5100,12 @@
         {
           "anchor": "base64-functional",
           "kind": "current explicit dispatch/import/documented invocation",
-          "path": "maintenance/releases/2026-10-30-current-macos-core-results.json"
+          "path": "docs/archive/maintenance/releases/2026-10-30-current-macos-core-results.json"
         },
         {
           "anchor": "tools/fixtures/base64-functional.el",
           "kind": "current explicit dispatch/import/documented invocation",
-          "path": "maintenance/releases/2026-10-30-process-wait-base64.md"
+          "path": "docs/archive/maintenance/releases/2026-10-30-process-wait-base64.md"
         }
       ],
       "reason": "owned pure-Elisp / static tooling input; explicit reader retained",
@@ -5110,12 +5122,12 @@
         {
           "anchor": "base64-protection",
           "kind": "current explicit dispatch/import/documented invocation",
-          "path": "maintenance/releases/2026-10-30-current-macos-core-results.json"
+          "path": "docs/archive/maintenance/releases/2026-10-30-current-macos-core-results.json"
         },
         {
           "anchor": "tools/fixtures/base64-protection.el",
           "kind": "current explicit dispatch/import/documented invocation",
-          "path": "maintenance/releases/2026-10-30-process-wait-base64.md"
+          "path": "docs/archive/maintenance/releases/2026-10-30-process-wait-base64.md"
         }
       ],
       "reason": "owned pure-Elisp / static tooling input; explicit reader retained",
@@ -5205,12 +5217,12 @@
         {
           "anchor": "tools/fixtures/file-notify-remote-diagnostic.el",
           "kind": "current explicit dispatch/import/documented invocation",
-          "path": "maintenance/releases/2026-10-30-empty-registry-index-results.json"
+          "path": "docs/archive/maintenance/releases/2026-10-30-empty-registry-index-results.json"
         },
         {
           "anchor": "tools/fixtures/file-notify-remote-diagnostic.el",
           "kind": "current explicit dispatch/import/documented invocation",
-          "path": "maintenance/releases/2026-10-30-remote-notification-diagnostic-results.json"
+          "path": "docs/archive/maintenance/releases/2026-10-30-remote-notification-diagnostic-results.json"
         }
       ],
       "reason": "owned pure-Elisp / static tooling input; explicit reader retained",
@@ -5227,7 +5239,7 @@
         {
           "anchor": "g7-native-write-barrier",
           "kind": "current explicit dispatch/import/documented invocation",
-          "path": "docs/g7-young-root-store-binding.md"
+          "path": "docs/archive/g7-young-root-store-binding.md"
         },
         {
           "anchor": "tools/fixtures/g7-native-write-barrier.el",
@@ -5271,7 +5283,7 @@
         {
           "anchor": "tools/fixtures/gc-young-cadence.el",
           "kind": "current explicit dispatch/import/documented invocation",
-          "path": "docs/gc-young-cadence.md"
+          "path": "docs/archive/gc-young-cadence.md"
         },
         {
           "anchor": "gc-young-cadence.el",
@@ -5293,7 +5305,7 @@
         {
           "anchor": "tools/fixtures/gio-stream-protection.el",
           "kind": "current explicit dispatch/import/documented invocation",
-          "path": "maintenance/releases/2026-10-29-gio-startup-stream.md"
+          "path": "docs/archive/maintenance/releases/2026-10-29-gio-startup-stream.md"
         }
       ],
       "reason": "owned pure-Elisp / static tooling input; explicit reader retained",
@@ -5310,7 +5322,7 @@
         {
           "anchor": "tools/fixtures/image-loader-protection.el",
           "kind": "current explicit dispatch/import/documented invocation",
-          "path": "docs/ports/image.md"
+          "path": "docs/porting/ports/image.md"
         }
       ],
       "reason": "owned pure-Elisp / static tooling input; explicit reader retained",
@@ -5344,7 +5356,7 @@
         {
           "anchor": "d9a41b0a macOS lcms2 capability fixture",
           "kind": "current explicit dispatch/import/documented invocation",
-          "path": "PORTING.md"
+          "path": "docs/porting/PORTING.md"
         }
       ],
       "reason": "owned pure-Elisp / static tooling input; explicit reader retained",
@@ -5383,7 +5395,7 @@
         {
           "anchor": "macos-background-gc",
           "kind": "current explicit dispatch/import/documented invocation",
-          "path": "maintenance/cleanup/reports/2026-11-20-270-consumed-stage1-delivery-and-probes.md"
+          "path": "docs/archive/maintenance/cleanup/reports/2026-11-20-270-consumed-stage1-delivery-and-probes.md"
         }
       ],
       "reason": "owned pure-Elisp / static tooling input; explicit reader retained",
@@ -5400,7 +5412,7 @@
         {
           "anchor": "tools/fixtures/macos-default-font.el",
           "kind": "current explicit dispatch/import/documented invocation",
-          "path": "maintenance/cleanup/reports/2026-11-20-274-cocoa-default-font.md"
+          "path": "docs/archive/maintenance/cleanup/reports/2026-11-20-274-cocoa-default-font.md"
         }
       ],
       "reason": "owned pure-Elisp / static tooling input; explicit reader retained",
@@ -5417,7 +5429,7 @@
         {
           "anchor": "8c7d2d41 native frame geometry acceptance fixture",
           "kind": "current explicit dispatch/import/documented invocation",
-          "path": "PORTING.md"
+          "path": "docs/porting/PORTING.md"
         }
       ],
       "reason": "owned pure-Elisp / static tooling input; explicit reader retained",
@@ -5434,7 +5446,7 @@
         {
           "anchor": "tools/fixtures/message-count-functional.el",
           "kind": "current explicit dispatch/import/documented invocation",
-          "path": "maintenance/releases/2026-11-01-message-count-results.json"
+          "path": "docs/archive/maintenance/releases/2026-11-01-message-count-results.json"
         }
       ],
       "reason": "owned pure-Elisp / static tooling input; explicit reader retained",
@@ -5485,7 +5497,7 @@
         {
           "anchor": "tools/fixtures/module-user-pointer-protection.el",
           "kind": "current explicit dispatch/import/documented invocation",
-          "path": "maintenance/releases/2026-10-29-macos-module-user-pointer.md"
+          "path": "docs/archive/maintenance/releases/2026-10-29-macos-module-user-pointer.md"
         }
       ],
       "reason": "owned pure-Elisp / static tooling input; explicit reader retained",
@@ -5502,7 +5514,7 @@
         {
           "anchor": "tools/fixtures/process-thread-wait-gc-protection.el",
           "kind": "current explicit dispatch/import/documented invocation",
-          "path": "maintenance/releases/2026-10-30-process-wait-base64.md"
+          "path": "docs/archive/maintenance/releases/2026-10-30-process-wait-base64.md"
         }
       ],
       "reason": "owned pure-Elisp / static tooling input; explicit reader retained",
@@ -5519,7 +5531,7 @@
         {
           "anchor": "tools/fixtures/process-thread-wait-protection.el",
           "kind": "current explicit dispatch/import/documented invocation",
-          "path": "maintenance/releases/2026-10-30-process-wait-base64.md"
+          "path": "docs/archive/maintenance/releases/2026-10-30-process-wait-base64.md"
         }
       ],
       "reason": "owned pure-Elisp / static tooling input; explicit reader retained",
@@ -5562,7 +5574,7 @@
       "uncertainty": null
     },
     {
-      "bytes": 9353,
+      "bytes": 9367,
       "decision": "retain",
       "family": "fixture",
       "path": "tools/fixtures/runtime-acceptance-plan.json",
@@ -5575,8 +5587,9 @@
       ],
       "reason": "owned pure-Elisp / static tooling input; explicit reader retained",
       "replacement": null,
-      "sha256": "505a36cb2e7e9082de62141ff734e15fe52b17019e96ab5c22245a203667c30c",
-      "uncertainty": null
+      "sha256": "7627a277a204d52748384f7320e83429db35757a032f0cbe268ef1ec02f39c6a",
+      "uncertainty": null,
+      "current_sha256": "7627a277a204d52748384f7320e83429db35757a032f0cbe268ef1ec02f39c6a"
     },
     {
       "bytes": 11202,
@@ -5587,7 +5600,7 @@
         {
           "anchor": "P458 seven-case owned call-frame fixture",
           "kind": "current explicit dispatch/import/documented invocation",
-          "path": "maintenance/releases/2026-11-10-bytecode-indirect-call-frames.md"
+          "path": "docs/archive/maintenance/releases/2026-11-10-bytecode-indirect-call-frames.md"
         }
       ],
       "reason": "owned pure-Elisp / static tooling input; explicit reader retained",
@@ -5604,7 +5617,7 @@
         {
           "anchor": "tools/fixtures/runtime-comparison-plan.json",
           "kind": "current explicit dispatch/import/documented invocation",
-          "path": "docs/g7-young-root-store-binding.md"
+          "path": "docs/archive/g7-young-root-store-binding.md"
         },
         {
           "anchor": "tools/fixtures/runtime-comparison-plan.json",
@@ -5704,12 +5717,12 @@
         {
           "anchor": "tools/fixtures/runtime-gc-fallback-protection.el",
           "kind": "current explicit dispatch/import/documented invocation",
-          "path": "maintenance/releases/2026-10-30-empty-registry-index-results.json"
+          "path": "docs/archive/maintenance/releases/2026-10-30-empty-registry-index-results.json"
         },
         {
           "anchor": "tools/fixtures/runtime-gc-fallback-protection.el",
           "kind": "current explicit dispatch/import/documented invocation",
-          "path": "maintenance/releases/2026-10-30-persistent-fallback-results.json"
+          "path": "docs/archive/maintenance/releases/2026-10-30-persistent-fallback-results.json"
         }
       ],
       "reason": "owned pure-Elisp / static tooling input; explicit reader retained",
@@ -5731,12 +5744,12 @@
         {
           "anchor": "runtime-gc-fallback",
           "kind": "current explicit dispatch/import/documented invocation",
-          "path": "maintenance/releases/2026-10-30-empty-registry-index-results.json"
+          "path": "docs/archive/maintenance/releases/2026-10-30-empty-registry-index-results.json"
         },
         {
           "anchor": "tools/fixtures/runtime-gc-fallback.el",
           "kind": "current explicit dispatch/import/documented invocation",
-          "path": "maintenance/releases/2026-10-30-persistent-fallback-results.json"
+          "path": "docs/archive/maintenance/releases/2026-10-30-persistent-fallback-results.json"
         }
       ],
       "reason": "owned pure-Elisp / static tooling input; explicit reader retained",
@@ -5753,7 +5766,7 @@
         {
           "anchor": "tools/fixtures/runtime-gc-owner-batch-protection.el",
           "kind": "current explicit dispatch/import/documented invocation",
-          "path": "maintenance/releases/2026-10-30-gc-owner-batch-evaluation.md"
+          "path": "docs/archive/maintenance/releases/2026-10-30-gc-owner-batch-evaluation.md"
         }
       ],
       "reason": "owned pure-Elisp / static tooling input; explicit reader retained",
@@ -5770,7 +5783,7 @@
         {
           "anchor": "tools/fixtures/runtime-gc-root-phases.el",
           "kind": "current explicit dispatch/import/documented invocation",
-          "path": "maintenance/releases/2026-10-30-gc-root-phases-results.json"
+          "path": "docs/archive/maintenance/releases/2026-10-30-gc-root-phases-results.json"
         }
       ],
       "reason": "owned pure-Elisp / static tooling input; explicit reader retained",
@@ -5990,7 +6003,7 @@
         {
           "anchor": "tools/fixtures/runtime-performance-runner.el",
           "kind": "current explicit dispatch/import/documented invocation",
-          "path": "maintenance/releases/2026-10-30-empty-registry-index-results.json"
+          "path": "docs/archive/maintenance/releases/2026-10-30-empty-registry-index-results.json"
         }
       ],
       "reason": "owned pure-Elisp / static tooling input; explicit reader retained",
@@ -6075,7 +6088,7 @@
         {
           "anchor": "tools/fixtures/runtime-tramp-process-contract.el",
           "kind": "current explicit dispatch/import/documented invocation",
-          "path": "maintenance/cleanup/reports/2026-11-15-265-superseded-cohort4-matrix-and-smoke.md"
+          "path": "docs/archive/maintenance/cleanup/reports/2026-11-15-265-superseded-cohort4-matrix-and-smoke.md"
         }
       ],
       "reason": "owned pure-Elisp / static tooling input; explicit reader retained",
@@ -6101,7 +6114,7 @@
       "uncertainty": null
     },
     {
-      "bytes": 1004418,
+      "bytes": 1010088,
       "decision": "retain",
       "family": "fixture",
       "path": "tools/fixtures/stable-classification-source-rules.json",
@@ -6114,8 +6127,9 @@
       ],
       "reason": "owned pure-Elisp / static tooling input; explicit reader retained",
       "replacement": null,
-      "sha256": "3b021c5ba3c106536cd04e529b96e07ede3721822be643202536fcbf16c5e0c1",
-      "uncertainty": null
+      "sha256": "6e5b0dca6dda32276ad87dc944e6b03be4f64422d1f4d5f9d14eb62c5b33a9aa",
+      "uncertainty": null,
+      "current_sha256": "6e5b0dca6dda32276ad87dc944e6b03be4f64422d1f4d5f9d14eb62c5b33a9aa"
     },
     {
       "bytes": 1131,
@@ -6131,7 +6145,7 @@
         {
           "anchor": "tools/fixtures/stable-evaluator-mode-observer.el",
           "kind": "current explicit dispatch/import/documented invocation",
-          "path": "maintenance/releases/2026-10-30-original-evaluator-modes.md"
+          "path": "docs/archive/maintenance/releases/2026-10-30-original-evaluator-modes.md"
         }
       ],
       "reason": "owned pure-Elisp / static tooling input; explicit reader retained",
@@ -6148,7 +6162,7 @@
         {
           "anchor": "P460 physical library path protection fixture",
           "kind": "current explicit dispatch/import/documented invocation",
-          "path": "maintenance/releases/2026-11-10-stable-source-context-paths.md"
+          "path": "docs/archive/maintenance/releases/2026-11-10-stable-source-context-paths.md"
         }
       ],
       "reason": "owned pure-Elisp / static tooling input; explicit reader retained",
@@ -6182,7 +6196,7 @@
         {
           "anchor": "tools/fixtures/stable-suite-event-contract.el",
           "kind": "current explicit dispatch/import/documented invocation",
-          "path": "maintenance/releases/2026-11-01-owned-pty-execution-results.json"
+          "path": "docs/archive/maintenance/releases/2026-11-01-owned-pty-execution-results.json"
         }
       ],
       "reason": "owned pure-Elisp / static tooling input; explicit reader retained",
@@ -6255,7 +6269,7 @@
         {
           "anchor": "tools/fixtures/symbol-shorthand-protection.el",
           "kind": "current explicit dispatch/import/documented invocation",
-          "path": "maintenance/releases/2026-10-29-symbol-shorthand-compatibility.md"
+          "path": "docs/archive/maintenance/releases/2026-10-29-symbol-shorthand-compatibility.md"
         }
       ],
       "reason": "owned pure-Elisp / static tooling input; explicit reader retained",
@@ -6289,7 +6303,7 @@
         {
           "anchor": "tools/fixtures/treesit-integration.el",
           "kind": "current explicit dispatch/import/documented invocation",
-          "path": "maintenance/releases/2026-10-29-macos-treesit.md"
+          "path": "docs/archive/maintenance/releases/2026-10-29-macos-treesit.md"
         }
       ],
       "reason": "owned pure-Elisp / static tooling input; explicit reader retained",
@@ -6323,7 +6337,7 @@
         {
           "anchor": "9a04401e built-in gzip/zlib acceptance suite",
           "kind": "current explicit dispatch/import/documented invocation",
-          "path": "maintenance/releases/2026-10-29-macos-zlib-capability.md"
+          "path": "docs/archive/maintenance/releases/2026-10-29-macos-zlib-capability.md"
         }
       ],
       "reason": "owned pure-Elisp / static tooling input; explicit reader retained",
@@ -6340,7 +6354,7 @@
         {
           "anchor": "9a04401e remaining-input corruption regression",
           "kind": "current explicit dispatch/import/documented invocation",
-          "path": "maintenance/releases/2026-10-29-macos-zlib-capability.md"
+          "path": "docs/archive/maintenance/releases/2026-10-29-macos-zlib-capability.md"
         }
       ],
       "reason": "owned pure-Elisp / static tooling input; explicit reader retained",
@@ -6735,7 +6749,7 @@
       "uncertainty": null
     },
     {
-      "bytes": 8204,
+      "bytes": 8210,
       "decision": "retain",
       "family": "test",
       "path": "tools/test-macos-stability.el",
@@ -6753,8 +6767,9 @@
       ],
       "reason": "owned pure-Elisp / static tooling input; explicit reader retained",
       "replacement": null,
-      "sha256": "89c3f32f2b02be00aab79e4a3f1a0294c45bad3cbfe32c7c8b43c1635dfac712",
-      "uncertainty": null
+      "sha256": "0ad1e34272a0159bc1482db5264e267a6efb5e4780da75b9678160be85e9bc74",
+      "uncertainty": null,
+      "current_sha256": "0ad1e34272a0159bc1482db5264e267a6efb5e4780da75b9678160be85e9bc74"
     },
     {
       "bytes": 11280,
@@ -6774,7 +6789,7 @@
       "uncertainty": null
     },
     {
-      "bytes": 12620,
+      "bytes": 12625,
       "decision": "retain",
       "family": "test",
       "path": "tools/test-tooling-modernization.el",
@@ -6792,8 +6807,9 @@
       ],
       "reason": "owned pure-Elisp / static tooling input; explicit reader retained",
       "replacement": null,
-      "sha256": "8eb887f88068b22467b6787dc5b05d386a7903751ea5cc7dfb35ed93b6c19a06",
-      "uncertainty": null
+      "sha256": "96fcd29f58cfb6795b4a18be3a1f6f84789dfb690ee947c7cc817d2bd857be57",
+      "uncertainty": null,
+      "current_sha256": "96fcd29f58cfb6795b4a18be3a1f6f84789dfb690ee947c7cc817d2bd857be57"
     },
     {
       "bytes": 7518,
@@ -6994,7 +7010,7 @@
       "uncertainty": null
     },
     {
-      "bytes": 5305,
+      "bytes": 5323,
       "decision": "retain",
       "family": "test",
       "path": "tools/testing/suites/suite-static.el",
@@ -7012,8 +7028,9 @@
       ],
       "reason": "owned pure-Elisp / static tooling input; explicit reader retained",
       "replacement": null,
-      "sha256": "96f46841cf8612f9e9f24058077b7f701f52fe695302f18db7a75717e9ce6242",
-      "uncertainty": null
+      "sha256": "2fa1458bca8d5a2e1321b457f71b81edfb127d105cc1da92112782772b626517",
+      "uncertainty": null,
+      "current_sha256": "2fa1458bca8d5a2e1321b457f71b81edfb127d105cc1da92112782772b626517"
     },
     {
       "bytes": 25721,
@@ -7253,7 +7270,7 @@
         {
           "anchor": "insdel-hooks-regression.el",
           "kind": "current explicit dispatch/import/documented invocation",
-          "path": "PORTING.md"
+          "path": "docs/porting/PORTING.md"
         }
       ],
       "reason": "owned pure-Elisp P-515 modification-hook regression input; explicit reader retained",

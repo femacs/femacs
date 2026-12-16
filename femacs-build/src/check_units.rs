@@ -36,7 +36,7 @@ fn parse(text: &str) -> Result<Vec<String>, String> {
 
 pub(super) fn run(list: Option<&String>) -> i32 {
     let result = (|| -> Result<(),String> {
-        let path = list.map(String::as_str).unwrap_or("docs/baseline/frozen-build-sources.txt");
+        let path = list.map(String::as_str).unwrap_or("build-support/baseline/frozen-build-sources.txt");
         let units = parse(&fs::read_to_string(path).map_err(|e|format!("{path}: {e}"))?)?;
         let count = units.len();
         crate::cargo_build::check_workspace_crates()?;

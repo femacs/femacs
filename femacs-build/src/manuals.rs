@@ -180,16 +180,16 @@ pub(super) fn copy_set(from: &Path, to: &Path) -> Result<(), String> {
 pub(super) fn publish_info(repo: &Path, verified: &Path) -> Result<(), String> {
     let manifest = repo.join("build-support/manuals.json");
     verify_set(verified, &manifest)?;
-    let previous = repo.join(format!(".info.previous-{}", tooling::nonce()?));
+    let previous = repo.join(format!("build/.info.previous-{}", tooling::nonce()?));
     let published = bundle::publish_directory(
-        &repo.join("info"),
+        &repo.join("build/info"),
         Some(&previous),
         |stage| copy_set(verified, stage),
         |stage| verify_set(stage, &manifest),
     )?;
     let logs = tooling::owned_new_output(repo, None, "info-publication")?;
     let record = json!({"schema":"femacs-info-publication-v1","destination":published.destination,
-        "previous":published.previous,"new_set":registry(&repo.join("info"))?,
+        "previous":published.previous,"new_set":registry(&repo.join("build/info"))?,
         "previous_retained":published.previous.is_some()});
     tooling::write_json(&logs.path.join("receipt.json"), &record)?;
     Ok(())

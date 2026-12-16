@@ -478,7 +478,7 @@ fn read_feature_strings(path: &Path) -> BTreeMap<String, String> {
 }
 
 fn gen_config() -> i32 {
-    let dir = Path::new(REPO).join("docs/baseline/config");
+    let dir = Path::new(REPO).join("build-support/baseline/config");
     let mut entries: Vec<PathBuf> = fs::read_dir(&dir)
         .map(|d| d.filter_map(Result::ok).map(|e| e.path()).collect())
         .unwrap_or_default();
@@ -638,7 +638,7 @@ fn rust_str(s: &str) -> String {
 /// the port declares each Q symbol as a static initialised at startup, because
 /// Rust cannot fold an array address into a constant (PORTING.md P-17).
 fn gen_globals() -> i32 {
-    let tsv = Path::new(REPO).join("docs/baseline/globals/symbols.tsv");
+    let tsv = Path::new(REPO).join("build-support/baseline/globals/symbols.tsv");
     let text = match fs::read_to_string(&tsv) {
         Ok(t) => t,
         Err(e) => return fail(format!("{}: {e}", tsv.display())),
@@ -677,7 +677,7 @@ fn gen_globals() -> i32 {
     // (`globals.f_Vfoo`) so a debugger can list them; the port declares one static
     // per variable, which keeps the reference's source shape (`Vfoo = x`) and
     // records the difference (PORTING.md P-21).
-    let vars = Path::new(REPO).join("docs/baseline/globals/variables.tsv");
+    let vars = Path::new(REPO).join("build-support/baseline/globals/variables.tsv");
     let mut n_vars = 0usize;
     if let Ok(text) = fs::read_to_string(&vars) {
         // The reference keeps them inside struct emacs_globals (`globals.f_Vfoo`) so a
@@ -717,7 +717,7 @@ fn gen_globals() -> i32 {
     // unit shadows the glob import, which is C's prototype-plus-definition pair
     // (PORTING.md P-17).  Signatures come from the frozen DEFUN table, so they are
     // the arities the reference compiler saw.
-    let subrs = Path::new(REPO).join("docs/baseline/subrs.tsv");
+    let subrs = Path::new(REPO).join("build-support/baseline/subrs.tsv");
     let mut n_subrs = 0usize;
     if let Ok(text) = fs::read_to_string(&subrs) {
         // One prototype per C name, like globals.h: a name may be defined in more
@@ -1032,7 +1032,7 @@ fn names_after_keyword(text: &str, keyword: &str) -> Vec<String> {
 /// compiled probe (review B, F1).  Adding mirrors only raises asserted / lowers
 /// pending, so this file stays as a floor.
 fn check_counts(asserted: usize, pending: usize) -> Result<(), String> {
-    let path = Path::new(REPO).join("docs/baseline/layout/counts.tsv");
+    let path = Path::new(REPO).join("build-support/baseline/layout/counts.tsv");
     // The ratchet must exist and parse: silently returning Ok would make every
     // shrinkage check vacuous (review B's B5).
     let text = fs::read_to_string(&path).map_err(|e| {
@@ -1072,7 +1072,7 @@ fn check_counts(asserted: usize, pending: usize) -> Result<(), String> {
 /// (review B's F4).  The recorded list is the set that was asserted when the baseline was
 /// last accepted; it may only grow.  Removing a key is a reviewed edit to that file.
 fn check_keys(asserted: &[String]) -> Result<(), String> {
-    let path = Path::new(REPO).join("docs/baseline/layout/asserted-keys.txt");
+    let path = Path::new(REPO).join("build-support/baseline/layout/asserted-keys.txt");
     let text = fs::read_to_string(&path).map_err(|e| {
         format!("{}: {e} (the layout key ratchet must exist; PORTING.md P-68 records why)",
                 path.display())
@@ -1099,7 +1099,7 @@ fn check_keys(asserted: &[String]) -> Result<(), String> {
 }
 
 fn layout_asserts() -> Result<PathBuf, String> {
-    let dir = Path::new(REPO).join("docs/baseline/layout");
+    let dir = Path::new(REPO).join("build-support/baseline/layout");
     let mut files: Vec<PathBuf> = fs::read_dir(&dir)
         .map_err(|e| e.to_string())?
         .filter_map(Result::ok)
@@ -1217,7 +1217,7 @@ fn layout_check() -> i32 {
     // stopped its assertions from running (measured: the skip list grew by `mirs`, `shadowed`,
     // `compile`, `live`, `` `error[E0428]: ` `` and `dispextern.rs`).  An entry is a line that
     // starts in column 1 and whose first token is a mirror name, so both filters are required.
-    let excluded: Vec<String> = fs::read_to_string("docs/baseline/layout-excluded-mirrors.txt")
+    let excluded: Vec<String> = fs::read_to_string("build-support/baseline/layout-excluded-mirrors.txt")
         .unwrap_or_default()
         .lines()
         .filter(|l| !l.starts_with(char::is_whitespace))
@@ -1241,7 +1241,7 @@ fn layout_check() -> i32 {
     // class in docs/baseline/layout-standalone-mirrors.txt (one file name per line) and the
     // complement is printed, not hidden.
     let standalone: Vec<String> =
-        fs::read_to_string("docs/baseline/layout-standalone-mirrors.txt")
+        fs::read_to_string("build-support/baseline/layout-standalone-mirrors.txt")
             .unwrap_or_default()
             .lines()
             .filter(|l| !l.starts_with('#') && !l.trim().is_empty())
@@ -1504,14 +1504,13 @@ fn probe_programs() -> Result<(), String> {
     // `build-tu src/sfnt.h` cannot compile any mirror that names `c_int` (the crate root is the
     // mirror, which carries no `use`), so the probe is what compiles the pair with the
     // `lisp.h`/`<setjmp.h>` names they take from their translation unit.
-    const PROBES: [&str; 16] = ["spikes/inline_probe.rs", "spikes/accessor_probe.rs",
-                                "spikes/write_probe.rs", "spikes/va_probe.rs",
-                                "spikes/layout.rs", "spikes/jump.rs", "spikes/scan.rs",
-                                "spikes/f_inc_probe.rs", "spikes/win_inc_probe.rs",
-                                "spikes/haiku_inc_probe.rs", "spikes/android_inc_probe.rs",
-                                "spikes/android_asset_probe.rs", "spikes/ns_inc_probe.rs",
-                                "spikes/x_inc_probe.rs", "spikes/sfnt_inc_probe.rs",
-                                "spikes/stdbit_family_probe.rs"];
+    const PROBES: [&str; 13] = ["tools/probes/inline_probe.rs", "tools/probes/accessor_probe.rs",
+                                "tools/probes/write_probe.rs", "tools/probes/va_probe.rs",
+                                "tools/probes/layout.rs", "tools/probes/jump.rs", "tools/probes/scan.rs",
+                                "tools/probes/f_inc_probe.rs", "tools/probes/android_inc_probe.rs",
+                                "tools/probes/android_asset_probe.rs", "tools/probes/ns_inc_probe.rs",
+                                "tools/probes/sfnt_inc_probe.rs",
+                                "tools/probes/stdbit_family_probe.rs"];
     let repo=fs::canonicalize(REPO).map_err(|e|e.to_string())?;
     let mut roots=serde_json::Map::new();
     for probe in PROBES {

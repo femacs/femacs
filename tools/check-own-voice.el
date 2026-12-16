@@ -21,7 +21,7 @@
 (defconst cov--platform-tree "platform")
 (defconst cov--platform-suffixes '(".swift" ".kt" ".cc"))
 
-(defconst cov--own-trees '("tools" "spikes" ".github" "femacs-build"))
+(defconst cov--own-trees '("tools" ".github" "femacs-build"))
 (defconst cov--own-suffixes
   '(".py" ".sh" ".c" ".h" ".rs" ".yml" ".yaml" ".toml"))
 (defconst cov--own-exempt
@@ -823,13 +823,13 @@ COUNTS is (READ QUOTED OWN)."
          (dolist (pair '(("tools" . "demo.py")
                          ("tools" . "demo.sh")
                          ("tools" . "demo.txt")
-                         ("spikes/miri" . "Cargo.lock")
+                         ("tools/probes/miri" . "Cargo.lock")
                          ("femacs-build/src" . "main.rs")))
            (write-f (expand-file-name (concat (car pair) "/" (cdr pair)) root) "# x\n"))
          (let ((walked (sort (mapcar #'file-name-nondirectory (cov--own-files root)) #'string<))
                (left (sort (cov--unscanned-own root) #'string<)))
            (if (or (not (equal walked '("demo.py" "demo.sh" "main.rs")))
-                   (not (equal left '("spikes/miri/Cargo.lock" "tools/demo.txt"))))
+                   (not (equal left '("tools/demo.txt" "tools/probes/miri/Cargo.lock"))))
                (progn
                  (setq failed (1+ failed))
                  (princ (format "FAIL selftest the walk binds the tool suffixes: %S / %S\n"

@@ -827,7 +827,7 @@
   "abi": "arm64-v8a",
   "provenance": {
     "baseline": "01bfbb7f3e1d8e6793a2dd71b81ac8ba43b29f99",
-    "input": "docs/baseline/config/android-arm64.json",
+    "input": "build-support/baseline/config/android-arm64.json",
     "normalized_macro": "EMACS_CONFIG_OPTIONS",
     "reason": "remove historical host path metadata; preserve target macros and features",
     "raw_options_sha256": "477f2201923478d3ec258cc1ca1ef5b96005c44edf173160e87dd39050227e62"

@@ -2,8 +2,8 @@
 
 > 本文件是**常驻规则的唯一落点**，开工前先读（含上下文被压缩或换执行者之后）。
 > 它只写**不可协商的约束 + 指向权威文档的指针**，细节不复述；冲突时**以权威文档为准**，
-> 并在同一轮修回本文件（裁定见 `PORTING.md` P-103）。
-> 规则变更：只改本文件，并在 `PORTING.md` 记一条裁定（P-1xx）、在 `docs/status.md` 记一轮读数。
+> 并在同一轮修回本文件（裁定见 `docs/porting/PORTING.md` P-103）。
+> 规则变更：只改本文件，并在 `docs/porting/PORTING.md` 记一条裁定（P-1xx）、在 `docs/status.md` 记一轮读数。
 
 ## 当前授权阶段（2026-10-24）
 
@@ -16,12 +16,12 @@
 | 文件 | 管什么 |
 | --- | --- |
 | `docs/goal.md` | 可粘贴的 goal：目标、硬约束、DoD（§10）、停止条件（§9） |
-| `PORTING.md` | C → Rust 映射的**裁决依据**，P-01…P-103 已知偏离项与裁定（§9 未决项表、§0 近期裁定表） |
-| `docs/port-master-plan.md` / `docs/port-plan.md` | 总计划（规模、方法论、批次、闸门、风险）；执行手册（D1–D12、逐文件循环） |
+| `docs/porting/PORTING.md` | C → Rust 映射的**裁决依据**，P-01…P-103 已知偏离项与裁定（§9 未决项表、§0 近期裁定表） |
+| `docs/porting/port-master-plan.md` / `docs/porting/port-plan.md` | 总计划（规模、方法论、批次、闸门、风险）；执行手册（D1–D12、逐文件循环） |
 | `docs/status.md` | 唯一的手工进度账：逐轮读数、装置配方、下一轮点名 |
-| `docs/port-inventory.md` / `docs/port-map.md` / `LIFETIMES.tsv` | 生成物台账（**禁止手改**） |
+| `docs/porting/port-inventory.md` / `docs/porting/port-map.md` / `docs/porting/LIFETIMES.tsv` | 生成物台账（**禁止手改**） |
 | `docs/retired-scaffolding.md` | 丢弃日志（P-102 ④） |
-| `docs/acceptance.md` / `docs/port-plan.md` §7.1 | 验收阶梯 L0–L5 |
+| `docs/acceptance.md` / `docs/porting/port-plan.md` §7.1 | 验收阶梯 L0–L5 |
 
 开工先确认 `git status --short` 和当前提交。独立生成与 macOS 构建不要求参照检出；`python3 tools/test-repository-bootstrap.py` 检查根布局和已提交输入。
 只有明确做对照审计且存在只读 `emacs/` 时，才运行 `tools/extract-abi.py --all` 与 `git -C emacs status --short`；缺参照不阻塞构建。

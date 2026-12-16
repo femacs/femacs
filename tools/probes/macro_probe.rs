@@ -7,12 +7,12 @@
 // which names a caller must have in scope.
 #![allow(non_camel_case_types, non_snake_case, non_upper_case_globals, dead_code,
          unused_imports, unused_macros, unused_variables, unused_unsafe, static_mut_refs)]
-include!("../src/include/config.rs");
-include!("../lib/include/stdio.rs");
-include!("../src/include/lisp.rs");
-include!("../src/include/itree.rs");
-include!("../src/include/character.rs");
-include!("../src/include/buffer.rs");
+include!("../../src/include/config.rs");
+include!("../../lib/include/stdio.rs");
+include!("../../src/include/lisp.rs");
+include!("../../src/include/itree.rs");
+include!("../../src/include/character.rs");
+include!("../../src/include/buffer.rs");
 
 // a translation unit's own storage
 static mut V_INT: EMACS_INT = 0;

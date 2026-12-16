@@ -62,7 +62,7 @@
    :command (list elisp-bin "--batch" "-Q" "--script" "tools/test-tooling-modernization.el")
    :timeout-ms 45000
    :cache-inputs '("tools/test-tooling-modernization.el"
-                   "maintenance/tooling-inventory.json"
+                   "build-support/tooling-inventory.json"
                    "tools")
    :tags '("static" "fast"))
 
@@ -72,7 +72,7 @@
    :title "Porting ledger symbol ticks consistency"
    :command (list elisp-bin "--batch" "-Q" "--script" "tools/check-ledger-ticks.el")
    :timeout-ms 30000
-   :cache-inputs '("tools/check-ledger-ticks.el" "docs/ports" "docs/port-map.md" "lib" "src")
+   :cache-inputs '("tools/check-ledger-ticks.el" "docs/porting/ports" "docs/porting/port-map.md" "lib" "src")
    :tags '("static" "fast"))
 
   (progn

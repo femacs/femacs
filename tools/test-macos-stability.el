@@ -126,7 +126,7 @@
   "Verify zero Python/Shell glue under tools/ and support-matrix anchors."
   (dolist (rel '("tools/verify-dod.sh" "tools/gen-lisp-mk.py" "tools/l1-worklist.sh"
                  "tools/loadup-fixture.sh" "tools/reconcile-link-ratchets.sh"
-                 "spikes/bytecode-hot/bytecode_hot.rs"))
+                 "tools/probes/bytecode-hot/bytecode_hot.rs"))
     (should (not (file-exists-p (std-path-join (list test-macos-stability--repo rel))))))
   (let ((tdir (std-path-join (list test-macos-stability--repo "tools"))))
     (should (null (std-fs-glob tdir "**/*.py")))

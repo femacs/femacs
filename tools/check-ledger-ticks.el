@@ -43,7 +43,7 @@
   "Parse `(REF . TARGET)' rows for `.rs' targets in REPO's `docs/port-map.md'."
   (let ((case-fold-search nil)
         (out nil)
-        (text (fe-ticks--read-file (expand-file-name "docs/port-map.md" repo))))
+        (text (fe-ticks--read-file (expand-file-name "docs/porting/port-map.md" repo))))
     (dolist (line (split-string text "\n" nil))
       (when (string-match fe-ticks--row-re line)
         (let ((ref (match-string 1 line))
@@ -86,7 +86,7 @@
         (unless (member c dedup)
           (push c dedup)))
       (setq dedup (nreverse dedup))
-      (let ((ledgers-dir (expand-file-name "docs/ports" repo))
+      (let ((ledgers-dir (expand-file-name "docs/porting/ports" repo))
             (found nil))
         (while (and dedup (null found))
           (let ((cand (expand-file-name (pop dedup) ledgers-dir)))

@@ -152,16 +152,16 @@ fn inventory_binds_kind_reference_and_fixture_sources() {
 
     for name in ["inline", "accessor", "write"] {
         let s = spec(&inventory, name);
-        let rust = format!("spikes/{name}_probe.rs");
-        let c = format!("spikes/{name}_probe.c");
+        let rust = format!("tools/probes/{name}_probe.rs");
+        let c = format!("tools/probes/{name}_probe.c");
         assert_eq!(s.rust_source, Some(rust.as_str()));
         assert_eq!(s.c_source, Some(c.as_str()));
         assert!(matches!(&s.reference, ReferenceRequirement::ConfiguredTree));
     }
     for name in ["va", "syshdrs"] {
         let s = spec(&inventory, name);
-        let rust = format!("spikes/{name}_probe.rs");
-        let c = format!("spikes/{name}_probe.c");
+        let rust = format!("tools/probes/{name}_probe.rs");
+        let c = format!("tools/probes/{name}_probe.c");
         assert_eq!(s.rust_source, Some(rust.as_str()));
         assert_eq!(s.c_source, Some(c.as_str()));
         assert!(matches!(&s.reference, ReferenceRequirement::None));
@@ -231,11 +231,11 @@ fn differential_plans_preserve_configured_include_order_and_real_source_inputs()
     };
     let ref_lib = root.join("reference-build/lib").display().to_string();
     let ref_src = root.join("reference-build/src").display().to_string();
-    let shim = repo().join("spikes/shim").display().to_string();
+    let shim = repo().join("tools/probes/shim").display().to_string();
     assert!(c_args.iter().any(|a| a == &ref_lib));
     assert!(c_args.iter().any(|a| a == &ref_src));
     assert!(c_args.iter().any(|a| a == &shim));
-    assert!(c_args.iter().any(|a| a.ends_with("spikes/inline_probe.c")));
+    assert!(c_args.iter().any(|a| a.ends_with("tools/probes/inline_probe.c")));
     assert!(
         index("-idirafter") < index(&shim),
         "-idirafter must precede shim"
@@ -341,7 +341,7 @@ fn miri_plan_uses_the_pinned_toolchain_and_isolated_miri_target() {
     assert!(text.contains(&pin(root).expect("pin")));
     assert!(text.contains("cargo"));
     assert!(text.contains(&run.path.join("miri-crate/Cargo.toml").display().to_string()));
-    assert!(!text.contains(&repo().join("spikes/miri/Cargo.toml").display().to_string()));
+    assert!(!text.contains(&repo().join("tools/probes/miri/Cargo.toml").display().to_string()));
 }
 
 #[test]
@@ -384,7 +384,7 @@ fn missing_fixture_or_dependency_fails_before_a_probe_run_is_reported() {
 fn miri_crate_materializes_owned_graph_without_touching_original_manifest() {
     let _timer = crate::test_support::CaseTimer::new("miri_crate_materializes_owned_graph");
     let actual = repo();
-    let source = actual.join("spikes/miri/Cargo.toml");
+    let source = actual.join("tools/probes/miri/Cargo.toml");
     let before = fs::read(&source).expect("original manifest");
     let fx = Fixture::new("miri-isolated-crate");
     let run = run_dir(fx.path());

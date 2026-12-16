@@ -32,7 +32,7 @@ pub(crate) fn config_source(stem: Option<&str>) -> Result<Option<PathBuf>, Strin
             .filter(|s| !s.is_empty())
             .map(|s| {
                 repo()
-                    .join("docs/baseline/config")
+                    .join("build-support/baseline/config")
                     .join(format!("{s}.json"))
             })
     });

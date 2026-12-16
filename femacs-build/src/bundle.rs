@@ -32,20 +32,11 @@ fn publication_path(path: &Path) -> Result<PathBuf, String> {
     )
     .map_err(|e| e.to_string())?;
     let actual = crate::tooling::resolved_output(path)?;
-    let info = repo.join("info");
-    let info_adjacent = actual.parent() == Some(repo.as_path())
-        && actual
-            .file_name()
-            .and_then(|n| n.to_str())
-            .map(|n| n.starts_with(".info."))
-            .unwrap_or(false);
-    if actual != info
-        && !info_adjacent
-        && ![repo.join("build"), repo.join("dist")]
-            .iter()
-            .any(|root| actual.starts_with(root) && actual != *root)
+    if ![repo.join("build"), repo.join("dist")]
+        .iter()
+        .any(|root| actual.starts_with(root) && actual != *root)
     {
-        return Err("publication must stay in owned build/dist or the generated Info set".into());
+        return Err("publication must stay in owned build/ or dist/".into());
     }
     Ok(actual)
 }

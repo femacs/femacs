@@ -60,47 +60,47 @@ pub(crate) fn inventory() -> Vec<ProbeSpec> {
         ProbeSpec {
             name: "inline",
             kind: Differential,
-            rust_source: Some("spikes/inline_probe.rs"),
-            c_source: Some("spikes/inline_probe.c"),
+            rust_source: Some("tools/probes/inline_probe.rs"),
+            c_source: Some("tools/probes/inline_probe.c"),
             generator: None,
             reference: ConfiguredTree,
         },
         ProbeSpec {
             name: "accessor",
             kind: Differential,
-            rust_source: Some("spikes/accessor_probe.rs"),
-            c_source: Some("spikes/accessor_probe.c"),
+            rust_source: Some("tools/probes/accessor_probe.rs"),
+            c_source: Some("tools/probes/accessor_probe.c"),
             generator: None,
             reference: ConfiguredTree,
         },
         ProbeSpec {
             name: "write",
             kind: Differential,
-            rust_source: Some("spikes/write_probe.rs"),
-            c_source: Some("spikes/write_probe.c"),
+            rust_source: Some("tools/probes/write_probe.rs"),
+            c_source: Some("tools/probes/write_probe.c"),
             generator: None,
             reference: ConfiguredTree,
         },
         ProbeSpec {
             name: "va",
             kind: Differential,
-            rust_source: Some("spikes/va_probe.rs"),
-            c_source: Some("spikes/va_probe.c"),
+            rust_source: Some("tools/probes/va_probe.rs"),
+            c_source: Some("tools/probes/va_probe.c"),
             generator: None,
             reference: ReferenceRequirement::None,
         },
         ProbeSpec {
             name: "syshdrs",
             kind: Differential,
-            rust_source: Some("spikes/syshdrs_probe.rs"),
-            c_source: Some("spikes/syshdrs_probe.c"),
+            rust_source: Some("tools/probes/syshdrs_probe.rs"),
+            c_source: Some("tools/probes/syshdrs_probe.c"),
             generator: None,
             reference: ReferenceRequirement::None,
         },
         ProbeSpec {
             name: "fam",
             kind: RustRun,
-            rust_source: Some("spikes/fam_probe.rs"),
+            rust_source: Some("tools/probes/fam_probe.rs"),
             c_source: None,
             generator: None,
             reference: ReferenceRequirement::None,
@@ -108,7 +108,7 @@ pub(crate) fn inventory() -> Vec<ProbeSpec> {
         ProbeSpec {
             name: "shadow",
             kind: RustRun,
-            rust_source: Some("spikes/shadow_probe.rs"),
+            rust_source: Some("tools/probes/shadow_probe.rs"),
             c_source: None,
             generator: None,
             reference: ReferenceRequirement::None,
@@ -116,7 +116,7 @@ pub(crate) fn inventory() -> Vec<ProbeSpec> {
         ProbeSpec {
             name: "macro",
             kind: RustMetadata,
-            rust_source: Some("spikes/macro_probe.rs"),
+            rust_source: Some("tools/probes/macro_probe.rs"),
             c_source: None,
             generator: None,
             reference: ReferenceRequirement::None,
@@ -132,7 +132,7 @@ pub(crate) fn inventory() -> Vec<ProbeSpec> {
         ProbeSpec {
             name: "miri",
             kind: Miri,
-            rust_source: Some("spikes/miri/src/main.rs"),
+            rust_source: Some("tools/probes/miri/src/main.rs"),
             c_source: None,
             generator: None,
             reference: ReferenceRequirement::None,
@@ -191,7 +191,7 @@ fn include_flags(repo: &Path, opts: &ProbeOptions, lisp: bool) -> Vec<OsString> 
         include("-I", config.join("lib"));
     } else {
         include("-I", config.join("lib"));
-        include("-idirafter", source_root().join("spikes/shim"));
+        include("-idirafter", source_root().join("tools/probes/shim"));
         include("-I", config.join("src"));
         include("-I", reference.join("src"));
         include("-I", reference.join("lib"));
@@ -452,7 +452,7 @@ fn validate_inputs(
     if matches!(spec.kind, ProbeKind::Miri) {
         hashes.insert(
             "miri_manifest".into(),
-            json!(tooling::sha256_file(&repo.join("spikes/miri/Cargo.toml"))?),
+            json!(tooling::sha256_file(&repo.join("tools/probes/miri/Cargo.toml"))?),
         );
     }
     let (reference, config) = references(repo, opts);
@@ -487,9 +487,9 @@ fn validate_inputs(
 fn prepare_miri(repo: &Path, run: &RunDirectory) -> Result<(), String> {
     let root = run.path.join("miri-crate");
     fs::create_dir(&root).map_err(|e| e.to_string())?;
-    crate::materialize(&repo.join("spikes/miri/src/main.rs"), &root.join("graph"))?;
+    crate::materialize(&repo.join("tools/probes/miri/src/main.rs"), &root.join("graph"))?;
     let manifest =
-        fs::read_to_string(repo.join("spikes/miri/Cargo.toml")).map_err(|e| e.to_string())?;
+        fs::read_to_string(repo.join("tools/probes/miri/Cargo.toml")).map_err(|e| e.to_string())?;
     if !manifest.contains("path = \"src/main.rs\"") {
         return Err("unexpected Miri fixture entrypoint".into());
     }

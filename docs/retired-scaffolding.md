@@ -492,3 +492,10 @@ G4 Android historical diagnostic stages: `back`, kernel-wchan-only `threads`, te
 | `crates/femacs-runtime-backends/src/terminfo_db.rs` | Phase 2 过渡期 terminfo 解析与 `%` 栈机实现；Phase 4 将全部现代终端协议、屏幕双缓冲差分与 terminfo 收拢进独立 `#![forbid(unsafe_code)]` crate | `crates/femacs-tty/src/terminfo.rs` + `crates/femacs-runtime-backends/src/terminfo.rs`（`pub use femacs_tty::terminfo`）；可由 `git show f60ccdfa:crates/femacs-runtime-backends/src/terminfo_db.rs` 恢复 | 2026-12-04 |
 | 旧 `-lncurses`/termcap TTY 输出链路 | 仅支持有限 8/256 色与传统控制码的终端渲染路径 | `crates/femacs-tty/src/{protocol,screen,ffi}.rs` + `crates/lisp-vm/src/ported/src/{term,keyboard}.rs`（DEC 2026 同步帧、CSI u、24-bit TrueColor、波浪下划线、Sixel、Kitty APC、OSC 52/8）；macOS live PTY 实测通过 | 2026-12-04 |
 | 非 macOS 历史 X11/GTK/GDI/OpenGL 后端构想 | Phase 4 按平台原生顶级栈替换为纯 Wayland/Vulkan 1.3、WinUI 3/D3D12/DirectComposition/DirectWrite/TSF 与 Jetpack Compose/Vulkan 1.3 NDK | `platform/linux/`、`platform/windows/`、`platform/android/{vulkan,compose,kotlin/FemacsVulkanSurface.kt}` 与 `femacs-build/src/platform_targets.rs`（物理 Linux/Windows/Android 实机运行验收待对应物理硬件执行） | 2026-12-04 |
+
+## 十七、根目录整理 Batch 1 退役一次性探索与旧探针（2026-12-16）
+
+| 路径 / 组 | 原用途 / 退役依据 | 取代者 / 恢复依据 | 日期 |
+| --- | --- | --- | --- |
+| `spikes/pgo-probe/`、`spikes/bytecode-hot/README.md`、`spikes/{c-ctype-low-byte-probe,gc-retention-probe,gc-size-threshold-probe,lisp-form-bisect,lisp-lexbind-probe,process-sentinel-advice-probe}.el`、`spikes/{switch-frame-probe,window_system_probe}.rs` | 已完成取证并合入正式文档/门禁的历史一次性探针；活跃编译器差异探针已统一迁入 `tools/probes/` | 各自结论已沉淀在 `docs/porting/`、`docs/testing-strategy.md` 与 `docs/archive/`；可由 `git show 23c9f61f:<path>` 恢复 | 2026-12-16 |
+| `spikes/{win_inc_probe,haiku_inc_probe,x_inc_probe}.rs` | 旧 Windows GDI / Haiku / X11 头文件镜像孤立编译探针；不再纳入现代原生前端构建链路 | 对应现代原生前端见 `platform/{windows,linux}/`；历史镜像可由 `git show 23c9f61f:<path>` 恢复 | 2026-12-16 |

@@ -158,7 +158,7 @@
 
 (ert-deftest test-tm-retention-inventory-and-zero-glue ()
   "Verify tooling-inventory.json SHA-256 + readers and zero non-external scripts."
-  (let* ((ipath (std-path-join (list test-tm--repo "maintenance" "tooling-inventory.json")))
+  (let* ((ipath (std-path-join (list test-tm--repo "build-support" "tooling-inventory.json")))
          (inv (std-json-parse (std-fs-read-string ipath)))
          (entries (append (append (gethash "entries" inv) nil)
                           (append (gethash "new_entries" inv) nil)))
@@ -170,7 +170,7 @@
       (puthash (gethash "path" e) t baseline-paths))
     (dolist (e entries)
       (puthash (gethash "path" e) e by-path))
-    (let* ((git-res (std-proc-run "git" '("-C" "." "ls-files" "--cached" "--others" "--exclude-standard" "tools" "spikes")
+    (let* ((git-res (std-proc-run "git" '("-C" "." "ls-files" "--cached" "--others" "--exclude-standard" "tools")
                                   (list (cons "cwd" test-tm--repo))))
            (listed (split-string (gethash "stdout" git-res) "\n" t)))
       (should (eql (gethash "code" git-res) 0))
@@ -187,7 +187,7 @@
                   (should readers)
                   (dolist (r readers)
                     (should (file-regular-p (std-path-join (list test-tm--repo (gethash "path" r)))))))))))))
-  (dolist (p '("spikes/pgo-probe/nostd-main.profraw" "spikes/pgo-probe/nostd-exit.profraw" "tools/check-android-apk.el"))
+  (dolist (p '("tools/probes/pgo-probe/nostd-main.profraw" "tools/probes/pgo-probe/nostd-exit.profraw" "tools/check-android-apk.el"))
     (if (string-suffix-p ".profraw" p)
         (should (not (file-exists-p (std-path-join (list test-tm--repo p)))))
       (let ((src (std-fs-read-string (std-path-join (list test-tm--repo p)))))

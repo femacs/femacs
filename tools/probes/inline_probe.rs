@@ -4,10 +4,10 @@
 #![allow(non_camel_case_types, non_snake_case, non_upper_case_globals, dead_code,
          unused_imports, unused_macros, unused_variables, unused_unsafe, static_mut_refs)]
 mod m {
-    include!("../src/include/config.rs");
-    include!("../lib/include/stdio.rs");
-    include!("../src/include/lisp.rs");
-    include!("../src/include/character.rs");
+    include!("../../src/include/config.rs");
+    include!("../../lib/include/stdio.rs");
+    include!("../../src/include/lisp.rs");
+    include!("../../src/include/character.rs");
 }
 use m::*;
 use std::ffi::{c_char, c_int};

@@ -46,8 +46,8 @@ use std::ffi::{c_char, c_int, c_long, c_void};
 #[derive(Clone, Copy)]
 pub struct Lisp_Object { pub word: usize }
 
-include!("../src/include/nsgui.rs");
-include!("../src/include/nsxwidget.rs");
+include!("../../src/include/nsgui.rs");
+include!("../../src/include/nsxwidget.rs");
 
 // The probe is a compile proof, not a program: every item of both mirrors is checked whether
 // or not anything uses it (`nsxwidget.rs`'s 21 entry points are declared and never defined

@@ -3,7 +3,7 @@
 /.x-cache/
 /.femacs-cache
 # Unchanged version-bound test payloads; identities remain in sources.json.
-/compatibility/stable-31.1/test/
+/build-support/compatibility/stable-31.1/test/
 /dist/macos
 /dist/lisp
 /dist/.macos.stage-*
@@ -12,11 +12,8 @@
 /dist/.lisp.previous-*
 /dist/releases/
 /dist/candidates/
-/info/
-/.info.stage-*
-/.info.previous-*
 /target
-/spikes/miri/target
+/tools/probes/miri/target
 
 #### generated Lisp products (status 4.372): the port's build outputs, not sources
 #

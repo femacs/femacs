@@ -133,7 +133,7 @@
                        (cons "etc" (std-path-join (list repo "etc")))
                        (cons "info" (if info-dir (expand-file-name info-dir repo)
                                       (std-path-join (list repo "info"))))
-                       (cons "bitmaps" (std-path-join (list repo "src" "bitmaps"))))))
+                       (cons "bitmaps" (std-path-join (list repo "crates" "lisp-vm" "src" "ported" "src" "bitmaps"))))))
       (when out-dir
         (let ((resolved (expand-file-name out-dir repo))
               (build-d (file-truename (std-path-join (list repo "build"))))

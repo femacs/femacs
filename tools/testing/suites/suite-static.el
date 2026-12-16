@@ -17,7 +17,7 @@
    :title "No bare reference product name in owned prose"
    :command (list elisp-bin "--batch" "-Q" "--script" "tools/check-own-voice.el")
    :timeout-ms 60000
-   :cache-inputs '("tools/check-own-voice.el" "tools/testing" "crates" "crates/femacs-build/src" "src" "lib" "lib-src" "platform")
+   :cache-inputs '("tools/check-own-voice.el" "tools/testing" "crates" "crates/femacs-build/src" "platform")
    :tags '("static" "fast"))
 
   (fe-test-register-case
@@ -36,10 +36,7 @@
                    "tools/unsafe-boundary-manifest.json"
                    "Cargo.toml"
                    "crates"
-                   "crates/femacs-build/src"
-                   "src"
-                   "lib"
-                   "lib-src")
+                   "crates/femacs-build/src")
    :tags '("static" "fast"))
 
   (fe-test-register-case
@@ -72,7 +69,7 @@
    :title "Porting ledger symbol ticks consistency"
    :command (list elisp-bin "--batch" "-Q" "--script" "tools/check-ledger-ticks.el")
    :timeout-ms 30000
-   :cache-inputs '("tools/check-ledger-ticks.el" "docs/porting/ports" "docs/porting/port-map.md" "lib" "src")
+   :cache-inputs '("tools/check-ledger-ticks.el" "docs/porting/ports" "docs/porting/port-map.md" "crates/lisp-vm/src/ported")
    :tags '("static" "fast"))
 
   (progn

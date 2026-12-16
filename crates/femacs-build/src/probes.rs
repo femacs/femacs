@@ -124,7 +124,7 @@ pub(crate) fn inventory() -> Vec<ProbeSpec> {
         ProbeSpec {
             name: "jni",
             kind: Jni,
-            rust_source: Some("src/include/jni.rs"),
+            rust_source: Some("crates/lisp-vm/src/ported/src/include/jni.rs"),
             c_source: None,
             generator: Some("tools/probe-inputs.el"),
             reference: ReferenceRequirement::None,
@@ -351,7 +351,7 @@ pub(crate) fn plan(
                     [
                         OsString::from("jni"),
                         ndk.join("sysroot/usr/include/jni.h").into_os_string(),
-                        source_root().join("src/include/jni.rs").into_os_string(),
+                        source_root().join("crates/lisp-vm/src/ported/src/include/jni.rs").into_os_string(),
                         out.clone().into_os_string(),
                     ],
                 ),

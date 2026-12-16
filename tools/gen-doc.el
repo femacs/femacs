@@ -473,7 +473,7 @@
   (if (member stem gen-doc--swift-stems)
       (std-path-join (list repo "platform" "macos" "Core" (concat stem ".swift")))
     (let ((found nil))
-      (dolist (d '("src" "crates/lisp-vm/src/ported/src" "lib" "lib-src" "lwlib" "oldXMenu"))
+      (dolist (d '("crates/lisp-vm/src/ported/src" "crates/lisp-vm/src/ported/lib" "crates/femacs-tools/src"))
         (unless found
           (let ((cand (std-path-join (list repo d (concat stem ".rs")))))
             (when (file-regular-p cand)

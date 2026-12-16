@@ -317,7 +317,7 @@ fn jni_plan_uses_android24_ndk_headers_and_owned_mirror() {
     let text = steps.iter().map(joined).collect::<Vec<_>>().join("\n");
     assert!(text.contains("aarch64-linux-android24"));
     assert!(text.contains("jni"));
-    assert!(text.contains("src/include/jni.rs"));
+    assert!(text.contains("crates/lisp-vm/src/ported/src/include/jni.rs"));
     assert!(steps.iter().any(|s| joined(s).contains("clang")));
     assert!(steps.iter().any(|s| joined(s).contains("rust")));
 }

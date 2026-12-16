@@ -79,6 +79,10 @@
     "crates/femacs-runtime-backends/src/tls_x509.rs",
     "crates/femacs-runtime-backends/src/treesit.rs",
     "crates/femacs-runtime-backends/src/xml.rs",
+    "crates/femacs-tools/src/asset-directory-tool.rs",
+    "crates/femacs-tools/src/emacsclient.rs",
+    "crates/femacs-tools/src/hexl.rs",
+    "crates/femacs-tools/src/make-fingerprint.rs",
     "crates/femacs-tty/src/protocol.rs",
     "crates/femacs-tty/src/screen.rs",
     "crates/femacs-tty/src/terminfo.rs",
@@ -212,10 +216,6 @@
     "crates/lisp/src/value.rs",
     "crates/lisp/tests/engine_integration.rs",
     "crates/lisp/tests/std_batteries_integration.rs",
-    "lib-src/asset-directory-tool.rs",
-    "lib-src/emacsclient.rs",
-    "lib-src/hexl.rs",
-    "lib-src/make-fingerprint.rs",
     "platform/linux/src/text_atlas.rs"
   ],
   "isolated_unsafe_boundaries": {

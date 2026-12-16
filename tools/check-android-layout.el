@@ -79,7 +79,7 @@
   (let ((found nil)
         (case-fold-search nil)
         (srcs nil))
-    (dolist (d '("src" "lib" "crates/lisp-vm/src/ported/src" "crates/lisp-vm/src/ported/lib"))
+    (dolist (d '("crates/lisp-vm/src/ported/src" "crates/lisp-vm/src/ported/lib"))
       (let ((dp (std-path-join (list repo d))))
         (when (file-directory-p dp)
           (dolist (p (std-fs-glob dp "**/*.rs"))

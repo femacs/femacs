@@ -134,7 +134,7 @@
     (should (null (std-fs-glob tdir "*.py")))
     (should (null (std-fs-glob tdir "*.sh"))))
   (let ((matrix (std-fs-read-string (std-path-join (list test-macos-stability--repo "docs" "support-matrix.md")))))
-    (dolist (retained '("Linux" "Windows" "Haiku" "Android arm64" "macOS arm64 Cocoa"))
+    (dolist (retained '("Linux" "Windows" "Android arm64" "macOS arm64 Cocoa"))
       (should (string-search retained matrix)))))
 
 (when (and noninteractive

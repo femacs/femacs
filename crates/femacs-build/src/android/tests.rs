@@ -283,7 +283,7 @@ fn build_preflight_failure_does_not_modify_tracked_config_or_create_a_product() 
     );
     let fx = Fixture::new("build-failure");
     let root = fx.path();
-    let config_before = fs::read(repo().join("src/include/config.rs")).expect("tracked config");
+    let config_before = fs::read(repo().join("crates/lisp-vm/src/ported/src/include/config.rs")).expect("tracked config");
     let support = root.join("support");
     fs::create_dir_all(&support).expect("support");
     fs::write(
@@ -303,7 +303,7 @@ fn build_preflight_failure_does_not_modify_tracked_config_or_create_a_product() 
     };
     assert!(build_android(&opts).is_err());
     assert_eq!(
-        fs::read(repo().join("src/include/config.rs")).expect("tracked config remains"),
+        fs::read(repo().join("crates/lisp-vm/src/ported/src/include/config.rs")).expect("tracked config remains"),
         config_before,
         "Android build must not mutate tracked configuration"
     );

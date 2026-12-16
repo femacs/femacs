@@ -91,7 +91,7 @@
         (st-rx (format "^\\(?:pub[ \t]+\\)?static mut %s[ \t]*:" (regexp-quote name)))
         (case-fold-search nil)
         (found nil))
-    (dolist (dir '("src" "lib" "lib/include"))
+    (dolist (dir '("crates/lisp-vm/src/ported/src" "crates/lisp-vm/src/ported/lib" "crates/lisp-vm/src/ported/lib/include"))
       (let ((dp (std-path-join (list repo dir))))
         (when (file-directory-p dp)
           (dolist (p (sort (std-fs-glob dp "*.rs") #'string<))

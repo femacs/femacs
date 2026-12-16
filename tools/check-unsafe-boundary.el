@@ -37,7 +37,7 @@
 (defconst cub--generated-include-prefixes '("uni-"))
 
 (defconst cub--ported-trees
-  '("src" "lib" "lib-src" "lwlib" "oldXMenu" "nt" "exec" "msdos"))
+  '())
 
 (defconst cub--native-crate-trees
   '("crates"))

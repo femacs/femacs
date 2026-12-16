@@ -499,3 +499,15 @@ G4 Android historical diagnostic stages: `back`, kernel-wchan-only `threads`, te
 | --- | --- | --- | --- |
 | `spikes/pgo-probe/`、`spikes/bytecode-hot/README.md`、`spikes/{c-ctype-low-byte-probe,gc-retention-probe,gc-size-threshold-probe,lisp-form-bisect,lisp-lexbind-probe,process-sentinel-advice-probe}.el`、`spikes/{switch-frame-probe,window_system_probe}.rs` | 已完成取证并合入正式文档/门禁的历史一次性探针；活跃编译器差异探针已统一迁入 `tools/probes/` | 各自结论已沉淀在 `docs/porting/`、`docs/testing-strategy.md` 与 `docs/archive/`；可由 `git show 23c9f61f:<path>` 恢复 | 2026-12-16 |
 | `spikes/{win_inc_probe,haiku_inc_probe,x_inc_probe}.rs` | 旧 Windows GDI / Haiku / X11 头文件镜像孤立编译探针；不再纳入现代原生前端构建链路 | 对应现代原生前端见 `platform/{windows,linux}/`；历史镜像可由 `git show 23c9f61f:<path>` 恢复 | 2026-12-16 |
+
+## 十八、根目录整理 Batch 3 历史转写目录收敛与旧平台退役清单（2026-12-16）
+
+基线 `9e79c390`；将根下仍活跃的 4 个配套命令行二进制（`emacsclient`、`hexl`、`make-fingerprint`、`asset-directory-tool`）收拢进 `crates/femacs-tools/src/`，将 Android / Linux / 共享 `src/`・`lib/`・`src/bitmaps/` 与及传递包含头文件收敛进 `crates/lisp-vm/src/ported/`，并正式删除根下 `src/`、`lib/`、`lib-src/`、`lwlib/`、`oldXMenu/`、`nt/`、`msdos/`、`exec/` 与 `platform/haiku/`：
+
+| 路径 / 组 | 原用途 / 退役依据 | 取代者 / 恢复依据 | 日期 |
+| --- | --- | --- | --- |
+| `msdos/`、`src/{msdos,dosfns}.rs`、`src/include/{msdos,dosfns}.rs` | MS-DOS / DJGPP 遗留平台端口，非现代目标支持面 | 无（现代目标架构不使用 DOS）；历史可由 `git show 9e79c390:<path>` 恢复 | 2026-12-16 |
+| `oldXMenu/`、根 `lwlib/`、`src/{xfns,xfont,xftfont,xgselect,xmenu,xrdb,xselect,xsettings,xsmfns,xterm,xwidget,pgtk*,ftfont,ftcrfont,hbfont,gtkutil,emacsgtkfixed,gfilenotify}.rs` | 传统 X11 / Motif / Xaw / GTK3 / PGTK / FreeType C 后端；现代 Linux 桌面统一走 `platform/linux/` | `platform/linux/`（Wayland + Vulkan + swash）与 `crates/femacs-tty/`；历史可由 `git show 9e79c390:<path>` 恢复 | 2026-12-16 |
+| `nt/`、`src/{w32*,w16select,cygw32}.rs`、`src/include/{w32*,cygw32}.rs`、`lib-src/ntlib.rs` | 遗留 MinGW / Cygwin / Win16 / GDI / Uniscribe 代码；Windows 原生桌面按架构规约由现代前端与 `windows-sys` 承担 | `platform/windows/`（WinUI 3 + Direct3D 12 + DirectWrite + TSF）与 `crates/lisp-vm/src/sys/`；历史可由 `git show 9e79c390:<path>` 恢复 | 2026-12-16 |
+| `platform/haiku/`、`src/haiku*.rs`、`src/include/haiku*.rs` | Haiku OS 窗口/前端实验端口，正式退役 | 支持矩阵见 `docs/support-matrix.md`；历史可由 `git show 9e79c390:<path>` 恢复 | 2026-12-16 |
+| `exec/`、根 `lib/` 其余 gnulib shim、`src/{gmalloc,ralloc,vm-limit,termcap,widget,android-emacs}.rs`、`lib-src/seccomp-filter.rs`、`tools/probes/{f_inc_probe,ns_inc_probe}.rs` | 未入构建链路的遗留 `exec/` loader、自定义旧堆/termcap 兼容垫片及依赖 `nt/`/`nsxwidget` 的孤立探针 | `crates/lisp-vm/`、`crates/femacs-runtime-backends/` 与 `tools/probes/` 其余 11 个活跃探针；历史可由 `git show 9e79c390:<path>` 恢复 | 2026-12-16 |

@@ -98,7 +98,7 @@
                         "#ifndef O_SEARCH\n#define O_SEARCH O_RDONLY\n#endif\n"
                         (mapconcat (lambda (n) (format "const long femacs_flag_%s = (long)(%s);\n" n n))
                                    check-android-constants--file-flags "")))
-         (fcntl-in (std-path-join (list repo "lib" "include" "fcntl.in.rs")))
+         (fcntl-in (std-path-join (list repo "crates" "lisp-vm" "src" "ported" "lib" "include" "fcntl.in.rs")))
          (rust-src (concat "#![allow(dead_code,non_camel_case_types,unused_imports,unused_unsafe,unsafe_op_in_unsafe_fn)]\n"
                            "use core::ffi::*;\n"
                            (format "include!(%s);\n" (std-json-stringify fcntl-in))
@@ -193,7 +193,7 @@
               (consts (make-hash-table :test 'equal))
               (compared 0)
               (bad nil))
-          (dolist (dir '("lib/include" "src/include"))
+          (dolist (dir '("crates/lisp-vm/src/ported/lib/include" "crates/lisp-vm/src/ported/src/include"))
             (let ((dp (std-path-join (list repo dir))))
               (when (file-directory-p dp)
                 (dolist (p (sort (std-fs-glob dp "*.rs") #'string<))

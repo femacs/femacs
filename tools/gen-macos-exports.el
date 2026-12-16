@@ -250,8 +250,8 @@
     (when (or (equal abs-out emacs-ref) (file-in-directory-p abs-out emacs-ref))
       (gen-macos-exports--die "reference source is read-only"))
     (let ((inc-paths nil))
-      (dolist (dir '("crates/lisp-vm/src/ported/src/include" "src/include"
-                     "crates/lisp-vm/src/ported/lib/include" "lib/include"))
+      (dolist (dir '("crates/lisp-vm/src/ported/src/include"
+                     "crates/lisp-vm/src/ported/lib/include"))
         (let ((d (std-path-join (list abs-repo dir))))
           (when (file-directory-p d)
             (dolist (p (std-fs-glob d "*.rs"))
@@ -291,10 +291,6 @@
             (setq pos (match-end 0))))))
 
     (let ((unit-paths nil))
-      (dolist (tree '("src" "lib" "lib-src" "nt" "lwlib" "oldXMenu" "exec" "msdos"))
-        (let ((d (std-path-join (list abs-repo tree))))
-          (when (file-directory-p d)
-            (dolist (p (std-fs-glob d "**/*.rs")) (push p unit-paths)))))
       (let ((pd (std-path-join (list abs-repo "crates" "lisp-vm" "src" "ported"))))
         (when (file-directory-p pd)
           (dolist (p (std-fs-glob pd "**/*.rs")) (push p unit-paths))))

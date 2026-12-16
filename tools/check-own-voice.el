@@ -16,7 +16,7 @@
 (require 'subr-x)
 
 (defconst cov--trees
-  '("src" "lib" "lib-src" "nt" "lwlib" "oldXMenu" "exec" "msdos"))
+  '("crates/lisp-vm/src/ported" "crates/femacs-tools"))
 
 (defconst cov--platform-tree "platform")
 (defconst cov--platform-suffixes '(".swift" ".kt" ".cc"))
@@ -778,8 +778,8 @@ COUNTS is (READ QUOTED OWN)."
        (lambda (root)
          (dolist (pair '(("platform/macos" . "demo.swift")
                          ("platform/android/kotlin" . "Demo.kt")
-                         ("platform/haiku" . "demo.cc")
-                         ("src" . "demo.rs")
+                         ("platform/linux" . "demo.cc")
+                         ("crates/lisp-vm/src/ported/src" . "demo.rs")
                          ("platform/macos" . "demo.m")))
            (write-f (expand-file-name (concat (car pair) "/" (cdr pair)) root) "// x\n"))
          (let ((walked (sort (mapcar #'file-name-nondirectory (cov--files root)) #'string<)))

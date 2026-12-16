@@ -99,7 +99,7 @@ fn set_profile_env (cmd: &mut Command, role: &str)
 /// with a target path, and the C tree's non-`src/` directories keep their own names (PORTING.md
 /// 0.1: `lib/`, `lib-src/`, `lwlib/`, `oldXMenu/`, `exec/`, `nt/`, `msdos/`), so the unit
 /// lookup and the whole-tree walks have to cover all of them.
-const UNIT_DIRS: &[&str] = &["src", "lib", "lib-src", "lwlib", "oldXMenu", "exec", "nt", "msdos"];
+const UNIT_DIRS: &[&str] = &["src", "lib", "lib-src"];
 
 pub(crate) fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -558,7 +558,7 @@ fn gen_config() -> i32 {
                               c_literal (&body)));
     }
     let out = std::env::var_os("FEMACS_CONFIG_RS").map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("src/include/config.rs"));
+        .unwrap_or_else(|| PathBuf::from("crates/lisp-vm/src/ported/src/include/config.rs"));
     fs::create_dir_all(out.parent().unwrap()).ok();
     if let Err(e) = fs::write(&out, rs) {
         return fail(e);
@@ -855,8 +855,10 @@ fn rust_type_expr(kind: &str, key: &str) -> Option<String> {
 /// C *object* are resolved through this map instead of the type list.
 fn declared_object_types() -> std::collections::BTreeMap<String, String> {
     let mut map = std::collections::BTreeMap::new();
-    let mut stack = vec![PathBuf::from("src/include"), PathBuf::from("src"),
-                         PathBuf::from("lib/include"), PathBuf::from("../lib/include")];
+    let mut stack = vec![PathBuf::from("crates/lisp-vm/src/ported/src/include"),
+                         PathBuf::from("crates/lisp-vm/src/ported/src"),
+                         PathBuf::from("crates/lisp-vm/src/ported/lib/include"),
+                         PathBuf::from("crates/lisp-vm/src/ported/lib")];
     while let Some(dir) = stack.pop() {
         let Ok(entries) = fs::read_dir(&dir) else { continue };
         for e in entries.filter_map(Result::ok) {
@@ -910,8 +912,10 @@ fn declared_object_types() -> std::collections::BTreeMap<String, String> {
 /// which turned the layout gate off silently (review B, F1).
 fn known_types() -> std::collections::BTreeSet<String> {
     let mut set = std::collections::BTreeSet::new();
-    let mut stack = vec![PathBuf::from("src/include"), PathBuf::from("src"),
-                         PathBuf::from("lib/include"), PathBuf::from("../lib/include")];
+    let mut stack = vec![PathBuf::from("crates/lisp-vm/src/ported/src/include"),
+                         PathBuf::from("crates/lisp-vm/src/ported/src"),
+                         PathBuf::from("crates/lisp-vm/src/ported/lib/include"),
+                         PathBuf::from("crates/lisp-vm/src/ported/lib")];
     while let Some(dir) = stack.pop() {
         let Ok(entries) = fs::read_dir(&dir) else { continue };
         for e in entries.filter_map(Result::ok) {
@@ -1205,7 +1209,7 @@ fn layout_check() -> i32 {
     src.push_str("use std::mem::{align_of, size_of, offset_of};\n");
     // Every header mirror, so the assertions run for all of them; globals.rs is
     // included by lisp.rs (mirroring lisp.h including <globals.h>).
-    let mut mirrors: Vec<PathBuf> = fs::read_dir("src/include")
+    let mut mirrors: Vec<PathBuf> = fs::read_dir("crates/lisp-vm/src/ported/src/include")
         .map(|d| d.filter_map(Result::ok).map(|e| e.path()).collect())
         .unwrap_or_default();
     mirrors.retain(|p| p.extension().map(|x| x == "rs").unwrap_or(false));
@@ -1256,7 +1260,7 @@ fn layout_check() -> i32 {
             .map(|l| l.split_whitespace().next().unwrap_or("").to_string())
             .filter(|l| l.ends_with(".rs"))
             .collect();
-    let mut lib_mirrors: Vec<PathBuf> = fs::read_dir("lib/include")
+    let mut lib_mirrors: Vec<PathBuf> = fs::read_dir("crates/lisp-vm/src/ported/lib/include")
         .map(|d| d.filter_map(Result::ok).map(|e| e.path()).collect())
         .unwrap_or_default();
     lib_mirrors.retain(|p| p.extension().map(|x| x == "rs").unwrap_or(false));
@@ -1294,11 +1298,11 @@ fn layout_check() -> i32 {
     // dedupe, so `dispextern.rs`'s `MAX_CHAR` and `character.rs`'s own `eassert!` were unresolved).
     // `lib/include` rather than `../lib/include`: the port's lib mirrors live inside
     // (the same mistake P-53 records for the type scan).
-    let mut foundation: Vec<PathBuf> = vec![PathBuf::from("lib/include/stdio.rs"),
-                                            PathBuf::from("lib/include/mini-gmp.rs"),
-                                            PathBuf::from("src/include/lisp.rs"),
-                                            PathBuf::from("src/include/character.rs"),
-                                            PathBuf::from("src/include/systime.rs")];
+    let mut foundation: Vec<PathBuf> = vec![PathBuf::from("crates/lisp-vm/src/ported/lib/include/stdio.rs"),
+                                            PathBuf::from("crates/lisp-vm/src/ported/lib/include/mini-gmp.rs"),
+                                            PathBuf::from("crates/lisp-vm/src/ported/src/include/lisp.rs"),
+                                            PathBuf::from("crates/lisp-vm/src/ported/src/include/character.rs"),
+                                            PathBuf::from("crates/lisp-vm/src/ported/src/include/systime.rs")];
     foundation.retain(|p| p.is_file());
     foundation.reverse();
     for f in foundation {
@@ -1512,11 +1516,11 @@ fn probe_programs() -> Result<(), String> {
     // `build-tu src/sfnt.h` cannot compile any mirror that names `c_int` (the crate root is the
     // mirror, which carries no `use`), so the probe is what compiles the pair with the
     // `lisp.h`/`<setjmp.h>` names they take from their translation unit.
-    const PROBES: [&str; 13] = ["tools/probes/inline_probe.rs", "tools/probes/accessor_probe.rs",
+    const PROBES: [&str; 11] = ["tools/probes/inline_probe.rs", "tools/probes/accessor_probe.rs",
                                 "tools/probes/write_probe.rs", "tools/probes/va_probe.rs",
                                 "tools/probes/layout.rs", "tools/probes/jump.rs", "tools/probes/scan.rs",
-                                "tools/probes/f_inc_probe.rs", "tools/probes/android_inc_probe.rs",
-                                "tools/probes/android_asset_probe.rs", "tools/probes/ns_inc_probe.rs",
+                                "tools/probes/android_inc_probe.rs",
+                                "tools/probes/android_asset_probe.rs",
                                 "tools/probes/sfnt_inc_probe.rs",
                                 "tools/probes/stdbit_family_probe.rs"];
     let repo=fs::canonicalize(REPO).map_err(|e|e.to_string())?;

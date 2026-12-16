@@ -22,8 +22,8 @@
 #![allow(non_camel_case_types, non_snake_case, non_upper_case_globals, dead_code,
          unused_imports, unused_macros, unused_variables, unused_unsafe, static_mut_refs,
          clashing_extern_declarations)]
-include!("../../src/include/config.rs");
-include!("../../src/include/lisp.rs");
-include!("../../src/include/android-asset.rs");
+include!("../../crates/lisp-vm/src/ported/src/include/config.rs");
+include!("../../crates/lisp-vm/src/ported/src/include/lisp.rs");
+include!("../../crates/lisp-vm/src/ported/src/include/android-asset.rs");
 
 fn main () {}

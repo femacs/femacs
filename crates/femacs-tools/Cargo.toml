@@ -7,19 +7,19 @@ publish = false
 
 [[bin]]
 name = "make-fingerprint"
-path = "../../lib-src/make-fingerprint.rs"
+path = "src/make-fingerprint.rs"
 
 [[bin]]
 name = "hexl"
-path = "../../lib-src/hexl.rs"
+path = "src/hexl.rs"
 
 [[bin]]
 name = "asset-directory-tool"
-path = "../../lib-src/asset-directory-tool.rs"
+path = "src/asset-directory-tool.rs"
 
 [[bin]]
 name = "emacsclient"
-path = "../../lib-src/emacsclient.rs"
+path = "src/emacsclient.rs"
 
 [dependencies]
 lisp-vm = { path = "../lisp-vm" }

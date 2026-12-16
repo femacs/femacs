@@ -129,10 +129,10 @@
          ((equal tok "--out") (setq out-dir (pop args)))
          ((equal tok "--report") (setq report t))
          (t (gen-android-assets--die "unknown option: %s" tok)))))
-    (let ((trees (list (cons "lisp" (std-path-join (list repo "lisp")))
-                       (cons "etc" (std-path-join (list repo "etc")))
+    (let ((trees (list (cons "lisp" (std-path-join (list repo "editor" "lisp")))
+                       (cons "etc" (std-path-join (list repo "editor" "etc")))
                        (cons "info" (if info-dir (expand-file-name info-dir repo)
-                                      (std-path-join (list repo "info"))))
+                                      (std-path-join (list repo "build" "info"))))
                        (cons "bitmaps" (std-path-join (list repo "crates" "lisp-vm" "src" "ported" "src" "bitmaps"))))))
       (when out-dir
         (let ((resolved (expand-file-name out-dir repo))

@@ -61,7 +61,8 @@
                        (string-suffix-p "/src/emacs.rs" filename))
                    (not (string-match-p "\"--help\"" source)))
           (error "startup option table missing from %s/%s" label filename))
-        (when (and (string= filename "lisp/startup.el")
+        (when (and (or (string= filename "lisp/startup.el")
+                       (string= filename "editor/lisp/startup.el"))
                    (not (string-match-p "command-switch-alist" source)))
           (error "startup code missing from %s/%s" label filename))
         (let ((line-no 1))
@@ -138,7 +139,8 @@
       (condition-case err
           (let* ((root (fe-cli-opt--repo-root))
                  (port-files (cons "crates/lisp-vm/src/ported/src/emacs.rs"
-                                   fe-cli-opt--startup-files))
+                                   (mapcar (lambda (p) (concat "editor/" p))
+                                           fe-cli-opt--startup-files)))
                  (upstream-files (cons "src/emacs.c" fe-cli-opt--startup-files))
                  (reference (expand-file-name "emacs" root)))
             (fe-cli-opt--check

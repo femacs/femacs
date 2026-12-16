@@ -10,26 +10,26 @@
 
 (let* ((targets (fe-test-targets))
        (editor (plist-get targets :editor))
-       (ert-files '("test/src/buffer-tests.el"
-                    "test/src/callint-tests.el"
-                    "test/src/casefiddle-tests.el"
-                    "test/src/character-tests.el"
-                    "test/src/chartab-tests.el"
-                    "test/src/cmds-tests.el"
-                    "test/src/data-tests.el"
-                    "test/src/doc-tests.el"
-                    "test/src/editfns-tests.el"
-                    "test/src/eval-tests.el"
-                    "test/src/floatfns-tests.el"
-                    "test/src/fns-tests.el"
-                    "test/src/json-tests.el"
-                    "test/src/keymap-tests.el"
-                    "test/src/marker-tests.el"
-                    "test/src/search-tests.el"
-                    "test/src/syntax-tests.el"
-                    "test/src/textprop-tests.el"
-                    "test/src/undo-tests.el"
-                    "test/lisp/sort-tests.el")))
+       (ert-files '("editor/test/src/buffer-tests.el"
+                    "editor/test/src/callint-tests.el"
+                    "editor/test/src/casefiddle-tests.el"
+                    "editor/test/src/character-tests.el"
+                    "editor/test/src/chartab-tests.el"
+                    "editor/test/src/cmds-tests.el"
+                    "editor/test/src/data-tests.el"
+                    "editor/test/src/doc-tests.el"
+                    "editor/test/src/editfns-tests.el"
+                    "editor/test/src/eval-tests.el"
+                    "editor/test/src/floatfns-tests.el"
+                    "editor/test/src/fns-tests.el"
+                    "editor/test/src/json-tests.el"
+                    "editor/test/src/keymap-tests.el"
+                    "editor/test/src/marker-tests.el"
+                    "editor/test/src/search-tests.el"
+                    "editor/test/src/syntax-tests.el"
+                    "editor/test/src/textprop-tests.el"
+                    "editor/test/src/undo-tests.el"
+                    "editor/test/lisp/sort-tests.el")))
   (when editor
     (let ((runtime-inputs (fe-test-product-runtime-inputs editor)))
       (dolist (rel ert-files)

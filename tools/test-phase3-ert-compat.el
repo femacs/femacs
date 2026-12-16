@@ -12,37 +12,37 @@
 (require 'json)
 
 (defconst p3-ert--core-files
-  '("test/src/alloc-tests.el"
-    "test/src/buffer-tests.el"
-    "test/src/callint-tests.el"
-    "test/src/casefiddle-tests.el"
-    "test/src/character-tests.el"
-    "test/src/chartab-tests.el"
-    "test/src/cmds-tests.el"
-    "test/src/coding-tests.el"
-    "test/src/data-tests.el"
-    "test/src/decompress-tests.el"
-    "test/src/doc-tests.el"
-    "test/src/editfns-tests.el"
-    "test/src/eval-tests.el"
-    "test/src/floatfns-tests.el"
-    "test/src/fns-tests.el"
-    "test/src/indent-tests.el"
-    "test/src/json-tests.el"
-    "test/src/keymap-tests.el"
-    "test/src/lcms-tests.el"
-    "test/src/lread-tests.el"
-    "test/src/marker-tests.el"
-    "test/src/print-tests.el"
-    "test/src/regex-emacs-tests.el"
-    "test/src/search-tests.el"
-    "test/src/sqlite-tests.el"
-    "test/src/syntax-tests.el"
-    "test/src/textprop-tests.el"
-    "test/src/timefns-tests.el"
-    "test/src/undo-tests.el"
-    "test/src/xml-tests.el"
-    "test/lisp/sort-tests.el")
+  '("editor/test/src/alloc-tests.el"
+    "editor/test/src/buffer-tests.el"
+    "editor/test/src/callint-tests.el"
+    "editor/test/src/casefiddle-tests.el"
+    "editor/test/src/character-tests.el"
+    "editor/test/src/chartab-tests.el"
+    "editor/test/src/cmds-tests.el"
+    "editor/test/src/coding-tests.el"
+    "editor/test/src/data-tests.el"
+    "editor/test/src/decompress-tests.el"
+    "editor/test/src/doc-tests.el"
+    "editor/test/src/editfns-tests.el"
+    "editor/test/src/eval-tests.el"
+    "editor/test/src/floatfns-tests.el"
+    "editor/test/src/fns-tests.el"
+    "editor/test/src/indent-tests.el"
+    "editor/test/src/json-tests.el"
+    "editor/test/src/keymap-tests.el"
+    "editor/test/src/lcms-tests.el"
+    "editor/test/src/lread-tests.el"
+    "editor/test/src/marker-tests.el"
+    "editor/test/src/print-tests.el"
+    "editor/test/src/regex-emacs-tests.el"
+    "editor/test/src/search-tests.el"
+    "editor/test/src/sqlite-tests.el"
+    "editor/test/src/syntax-tests.el"
+    "editor/test/src/textprop-tests.el"
+    "editor/test/src/timefns-tests.el"
+    "editor/test/src/undo-tests.el"
+    "editor/test/src/xml-tests.el"
+    "editor/test/lisp/sort-tests.el")
   "Core C/Rust-ported & core Lisp ERT files validated on macOS.")
 
 (defun p3-ert--parse-summary (text)
@@ -89,7 +89,7 @@
             (let* ((default-directory (file-name-as-directory repo))
                    (process-environment
                     (append (list (concat "HOME=" tmp-home)
-                                  (concat "EMACS_TEST_DIRECTORY=" (expand-file-name "test" repo))
+                                  (concat "EMACS_TEST_DIRECTORY=" (expand-file-name "editor/test" repo))
                                   "LC_ALL=C"
                                   "TERM=dumb"
                                   "FEMACS_JIT=1")
@@ -121,9 +121,9 @@
                       (unexp (nth 3 sum))
                       (skip (nth 4 sum))
                       (allowed-skip (cond
-                                     ((equal rel "test/src/fns-tests.el") 2)
-                                     ((member rel '("test/src/buffer-tests.el"
-                                                    "test/src/casefiddle-tests.el"))
+                                     ((equal rel "editor/test/src/fns-tests.el") 2)
+                                     ((member rel '("editor/test/src/buffer-tests.el"
+                                                    "editor/test/src/casefiddle-tests.el"))
                                       1)
                                      (t 0))))
                   (setq total-ran (+ total-ran ran)

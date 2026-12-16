@@ -32,7 +32,10 @@
       (error "image-loader-protection needs IMAGE_LOADER_ROOT")))
 
 (defun image-loader-protection--path (relative)
-  (expand-file-name relative (image-loader-protection--root)))
+  (let ((direct (expand-file-name relative (image-loader-protection--root)))
+        (under-editor (expand-file-name (concat "editor/" relative)
+                                        (image-loader-protection--root))))
+    (if (file-exists-p direct) direct under-editor)))
 
 (defun image-loader-protection--slurp (file)
   "Return FILE's bytes as a unibyte string."

@@ -1,4 +1,4 @@
-<p align="center"><img src="packaging/assets/fe-logo.png" width="180" alt="Fe — iron F and vertical GNU-inspired horns"></p>
+<p align="center"><img src="crates/fe-packaging/assets/fe-logo.png" width="180" alt="Fe — iron F and vertical GNU-inspired horns"></p>
 
 # Fe
 
@@ -104,14 +104,14 @@ requirements, clean-export evidence and optional reference-audit boundary.
 
 ### macOS command-line launchers
 
-After building or installing the Cocoa app, run `cargo install --locked --path cli`
+After building or installing the Cocoa app, run `cargo install --locked --path crates/femacs`
 from the repository root. The `femacs` package installs two commands:
 
 - `femacs notes.org` forwards arguments directly to the editor. Use `femacs -nw notes.org` for native terminal startup.
 - `fe notes.org` uses the clean terminal preset. Use `fe -1 a.txt b.txt` to open files one at a time or `fe -R -nw notes.org` to discard the preset and use native terminal startup.
 
 Both launchers require the Cocoa app. Set `FEMACS_APP` to its bundle path if it
-is outside the standard Applications folders. See the [launcher guide](cli/README.md).
+is outside the standard Applications folders. See the [launcher guide](crates/femacs/README.md).
 
 ## Local acceptance
 
@@ -138,10 +138,8 @@ Differential ERT remains an optional audit: `check-ert.py` is strict by default 
 
 ## Source layout
 
-`src/`, `lib/`, `lib-src/`, `platform/`, `cli/`, `packaging/`, and `femacs-build/` live at the repository root alongside workspace crates under `crates/`:
-`crates/lisp-vm`, `crates/lisp-std`, `crates/lisp`, `crates/elisp`, `crates/femacs-host`, `crates/femacs-tools`, and `crates/http-host`.
-`lisp/`, `leim/`, `admin/` and `etc/` contain the committed raw inputs and generators;
-`doc/` is the copied manual source and `docs/` is project documentation.
+Workspace Rust crates live under `crates/` (`lisp-vm`, `lisp-std`, `lisp`, `elisp`, `femacs`, `femacs-build`, `fe-packaging`, `femacs-host`, `femacs-tools`, `femacs-runtime-backends`, `femacs-render-abi`, `femacs-tty`, `femacs-x`, `http-host`), native platform shells live under `platform/`, and packaging/distribution recipes live under `packaging/`.
+`editor/` holds the 1:1 raw Lisp, data, input-method, manual, generator, and test trees (`lisp/`, `etc/`, `leim/`, `doc/`, `admin/`, `test/`), while `docs/` is project documentation.
 `build-support/` contains maintained target/recipe descriptions. `build/`, `target/`,
 `.femacs-cache/` and `dist/macos/` are generated and ignored.
 
@@ -193,8 +191,8 @@ No new Lisp native compiler or collector is enabled.
 
 ## Release packages
 
-The independent [`packaging`](packaging/README.md) workspace module owns artwork and
-platform packaging. On macOS, package an already built native app with:
+The independent [`fe-packaging`](crates/fe-packaging/README.md) workspace crate owns artwork and
+native app packaging alongside Homebrew/npm recipes in `packaging/`. On macOS, package an already built native app with:
 
 ```sh
 cargo run -p fe-packaging -- macos --app dist/macos/Femacs.app --out dist/releases/local

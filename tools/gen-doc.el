@@ -483,7 +483,7 @@
 (defun gen-doc-write-owned (repo &optional out-path only-section)
   "Build owned etc/DOC under REPO writing OUT-PATH, returning (BYTES . SECTIONS)."
   (let* ((abs-repo (file-truename (expand-file-name repo)))
-         (dest (expand-file-name (or out-path "etc/DOC") abs-repo))
+         (dest (expand-file-name (or out-path "editor/etc/DOC") abs-repo))
          (emacs-ref (file-truename (expand-file-name "emacs" abs-repo)))
          (order (split-string (std-fs-read-string (std-path-join (list abs-repo "build-support" "doc-sections.txt"))) "\n" t))
          (pending nil))
@@ -524,7 +524,7 @@
          (args (if (equal (car raw) "--") (cdr raw) raw))
          (script-file (expand-file-name load-file-name))
          (repo (directory-file-name (file-name-directory (directory-file-name (file-name-directory script-file)))))
-         (out "etc/DOC")
+         (out "editor/etc/DOC")
          (section nil))
     (setq command-line-args-left nil)
     (while args

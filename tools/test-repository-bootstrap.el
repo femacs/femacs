@@ -71,10 +71,10 @@
                "platform/macos/Core/MacTermRuntime.swift"
                "platform/macos/Metal/Metal4Renderer.swift"
                "crates/femacs-build/src/main.rs"
-               "lisp/ldefs-boot.el"
-               "admin/unidata/UnicodeData.txt"
-               "admin/grammars/c.by"
-               "leim/MISC-DIC/pinyin.map"))
+               "editor/lisp/ldefs-boot.el"
+               "editor/admin/unidata/UnicodeData.txt"
+               "editor/admin/grammars/c.by"
+               "editor/leim/MISC-DIC/pinyin.map"))
     (let ((full (expand-file-name p repo)))
       (unless (file-regular-p full)
         (error "missing required source/input: %s" p))
@@ -83,18 +83,18 @@
 
 (defun fe-boot--check-ignore-rules (repo)
   "Verify root `.gitignore' distinguishes generated artifacts from raw inputs."
-  (dolist (name '("lisp/loaddefs.el"
-                  "lisp/theme-loaddefs.el"
-                  "lisp/sample.elc"
-                  "etc/charsets/8859-2.map"
+  (dolist (name '("editor/lisp/loaddefs.el"
+                  "editor/lisp/theme-loaddefs.el"
+                  "editor/lisp/sample.elc"
+                  "editor/etc/charsets/8859-2.map"
                   "target/temporary-file"
                   "dist/lisp/manifest.json"
                   "dist/lisp/bin/http-host"))
     (unless (eql (fe-boot--git-check-ignore repo name) 0)
       (error "generated output exposed: %s" name)))
-  (dolist (name '("test/data/bootstrap.xml"
-                  "etc/images/source.svg"
-                  "etc/icons/source.svg"))
+  (dolist (name '("editor/test/data/bootstrap.xml"
+                  "editor/etc/images/source.svg"
+                  "editor/etc/icons/source.svg"))
     (unless (eql (fe-boot--git-check-ignore repo name) 1)
       (error "source/fixture broadly ignored: %s" name))))
 
@@ -155,7 +155,7 @@
                            (error "expected femacs/ prefix in %s" name)))
               (top (car rel-parts)))
          (when (member top allowed)
-           (let* ((rel (mapconcat #'identity rel-parts "/"))
+           (let* ((rel (concat "editor/" (mapconcat #'identity rel-parts "/")))
                   (got (fe-boot--read-file-sha256 (expand-file-name rel repo))))
              (unless (string= got digest)
                (error "byte preservation mismatch for %s" rel))))))

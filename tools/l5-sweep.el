@@ -67,8 +67,7 @@
                   (std-path-join (list abs-repo "build" "acceptance" "l5"
                                        (format "%d-%06x" (emacs-pid) (random #x1000000))))))
          (parts (split-string raw "/"))
-         (forbidden '("emacs" ".git" "src" "lib" "lib-src" "femacs-build" "lisp" "leim"
-                      "etc" "doc" "test" "admin" "platform" "maintenance" "build-support" "tools")))
+         (forbidden '("emacs" ".git" "crates" "editor" "platform" "build-support" "tools" "docs" "packaging")))
     (when (or (member ".." parts) (file-symlink-p raw))
       (error "Output must not contain parent traversal or symlinks"))
     (let ((abs-out (expand-file-name raw abs-repo)))

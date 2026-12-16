@@ -27905,3 +27905,16 @@ CLN269 retired the superseded single-product candidate and two rule-check output
 - **Host Reinstall & Pre-Publish Gates (`0.0.4`)**:
   - Rebuilt `dist/macos/Femacs.app` (`cargo x build-macos`), atomically installed `/Applications/Fe.app` (`codesign --verify --deep --strict` exit `0`) and `/usr/local/bin/{elisp,femacs,fe}` (`elisp 0.0.4`), verified `FEMACS_JIT=1/0` `call-process`, `femacs`/`fe` batch return `("727e86aae8ce76e50343d13c0da6b77e3aae2b5c" 0)`, and `--jit-only` (`BENCH_JIT_WORKLOADS_PASS`, `sustained-compile` `0.75x`).
   - `packaging/npm/femacs` `npm test` `9/9 PASS` (`FEMACS_NPM_ELISCRIPT_TESTS_OK (9 cases)`); `cargo run -p femacs-build -- release check --version 0.0.4 --allow-dirty` (`5/5` crates `0.02–4.01 MiB < 10 MiB`, `release check v0.0.4: OK`); `cargo x check-all` (`femacs-build 120/120` PASS).
+
+### 2026-12-16 — Repository Root Directory Reorganization (`0.0.4`, `[skip ci]`, No Release)
+
+- **Root Clutter & Docs Consolidation (`05b4129f`)**:
+  - Removed untracked root caches/info leftovers and updated generated Info publication to `build/info/` (`build/.info.previous-*`).
+  - Consolidated `PORTING.md`, `LIFETIMES.tsv`, `docs/port*.md`, and `docs/ports/` into `docs/porting/`; moved build inputs (`baseline/`, `tooling-inventory.json`, `compatibility/`) into `build-support/`; archived `maintenance/` and dated stage docs into `docs/archive/`; relocated active probes from `spikes/` into `tools/probes/`.
+- **Workspace Unification (`9e79c390`)**:
+  - Moved `cli/` -> `crates/femacs/`, `femacs-build/` -> `crates/femacs-build/`, and the `fe-packaging` crate into `crates/fe-packaging/` (leaving `packaging/{homebrew,npm}` untouched), unifying all `CARGO_MANIFEST_DIR` lookups through `crate::repo_root()`.
+- **Ported Convergence & Legacy Platform Retirement (`69185252`)**:
+  - Moved active CLI tools (`emacsclient`, `hexl`, `make-fingerprint`, `asset-directory-tool`) into `crates/femacs-tools/src/` and active Linux/Android/bitmap/module ABI units & transitive headers into `crates/lisp-vm/src/ported/`.
+  - Eliminated root `src/`, `lib/`, `lib-src/`, `lwlib/`, `oldXMenu/`, `nt/`, `msdos/`, `exec/`, and `platform/haiku/`, logging explicit retirements in `docs/retired-scaffolding.md` and `docs/support-matrix.md`.
+- **Editor Subtree Grouping**:
+  - Moved `lisp/`, `etc/`, `leim/`, `doc/`, `admin/`, `test/` verbatim under `editor/` (15 tracked root entries total), preserving 1:1 upstream directory parity while keeping `docs/` at root for Pages (`docs/index.html`, `docs/pages/`).

@@ -21,7 +21,7 @@
     (directory-file-name
      (file-name-directory (file-truename (or load-file-name buffer-file-name default-directory)))))))
 
-(defvar check-ert-port-test (std-path-join (list check-ert--repo "test")))
+(defvar check-ert-port-test (std-path-join (list check-ert--repo "editor" "test")))
 (defvar check-ert-ref-test (std-path-join (list check-ert--repo "emacs" "test")))
 (defvar check-ert-port-prog (std-path-join (list check-ert--repo "build" "terminal" "port" "src" "emacs")))
 (defvar check-ert-ref-prog (std-path-join (list check-ert--repo "build" "emacs-ref" "src" "emacs")))

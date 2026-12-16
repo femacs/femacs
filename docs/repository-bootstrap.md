@@ -2,7 +2,7 @@ Resource generation that executes an editor requires `--program <explicit-owned-
 
 ## 当前独立构建入口
 
-正常 `femacs-build build-terminal` 和 `build-macos` 在最终 dump 后用当前自有程序导出 Org、生成完整68份 Info，并验证文件集合。终端以独占暂存/原子交换发布根 `info/`，保留旧集合；Cocoa 从自己的完整集合复制到包内后签名。需要 GNU Texinfo 的 `makeinfo` 与 `install-info`。显式 `cargo run -p femacs-build -- build-manuals --format html --program PATH --out build/NEW` 生成可选HTML；新输出必须不存在。忽略文件始终是产物，原始文档及导出器为已提交输入。
+正常 `femacs-build build-terminal` 和 `build-macos` 在最终 dump 后用当前自有程序导出 Org、生成完整68份 Info，并验证文件集合。终端以独占暂存/原子交换发布至 `build/info/`，保留旧集合；Cocoa 从自己的完整集合复制到包内后签名。需要 GNU Texinfo 的 `makeinfo` 与 `install-info`。显式 `cargo run -p femacs-build -- build-manuals --format html --program PATH --out build/NEW` 生成可选HTML；新输出必须不存在。忽略文件始终是产物，原始文档及导出器为已提交输入。
 
 Android 独立入口为 `cargo run -p femacs-build -- android build --assets --package --debuggable --out build/NEW`，读取 `build-support/android/arm64/`，使用当前最新LTS JDK25、已安装SDK/NDK及Kotlin，不依赖参照configure或旧对象。构建/检查仍须在外部资源保护下运行。静态包、正常/checking共享库与设备验收分别记录；完整状态及保留平台见[support-matrix.md](support-matrix.md)。设备入口为 `tools/android-device.py accept --apk APK --so SO --out build/NEW`，仅创建本次所属的新模拟器；检查既有设备须显式 `inspect --serial SERIAL`，不隐式安装或重启。
 
@@ -48,7 +48,7 @@ Python 环境执行 `python3 -m pip install -r tools/requirements-runtime.txt`�
 
 已有同一安装的选择回执时，使用 `python3 tools/runtime-reference-probe.py --build <fresh-build> --prior-selection <existing-selection.json> --out <fresh-build-output>`。它要求当前参照内容身份仍与旧选择一致，保留该epoch，并用真实新进程重新采样；历史回执不改写。
 
-从干净检出新建来源时，显式提供官方固定配方的`--recipe-info`、实际Cellar的`--install-receipt`、现有`--build-config`、按`<sha256>.patch`命名的`--patch-directory`及非空`--epoch`。配方JSON、补丁和安装回执必须来自实际固定配方/安装过程，不能手造运行事实。数据树比较可传既有`--upstream-tree-comparison`，也可传已取得固定上游对象的`--upstream-repository`和40位`--candidate-data-commit`，由工具只读比较`lisp/leim/test/etc/doc/admin`六棵Git树；不更新任一检出。该提交仅描述Git数据树，输出另绑定实际编译源清单，不把未提交VM说成该Git提交编译品，也不认证安装库逐字节相同。以上来源与`--prior-selection`互斥。
+从干净检出新建来源时，显式提供官方固定配方的`--recipe-info`、实际Cellar的`--install-receipt`、现有`--build-config`、按`<sha256>.patch`命名的`--patch-directory`及非空`--epoch`。配方JSON、补丁和安装回执必须来自实际固定配方/安装过程，不能手造运行事实。数据树比较可传既有`--upstream-tree-comparison`，也可传已取得固定上游对象的`--upstream-repository`和40位`--candidate-data-commit`，由工具只读比较 `editor/{lisp,leim,test,etc,doc,admin}` 六棵Git树；不更新任一检出。该提交仅描述Git数据树，输出另绑定实际编译源清单，不把未提交VM说成该Git提交编译品，也不认证安装库逐字节相同。以上来源与`--prior-selection`互斥。
 
 采样必须在当前外部runtime保护下执行，实际编辑器单进程默认60秒、最高90秒。工具核验七项退出保护和全61产品，原安装/配置/输入不得改变；显式记录未嵌入的运行时Git变量为null。来源或实际采样不匹配即失败，不用新标签覆盖旧观测。输出是诊断及准入证据，不能替代完整稳定语料、图形或性能验收。
 

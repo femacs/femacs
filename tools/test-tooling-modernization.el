@@ -199,7 +199,7 @@
     (should (eql (gethash "code" ls-res) 0))
     (dolist (f (split-string (gethash "stdout" ls-res) "\n" t))
       (when (and (string-match-p "\\.\\(py\\|sh\\|bash\\|zsh\\|pl\\|rb\\|ps1\\|bat\\)\\'" f)
-                 (not (string-match-p "\\`\\(lisp\\|test\\|etc\\|doc\\|leim\\|admin\\|emacs\\)/" f))
+                 (not (string-match-p "\\`\\(?:editor/\\)?\\(lisp\\|test\\|etc\\|doc\\|leim\\|admin\\|emacs\\)/" f))
                  (not (member f '("docs/install.sh"
                                   "packaging/homebrew/elisp.rb"
                                   "packaging/homebrew/femacs.rb"))))

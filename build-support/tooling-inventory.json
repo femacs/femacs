@@ -19,12 +19,12 @@
         {
           "anchor": "baseline line 3449",
           "kind": "literal-location; not a call proof",
-          "path": "femacs-build/src/main.rs"
+          "path": "crates/femacs-build/src/main.rs"
         },
         {
           "anchor": "gate_probes",
           "kind": "baseline executed dispatch",
-          "path": "femacs-build/src/main.rs"
+          "path": "crates/femacs-build/src/main.rs"
         }
       ],
       "reason": "replace duplicated or unsafe policy while preserving CLI capability",
@@ -54,14 +54,14 @@
         {
           "anchor": "baseline line 2034",
           "kind": "literal-location; not a call proof",
-          "path": "femacs-build/src/main.rs"
+          "path": "crates/femacs-build/src/main.rs"
         }
       ],
       "reason": "retain required or unproved input; no removal inferred from language/name/literal absence",
       "replacement": null,
       "sha256": "368274df416ee83d1465cc7e1c0169cc990f10c9fc4170cfa306d8928eacfe93",
       "uncertainty": "complete dynamic readers not proved; retained conservatively",
-      "current_sha256": "864f2709dc9b6cb07a49bd78f1b80474fee973365e85279838e00dbc86105b36"
+      "current_sha256": "fca1f6da75028a3fc0e5fd1f67bf135fb17f1fb06904af27a45acf7427e8d079"
     },
     {
       "bytes": 4356,
@@ -78,7 +78,7 @@
     {
       "bytes": 1709,
       "current_bytes": 1730,
-      "current_sha256": "f776001acea57336e340d38775cf4da815e7412a8338643144f78c5975370437",
+      "current_sha256": "442182216336a533c4f70b4a81e190fd7cd5a2d2bdf8a9fe1ac11a622355b7c7",
       "decision": "retain",
       "family": "fixture",
       "git_blob": "ace22532bd2fee94b931bbb42acdae4613142ca8",
@@ -87,7 +87,7 @@
         {
           "anchor": "baseline line 2039",
           "kind": "literal-location; not a call proof",
-          "path": "femacs-build/src/main.rs"
+          "path": "crates/femacs-build/src/main.rs"
         }
       ],
       "reason": "retain required or unproved input; no removal inferred from language/name/literal absence",
@@ -98,7 +98,7 @@
     {
       "bytes": 1666,
       "current_bytes": 1680,
-      "current_sha256": "723f7dffbec2cd90e26a02eab612594fa205fccff2d2c7860e8d0026da87089a",
+      "current_sha256": "4726001e321e914b551a4e1d1bdc0e3528430e045f48c1843351caf0779954ca",
       "decision": "retain",
       "family": "fixture",
       "git_blob": "fed38633b8343d795374ce486016978c321a04e9",
@@ -107,7 +107,7 @@
         {
           "anchor": "baseline line 2038",
           "kind": "literal-location; not a call proof",
-          "path": "femacs-build/src/main.rs"
+          "path": "crates/femacs-build/src/main.rs"
         }
       ],
       "reason": "retain required or unproved input; no removal inferred from language/name/literal absence",
@@ -174,7 +174,7 @@
         {
           "anchor": "baseline line 2037",
           "kind": "literal-location; not a call proof",
-          "path": "femacs-build/src/main.rs"
+          "path": "crates/femacs-build/src/main.rs"
         }
       ],
       "reason": "retain required or unproved input; no removal inferred from language/name/literal absence",
@@ -194,12 +194,12 @@
         {
           "anchor": "baseline line 1989",
           "kind": "literal-location; not a call proof",
-          "path": "femacs-build/src/main.rs"
+          "path": "crates/femacs-build/src/main.rs"
         },
         {
           "anchor": "gate_fast",
           "kind": "baseline executed dispatch",
-          "path": "femacs-build/src/main.rs"
+          "path": "crates/femacs-build/src/main.rs"
         }
       ],
       "reason": "replace duplicated or unsafe policy while preserving CLI capability",
@@ -218,7 +218,7 @@
       "replacement": null,
       "sha256": "bce14018708a1dae4aad3da8a26a789b231c7ea023891d28e8081947491e92a6",
       "uncertainty": "complete dynamic readers not proved; retained conservatively",
-      "current_sha256": "def627f279bdfefae7ba4983737b3c4bb8ed5d1d764e45ab1f4a23d267de2be3"
+      "current_sha256": "77a227ae4e9651bc51b7457f8761b2dc16ef7cbc6a234cbf08feb3c0128881a2"
     },
     {
       "bytes": 16711,
@@ -278,12 +278,12 @@
         {
           "anchor": "baseline line 3451",
           "kind": "literal-location; not a call proof",
-          "path": "femacs-build/src/main.rs"
+          "path": "crates/femacs-build/src/main.rs"
         },
         {
           "anchor": "gate_probes",
           "kind": "baseline executed dispatch",
-          "path": "femacs-build/src/main.rs"
+          "path": "crates/femacs-build/src/main.rs"
         }
       ],
       "reason": "replace duplicated or unsafe policy while preserving CLI capability",
@@ -303,7 +303,7 @@
         {
           "anchor": "baseline line 2038",
           "kind": "literal-location; not a call proof",
-          "path": "femacs-build/src/main.rs"
+          "path": "crates/femacs-build/src/main.rs"
         }
       ],
       "reason": "retain required or unproved input; no removal inferred from language/name/literal absence",
@@ -323,12 +323,12 @@
         {
           "anchor": "baseline line 3449",
           "kind": "literal-location; not a call proof",
-          "path": "femacs-build/src/main.rs"
+          "path": "crates/femacs-build/src/main.rs"
         },
         {
           "anchor": "gate_probes",
           "kind": "baseline executed dispatch",
-          "path": "femacs-build/src/main.rs"
+          "path": "crates/femacs-build/src/main.rs"
         }
       ],
       "reason": "replace duplicated or unsafe policy while preserving CLI capability",
@@ -358,14 +358,14 @@
         {
           "anchor": "baseline line 2034",
           "kind": "literal-location; not a call proof",
-          "path": "femacs-build/src/main.rs"
+          "path": "crates/femacs-build/src/main.rs"
         }
       ],
       "reason": "retain required or unproved input; no removal inferred from language/name/literal absence",
       "replacement": null,
       "sha256": "4bdc87d36aeb85140de760331ee518658834103c84006ec30342708a3a22155d",
       "uncertainty": "complete dynamic readers not proved; retained conservatively",
-      "current_sha256": "8e29a7fb1aac2e644ee0566832e04557b3a8d5584619c4243580f7a480df9c49"
+      "current_sha256": "17f1f86c424a7476a5e62927087ee4a7688dd0270665bfe199a86e7e676ec178"
     },
     {
       "bytes": 148,
@@ -379,12 +379,12 @@
         {
           "anchor": "baseline line 3452",
           "kind": "literal-location; not a call proof",
-          "path": "femacs-build/src/main.rs"
+          "path": "crates/femacs-build/src/main.rs"
         },
         {
           "anchor": "gate_probes",
           "kind": "baseline executed dispatch",
-          "path": "femacs-build/src/main.rs"
+          "path": "crates/femacs-build/src/main.rs"
         }
       ],
       "reason": "replace duplicated or unsafe policy while preserving CLI capability",
@@ -402,7 +402,7 @@
         {
           "anchor": "baseline line 2036",
           "kind": "literal-location; not a call proof",
-          "path": "femacs-build/src/main.rs"
+          "path": "crates/femacs-build/src/main.rs"
         }
       ],
       "reason": "retain required or unproved input; no removal inferred from language/name/literal absence",
@@ -446,7 +446,7 @@
         {
           "anchor": "baseline line 2036",
           "kind": "literal-location; not a call proof",
-          "path": "femacs-build/src/main.rs"
+          "path": "crates/femacs-build/src/main.rs"
         }
       ],
       "reason": "retain required or unproved input; no removal inferred from language/name/literal absence",
@@ -522,12 +522,12 @@
         {
           "anchor": "baseline line 3452",
           "kind": "literal-location; not a call proof",
-          "path": "femacs-build/src/main.rs"
+          "path": "crates/femacs-build/src/main.rs"
         },
         {
           "anchor": "gate_probes",
           "kind": "baseline executed dispatch",
-          "path": "femacs-build/src/main.rs"
+          "path": "crates/femacs-build/src/main.rs"
         }
       ],
       "reason": "replace duplicated or unsafe policy while preserving CLI capability",
@@ -571,12 +571,12 @@
         {
           "anchor": "baseline line 1989",
           "kind": "literal-location; not a call proof",
-          "path": "femacs-build/src/main.rs"
+          "path": "crates/femacs-build/src/main.rs"
         },
         {
           "anchor": "gate_fast",
           "kind": "baseline executed dispatch",
-          "path": "femacs-build/src/main.rs"
+          "path": "crates/femacs-build/src/main.rs"
         }
       ],
       "reason": "replace duplicated or unsafe policy while preserving CLI capability",
@@ -595,7 +595,7 @@
       "replacement": null,
       "sha256": "fc7b43868ad09ed1d9fb4b0647125dceaaaeae49e41784389362e226c9c5d0fa",
       "uncertainty": "complete dynamic readers not proved; retained conservatively",
-      "current_sha256": "6014494346409640125e19a0d4ad97723f5d6192fca89fa11edae4573c3440df"
+      "current_sha256": "d42b5fd2e70606283c8318e01ce127b863b180c0721eae70a9e0cb7940f53b1f"
     },
     {
       "bytes": 149,
@@ -657,7 +657,7 @@
       "replacement": null,
       "sha256": "df6c4a8b53f4d2804913d318a79108e1dd67d2528f84c21bfac3e52a8df7c23f",
       "uncertainty": "complete dynamic readers not proved; retained conservatively",
-      "current_sha256": "680128c07b1122849184152f75c172f2beabe6efc6accfb2d9a1fcca1495889a"
+      "current_sha256": "31284a29d04c0bdbd5e89c44cff3df4eaa252338022ad3fb25715ac861e55ca4"
     },
     {
       "bytes": 5407,
@@ -683,7 +683,7 @@
         {
           "anchor": "baseline line 2039",
           "kind": "literal-location; not a call proof",
-          "path": "femacs-build/src/main.rs"
+          "path": "crates/femacs-build/src/main.rs"
         }
       ],
       "reason": "retain required or unproved input; no removal inferred from language/name/literal absence",
@@ -789,7 +789,7 @@
         {
           "anchor": "baseline line 2036",
           "kind": "literal-location; not a call proof",
-          "path": "femacs-build/src/main.rs"
+          "path": "crates/femacs-build/src/main.rs"
         }
       ],
       "reason": "retain required or unproved input; no removal inferred from language/name/literal absence",
@@ -800,7 +800,7 @@
     {
       "bytes": 2951,
       "current_bytes": 2958,
-      "current_sha256": "267b354b827e090cabf5ea79e0a366f82fc8b3e74e96a0a54366b039d39c2070",
+      "current_sha256": "d4385685ec582ff3bf3727a67ac64fd669e3f20378d71cce4a938e95805715fe",
       "decision": "retain",
       "family": "fixture",
       "git_blob": "fc2b2c56812abb5e732c9332fca5cd0b41233724",
@@ -809,7 +809,7 @@
         {
           "anchor": "baseline line 2040",
           "kind": "literal-location; not a call proof",
-          "path": "femacs-build/src/main.rs"
+          "path": "crates/femacs-build/src/main.rs"
         }
       ],
       "reason": "retain required or unproved input; no removal inferred from language/name/literal absence",
@@ -829,12 +829,12 @@
         {
           "anchor": "baseline line 1989",
           "kind": "literal-location; not a call proof",
-          "path": "femacs-build/src/main.rs"
+          "path": "crates/femacs-build/src/main.rs"
         },
         {
           "anchor": "gate_fast",
           "kind": "baseline executed dispatch",
-          "path": "femacs-build/src/main.rs"
+          "path": "crates/femacs-build/src/main.rs"
         }
       ],
       "reason": "replace duplicated or unsafe policy while preserving CLI capability",
@@ -853,7 +853,7 @@
       "replacement": null,
       "sha256": "d7f2cebbbf981caead56c7f7a5b8bf590528f719fd64bae91d45428d58172803",
       "uncertainty": "complete dynamic readers not proved; retained conservatively",
-      "current_sha256": "b04e5e8c647412c0fdfd04d70edafeee6618fd0b76cc146f31d550136251ccb3"
+      "current_sha256": "bdc272a5f1635716dac11049aaf361746037dc52a2b1ac88f6b163b71a11ad5b"
     },
     {
       "bytes": 924,
@@ -895,14 +895,14 @@
         {
           "anchor": "baseline line 2041",
           "kind": "literal-location; not a call proof",
-          "path": "femacs-build/src/main.rs"
+          "path": "crates/femacs-build/src/main.rs"
         }
       ],
       "reason": "retain required or unproved input; no removal inferred from language/name/literal absence",
       "replacement": null,
       "sha256": "a521e0e5cfeb8d3f65ebe6541391066bd0b4f12606c07725a5542478bc5a9380",
       "uncertainty": "complete dynamic readers not proved; retained conservatively",
-      "current_sha256": "d7b78f1ad4872df6762366748cf37c9d1b34d02314831f39083ac288ae7d981b"
+      "current_sha256": "fb12c4fb587cf0416b1a71be98958b007ac22a70f151df19203b033ce8054176"
     },
     {
       "bytes": 2100,
@@ -928,12 +928,12 @@
         {
           "anchor": "baseline line 3451",
           "kind": "literal-location; not a call proof",
-          "path": "femacs-build/src/main.rs"
+          "path": "crates/femacs-build/src/main.rs"
         },
         {
           "anchor": "gate_probes",
           "kind": "baseline executed dispatch",
-          "path": "femacs-build/src/main.rs"
+          "path": "crates/femacs-build/src/main.rs"
         }
       ],
       "reason": "replace duplicated or unsafe policy while preserving CLI capability",
@@ -964,7 +964,7 @@
       "replacement": null,
       "sha256": "5f4b6b076b3b4631a8400246de0026e5ee25678c8558d632f54305f156340727",
       "uncertainty": "complete dynamic readers not proved; retained conservatively",
-      "current_sha256": "900883809e0c4bf970d50dcf3c4d4ca7518c2a69c035922b8128f2f13ad08478"
+      "current_sha256": "0b2060d280d84b6a6d7296b2032681e636deb36710ff422115759316970e2915"
     },
     {
       "bytes": 955,
@@ -990,12 +990,12 @@
         {
           "anchor": "baseline line 3450",
           "kind": "literal-location; not a call proof",
-          "path": "femacs-build/src/main.rs"
+          "path": "crates/femacs-build/src/main.rs"
         },
         {
           "anchor": "gate_probes",
           "kind": "baseline executed dispatch",
-          "path": "femacs-build/src/main.rs"
+          "path": "crates/femacs-build/src/main.rs"
         }
       ],
       "reason": "replace duplicated or unsafe policy while preserving CLI capability",
@@ -1025,7 +1025,7 @@
         {
           "anchor": "baseline line 2035",
           "kind": "literal-location; not a call proof",
-          "path": "femacs-build/src/main.rs"
+          "path": "crates/femacs-build/src/main.rs"
         }
       ],
       "reason": "retain required or unproved input; no removal inferred from language/name/literal absence",
@@ -1057,7 +1057,7 @@
         {
           "anchor": "baseline line 2037",
           "kind": "literal-location; not a call proof",
-          "path": "femacs-build/src/main.rs"
+          "path": "crates/femacs-build/src/main.rs"
         }
       ],
       "reason": "retain required or unproved input; no removal inferred from language/name/literal absence",
@@ -1091,12 +1091,12 @@
         {
           "anchor": "baseline line 3450",
           "kind": "literal-location; not a call proof",
-          "path": "femacs-build/src/main.rs"
+          "path": "crates/femacs-build/src/main.rs"
         },
         {
           "anchor": "gate_probes",
           "kind": "baseline executed dispatch",
-          "path": "femacs-build/src/main.rs"
+          "path": "crates/femacs-build/src/main.rs"
         }
       ],
       "reason": "replace duplicated or unsafe policy while preserving CLI capability",
@@ -1126,14 +1126,14 @@
         {
           "anchor": "baseline line 2035",
           "kind": "literal-location; not a call proof",
-          "path": "femacs-build/src/main.rs"
+          "path": "crates/femacs-build/src/main.rs"
         }
       ],
       "reason": "retain required or unproved input; no removal inferred from language/name/literal absence",
       "replacement": null,
       "sha256": "a36b7db8f86ef951ae2d1860356ddf9132c03ec342394fc28e8d7116665defb7",
       "uncertainty": "complete dynamic readers not proved; retained conservatively",
-      "current_sha256": "0ba413c81625f60017fcb33a86be36a8ec758fbdc191b109ee95dab7563a5071"
+      "current_sha256": "149ccb83ff5d9dd801edcd6864ff87659833d527e8cd2578b0ed6c6ae0df9a79"
     },
     {
       "bytes": 1274,
@@ -1147,7 +1147,7 @@
         {
           "anchor": "baseline line 2040",
           "kind": "literal-location; not a call proof",
-          "path": "femacs-build/src/main.rs"
+          "path": "crates/femacs-build/src/main.rs"
         }
       ],
       "reason": "retain required or unproved input; no removal inferred from language/name/literal absence",
@@ -1695,12 +1695,12 @@
         {
           "anchor": "baseline line 200",
           "kind": "literal-location; not a call proof",
-          "path": "femacs-build/src/main.rs"
+          "path": "crates/femacs-build/src/main.rs"
         },
         {
           "anchor": "baseline line 13",
           "kind": "literal-location; not a call proof",
-          "path": "femacs-build/src/standalone.rs"
+          "path": "crates/femacs-build/src/standalone.rs"
         }
       ],
       "reason": "retain required or unproved input; no removal inferred from language/name/literal absence",
@@ -1775,7 +1775,7 @@
         {
           "anchor": "baseline line 237",
           "kind": "literal-location; not a call proof",
-          "path": "femacs-build/src/main.rs"
+          "path": "crates/femacs-build/src/main.rs"
         }
       ],
       "reason": "retain required or unproved input; no removal inferred from language/name/literal absence",
@@ -1909,7 +1909,7 @@
         {
           "anchor": "baseline line 1974",
           "kind": "literal-location; not a call proof",
-          "path": "femacs-build/src/main.rs"
+          "path": "crates/femacs-build/src/main.rs"
         }
       ],
       "reason": "retain required or unproved input; no removal inferred from language/name/literal absence",
@@ -1959,7 +1959,7 @@
         {
           "anchor": "baseline line 1933",
           "kind": "literal-location; not a call proof",
-          "path": "femacs-build/src/main.rs"
+          "path": "crates/femacs-build/src/main.rs"
         }
       ],
       "reason": "retain required or unproved input; no removal inferred from language/name/literal absence",
@@ -2019,7 +2019,7 @@
         {
           "anchor": "baseline line 3233",
           "kind": "literal-location; not a call proof",
-          "path": "femacs-build/src/main.rs"
+          "path": "crates/femacs-build/src/main.rs"
         }
       ],
       "reason": "retain required or unproved input; no removal inferred from language/name/literal absence",
@@ -2077,7 +2077,7 @@
         {
           "anchor": "baseline line 1599",
           "kind": "literal-location; not a call proof",
-          "path": "femacs-build/src/main.rs"
+          "path": "crates/femacs-build/src/main.rs"
         }
       ],
       "reason": "retain required or unproved input; no removal inferred from language/name/literal absence",
@@ -2095,7 +2095,7 @@
         {
           "anchor": "baseline line 1617",
           "kind": "literal-location; not a call proof",
-          "path": "femacs-build/src/main.rs"
+          "path": "crates/femacs-build/src/main.rs"
         }
       ],
       "reason": "retain required or unproved input; no removal inferred from language/name/literal absence",
@@ -2125,7 +2125,7 @@
         {
           "anchor": "baseline line 1682",
           "kind": "literal-location; not a call proof",
-          "path": "femacs-build/src/main.rs"
+          "path": "crates/femacs-build/src/main.rs"
         }
       ],
       "reason": "retain required or unproved input; no removal inferred from language/name/literal absence",
@@ -2185,7 +2185,7 @@
         {
           "anchor": "baseline line 1889",
           "kind": "literal-location; not a call proof",
-          "path": "femacs-build/src/main.rs"
+          "path": "crates/femacs-build/src/main.rs"
         }
       ],
       "reason": "retain required or unproved input; no removal inferred from language/name/literal absence",
@@ -2219,7 +2219,7 @@
         {
           "anchor": "baseline line 1863",
           "kind": "literal-location; not a call proof",
-          "path": "femacs-build/src/main.rs"
+          "path": "crates/femacs-build/src/main.rs"
         }
       ],
       "reason": "retain required or unproved input; no removal inferred from language/name/literal absence",
@@ -2266,7 +2266,7 @@
         {
           "anchor": "baseline line 1670",
           "kind": "literal-location; not a call proof",
-          "path": "femacs-build/src/main.rs"
+          "path": "crates/femacs-build/src/main.rs"
         }
       ],
       "reason": "retain required or unproved input; no removal inferred from language/name/literal absence",
@@ -2296,7 +2296,7 @@
         {
           "anchor": "baseline line 1696",
           "kind": "literal-location; not a call proof",
-          "path": "femacs-build/src/main.rs"
+          "path": "crates/femacs-build/src/main.rs"
         }
       ],
       "reason": "retain required or unproved input; no removal inferred from language/name/literal absence",
@@ -2472,7 +2472,7 @@
         {
           "anchor": "baseline line 1641",
           "kind": "literal-location; not a call proof",
-          "path": "femacs-build/src/main.rs"
+          "path": "crates/femacs-build/src/main.rs"
         }
       ],
       "reason": "retain required or unproved input; no removal inferred from language/name/literal absence",
@@ -2506,7 +2506,7 @@
         {
           "anchor": "baseline line 1810",
           "kind": "literal-location; not a call proof",
-          "path": "femacs-build/src/main.rs"
+          "path": "crates/femacs-build/src/main.rs"
         }
       ],
       "reason": "retired pre-Cargo femacs-build build-tu and link-args.rsp dependency (U5)",
@@ -2524,17 +2524,17 @@
         {
           "anchor": "baseline line 1791",
           "kind": "literal-location; not a call proof",
-          "path": "femacs-build/src/main.rs"
+          "path": "crates/femacs-build/src/main.rs"
         },
         {
           "anchor": "baseline line 3025",
           "kind": "literal-location; not a call proof",
-          "path": "femacs-build/src/main.rs"
+          "path": "crates/femacs-build/src/main.rs"
         },
         {
           "anchor": "baseline line 3764",
           "kind": "literal-location; not a call proof",
-          "path": "femacs-build/src/main.rs"
+          "path": "crates/femacs-build/src/main.rs"
         }
       ],
       "reason": "retain required or unproved input; no removal inferred from language/name/literal absence",
@@ -2552,7 +2552,7 @@
         {
           "anchor": "baseline line 1773",
           "kind": "literal-location; not a call proof",
-          "path": "femacs-build/src/main.rs"
+          "path": "crates/femacs-build/src/main.rs"
         }
       ],
       "reason": "retain required or unproved input; no removal inferred from language/name/literal absence",
@@ -2594,7 +2594,7 @@
         {
           "anchor": "baseline line 1958",
           "kind": "literal-location; not a call proof",
-          "path": "femacs-build/src/main.rs"
+          "path": "crates/femacs-build/src/main.rs"
         }
       ],
       "reason": "retain required or unproved input; no removal inferred from language/name/literal absence",
@@ -2636,7 +2636,7 @@
         {
           "anchor": "baseline line 1879",
           "kind": "literal-location; not a call proof",
-          "path": "femacs-build/src/main.rs"
+          "path": "crates/femacs-build/src/main.rs"
         }
       ],
       "reason": "retain required or unproved input; no removal inferred from language/name/literal absence",
@@ -2672,7 +2672,7 @@
         {
           "anchor": "baseline line 1850",
           "kind": "literal-location; not a call proof",
-          "path": "femacs-build/src/main.rs"
+          "path": "crates/femacs-build/src/main.rs"
         }
       ],
       "reason": "retain required or unproved input; no removal inferred from language/name/literal absence",
@@ -2713,7 +2713,7 @@
         {
           "anchor": "baseline line 3844",
           "kind": "literal-location; not a call proof",
-          "path": "femacs-build/src/main.rs"
+          "path": "crates/femacs-build/src/main.rs"
         }
       ],
       "reason": "retain required or unproved input; no removal inferred from language/name/literal absence",
@@ -2746,12 +2746,12 @@
         {
           "anchor": "baseline line 1726",
           "kind": "literal-location; not a call proof",
-          "path": "femacs-build/src/main.rs"
+          "path": "crates/femacs-build/src/main.rs"
         },
         {
           "anchor": "baseline line 1757",
           "kind": "literal-location; not a call proof",
-          "path": "femacs-build/src/main.rs"
+          "path": "crates/femacs-build/src/main.rs"
         }
       ],
       "reason": "retain required or unproved input; no removal inferred from language/name/literal absence",
@@ -2793,7 +2793,7 @@
         {
           "anchor": "baseline line 1826",
           "kind": "literal-location; not a call proof",
-          "path": "femacs-build/src/main.rs"
+          "path": "crates/femacs-build/src/main.rs"
         }
       ],
       "reason": "retain required or unproved input; no removal inferred from language/name/literal absence",
@@ -2816,7 +2816,7 @@
         {
           "anchor": "baseline line 1742",
           "kind": "literal-location; not a call proof",
-          "path": "femacs-build/src/main.rs"
+          "path": "crates/femacs-build/src/main.rs"
         }
       ],
       "reason": "retain required or unproved input; no removal inferred from language/name/literal absence",
@@ -2894,7 +2894,7 @@
         {
           "anchor": "baseline line 1948",
           "kind": "literal-location; not a call proof",
-          "path": "femacs-build/src/main.rs"
+          "path": "crates/femacs-build/src/main.rs"
         }
       ],
       "reason": "retain required or unproved input; no removal inferred from language/name/literal absence",
@@ -3174,12 +3174,12 @@
         {
           "anchor": "baseline line 1450",
           "kind": "literal-location; not a call proof",
-          "path": "femacs-build/src/main.rs"
+          "path": "crates/femacs-build/src/main.rs"
         },
         {
           "anchor": "baseline line 1627",
           "kind": "literal-location; not a call proof",
-          "path": "femacs-build/src/main.rs"
+          "path": "crates/femacs-build/src/main.rs"
         }
       ],
       "reason": "retain required or unproved input; no removal inferred from language/name/literal absence",
@@ -3197,7 +3197,7 @@
         {
           "anchor": "baseline line 3300",
           "kind": "literal-location; not a call proof",
-          "path": "femacs-build/src/main.rs"
+          "path": "crates/femacs-build/src/main.rs"
         }
       ],
       "reason": "retain required or unproved input; no removal inferred from language/name/literal absence",
@@ -3442,7 +3442,7 @@
         {
           "anchor": "baseline line 2178",
           "kind": "literal-location; not a call proof",
-          "path": "femacs-build/src/main.rs"
+          "path": "crates/femacs-build/src/main.rs"
         }
       ],
       "reason": "replace duplicated or unsafe policy while preserving CLI capability",
@@ -3850,7 +3850,7 @@
         {
           "anchor": "baseline line 81",
           "kind": "literal-location; not a call proof",
-          "path": "femacs-build/src/macos.rs"
+          "path": "crates/femacs-build/src/macos.rs"
         }
       ],
       "reason": "retain required or unproved input; no removal inferred from language/name/literal absence",
@@ -3875,7 +3875,7 @@
         {
           "anchor": "baseline line 77",
           "kind": "literal-location; not a call proof",
-          "path": "femacs-build/src/macos.rs"
+          "path": "crates/femacs-build/src/macos.rs"
         }
       ],
       "reason": "retain required or unproved input; no removal inferred from language/name/literal absence",
@@ -3905,7 +3905,7 @@
         {
           "anchor": "baseline line 3766",
           "kind": "literal-location; not a call proof",
-          "path": "femacs-build/src/main.rs"
+          "path": "crates/femacs-build/src/main.rs"
         }
       ],
       "reason": "retain required or unproved input; no removal inferred from language/name/literal absence",
@@ -4620,17 +4620,17 @@
         {
           "anchor": "baseline line 1535",
           "kind": "literal-location; not a call proof",
-          "path": "femacs-build/src/main.rs"
+          "path": "crates/femacs-build/src/main.rs"
         },
         {
           "anchor": "baseline line 3907",
           "kind": "literal-location; not a call proof",
-          "path": "femacs-build/src/main.rs"
+          "path": "crates/femacs-build/src/main.rs"
         },
         {
           "anchor": "baseline line 3947",
           "kind": "literal-location; not a call proof",
-          "path": "femacs-build/src/main.rs"
+          "path": "crates/femacs-build/src/main.rs"
         }
       ],
       "reason": "replace duplicated or unsafe policy while preserving CLI capability",
@@ -4654,7 +4654,7 @@
         {
           "anchor": "android-archive.el",
           "kind": "current explicit dispatch/import/documented invocation",
-          "path": "femacs-build/src/android/package.rs"
+          "path": "crates/femacs-build/src/android/package.rs"
         }
       ],
       "reason": "owned pure-Elisp / static tooling input; explicit reader retained",
@@ -4707,7 +4707,7 @@
       "uncertainty": null
     },
     {
-      "bytes": 38450,
+      "bytes": 38498,
       "decision": "retain",
       "family": "generator",
       "path": "tools/bootstrap-resources.el",
@@ -4720,23 +4720,24 @@
         {
           "anchor": "bootstrap-resources.el",
           "kind": "current explicit dispatch/import/documented invocation",
-          "path": "femacs-build/src/android/mod.rs"
+          "path": "crates/femacs-build/src/android/mod.rs"
         },
         {
           "anchor": "bootstrap-resources.el",
           "kind": "current explicit dispatch/import/documented invocation",
-          "path": "femacs-build/src/main.rs"
+          "path": "crates/femacs-build/src/main.rs"
         },
         {
           "anchor": "bootstrap-resources.el",
           "kind": "current explicit dispatch/import/documented invocation",
-          "path": "femacs-build/src/standalone.rs"
+          "path": "crates/femacs-build/src/standalone.rs"
         }
       ],
       "reason": "owned pure-Elisp / static tooling input; explicit reader retained",
       "replacement": null,
-      "sha256": "04d4f7e8a3ea38604d4ab5754167b42a3fe030f9ef37f9feb59b54033cc27830",
-      "uncertainty": null
+      "sha256": "3ec14cd082457b7acc64e24bff8274901353e18c95e1b49ccf0616573236a53c",
+      "uncertainty": null,
+      "current_sha256": "3ec14cd082457b7acc64e24bff8274901353e18c95e1b49ccf0616573236a53c"
     },
     {
       "bytes": 22132,
@@ -4752,12 +4753,12 @@
         {
           "anchor": "build-manuals.el",
           "kind": "current explicit dispatch/import/documented invocation",
-          "path": "femacs-build/src/manuals.rs"
+          "path": "crates/femacs-build/src/manuals.rs"
         },
         {
           "anchor": "build-manuals.el",
           "kind": "current explicit dispatch/import/documented invocation",
-          "path": "femacs-build/src/manuals_tests.rs"
+          "path": "crates/femacs-build/src/manuals_tests.rs"
         }
       ],
       "reason": "owned pure-Elisp / static tooling input; explicit reader retained",
@@ -4784,7 +4785,7 @@
         {
           "anchor": "check-android-apk.el",
           "kind": "current explicit dispatch/import/documented invocation",
-          "path": "femacs-build/src/main.rs"
+          "path": "crates/femacs-build/src/main.rs"
         }
       ],
       "reason": "owned pure-Elisp / static tooling input; explicit reader retained",
@@ -4793,7 +4794,7 @@
       "uncertainty": null
     },
     {
-      "bytes": 15665,
+      "bytes": 15711,
       "decision": "retain",
       "family": "comparison-gate",
       "path": "tools/check-android-assertions.el",
@@ -4806,16 +4807,17 @@
         {
           "anchor": "check-android-assertions.el",
           "kind": "current explicit dispatch/import/documented invocation",
-          "path": "femacs-build/src/android/gate.rs"
+          "path": "crates/femacs-build/src/android/gate.rs"
         }
       ],
       "reason": "owned pure-Elisp / static tooling input; explicit reader retained",
       "replacement": null,
-      "sha256": "564eb9a9d97d536049b67358e176508a13575f068e397fba92cc3890da523769",
-      "uncertainty": null
+      "sha256": "3cd81ce67e869d459ae98b014ccb55f8dcc2999093d09b24e317cc4350d63a60",
+      "uncertainty": null,
+      "current_sha256": "3cd81ce67e869d459ae98b014ccb55f8dcc2999093d09b24e317cc4350d63a60"
     },
     {
-      "bytes": 13583,
+      "bytes": 13669,
       "decision": "retain",
       "family": "comparison-gate",
       "path": "tools/check-android-constants.el",
@@ -4828,16 +4830,17 @@
         {
           "anchor": "check-android-constants.el",
           "kind": "current explicit dispatch/import/documented invocation",
-          "path": "femacs-build/src/android/gate.rs"
+          "path": "crates/femacs-build/src/android/gate.rs"
         }
       ],
       "reason": "owned pure-Elisp / static tooling input; explicit reader retained",
       "replacement": null,
-      "sha256": "7162e0ae30c51b06ea9d0fe9151d285e0577145adbfca537ec1bf3a0c0fb39fd",
-      "uncertainty": null
+      "sha256": "eee1fd7b179cbaa008be4f2b103cedfe6a01595155b857eeda2b5b74b82e668b",
+      "uncertainty": null,
+      "current_sha256": "eee1fd7b179cbaa008be4f2b103cedfe6a01595155b857eeda2b5b74b82e668b"
     },
     {
-      "bytes": 16186,
+      "bytes": 16264,
       "decision": "retain",
       "family": "comparison-gate",
       "path": "tools/check-android-imports.el",
@@ -4850,17 +4853,17 @@
         {
           "anchor": "check-android-imports.el",
           "kind": "current explicit dispatch/import/documented invocation",
-          "path": "femacs-build/src/android/gate.rs"
+          "path": "crates/femacs-build/src/android/gate.rs"
         }
       ],
       "reason": "owned pure-Elisp / static tooling input; explicit reader retained",
       "replacement": null,
-      "sha256": "d344330496b53b26b60cef3af86451109451cffe61d16fb033c7b0e617ca9ceb",
+      "sha256": "4473301214936e728d20ad5ef6e00d1948b64683ea09c1eb47c5e4e36dd401f4",
       "uncertainty": null,
-      "current_sha256": "d344330496b53b26b60cef3af86451109451cffe61d16fb033c7b0e617ca9ceb"
+      "current_sha256": "4473301214936e728d20ad5ef6e00d1948b64683ea09c1eb47c5e4e36dd401f4"
     },
     {
-      "bytes": 11616,
+      "bytes": 11604,
       "decision": "retain",
       "family": "comparison-gate",
       "path": "tools/check-android-layout.el",
@@ -4873,21 +4876,22 @@
         {
           "anchor": "check-android-layout.el",
           "kind": "current explicit dispatch/import/documented invocation",
-          "path": "femacs-build/src/android/gate.rs"
+          "path": "crates/femacs-build/src/android/gate.rs"
         },
         {
           "anchor": "check-android-layout.el",
           "kind": "current explicit dispatch/import/documented invocation",
-          "path": "femacs-build/src/main.rs"
+          "path": "crates/femacs-build/src/main.rs"
         }
       ],
       "reason": "owned pure-Elisp / static tooling input; explicit reader retained",
       "replacement": null,
-      "sha256": "49ebaab5cbcc22a7fcd6bd4585dce47d88db78e3840899758ce2968ca17c0860",
-      "uncertainty": null
+      "sha256": "a7f5c92f6efd24d0bdfb183dbc8ba0f3adedcad92dc13ef49cf0b9aca47690cf",
+      "uncertainty": null,
+      "current_sha256": "a7f5c92f6efd24d0bdfb183dbc8ba0f3adedcad92dc13ef49cf0b9aca47690cf"
     },
     {
-      "bytes": 8301,
+      "bytes": 8459,
       "decision": "retain",
       "family": "comparison-gate",
       "path": "tools/check-cli-options.el",
@@ -4905,11 +4909,12 @@
       ],
       "reason": "owned pure-Elisp / static tooling input; explicit reader retained",
       "replacement": null,
-      "sha256": "1d5fd5acd7fdbc58ee72e5e3d56866cd55f0a89e97379ce3f45ec76313bbf4ab",
-      "uncertainty": null
+      "sha256": "d941fb49be6b0b0b78237bcb455378860e52dd3909f4bf13b308702686efafa7",
+      "uncertainty": null,
+      "current_sha256": "d941fb49be6b0b0b78237bcb455378860e52dd3909f4bf13b308702686efafa7"
     },
     {
-      "bytes": 8475,
+      "bytes": 8484,
       "decision": "retain",
       "family": "comparison-gate",
       "path": "tools/check-coding-eol.el",
@@ -4922,13 +4927,14 @@
         {
           "anchor": "check-coding-eol.el",
           "kind": "current explicit dispatch/import/documented invocation",
-          "path": "femacs-build/src/cargo_build.rs"
+          "path": "crates/femacs-build/src/cargo_build.rs"
         }
       ],
       "reason": "owned pure-Elisp / static tooling input; explicit reader retained",
       "replacement": null,
-      "sha256": "97970fb8a4fae63d507a3c3a5709bcb7e7d83a8c9fd9f8f705d67b0e9eeab61c",
-      "uncertainty": null
+      "sha256": "70e1c986b6c6fdbb11b0f0ab89a95f386e10b7b5ad1515d1fe4c00f9a64b5597",
+      "uncertainty": null,
+      "current_sha256": "70e1c986b6c6fdbb11b0f0ab89a95f386e10b7b5ad1515d1fe4c00f9a64b5597"
     },
     {
       "bytes": 8677,
@@ -4944,7 +4950,7 @@
         {
           "anchor": "CRATE_BOUNDARIES_SCRIPT",
           "kind": "current explicit dispatch/import/documented invocation",
-          "path": "femacs-build/src/release.rs"
+          "path": "crates/femacs-build/src/release.rs"
         }
       ],
       "reason": "owned pure-Elisp / static tooling input; explicit reader retained",
@@ -4953,7 +4959,7 @@
       "uncertainty": null
     },
     {
-      "bytes": 20814,
+      "bytes": 20823,
       "decision": "retain",
       "family": "comparison-gate",
       "path": "tools/check-ert.el",
@@ -4976,8 +4982,9 @@
       ],
       "reason": "owned pure-Elisp / static tooling input; explicit reader retained",
       "replacement": null,
-      "sha256": "6887211845bfabae3b9f20dbde8c7060a0f9c2ce0a4a34d93aeaa05492f93748",
-      "uncertainty": null
+      "sha256": "7a52626e062051d63b180942fe0b406a6260c7efc0d71e8762b404134a53c5ec",
+      "uncertainty": null,
+      "current_sha256": "7a52626e062051d63b180942fe0b406a6260c7efc0d71e8762b404134a53c5ec"
     },
     {
       "bytes": 15048,
@@ -4988,7 +4995,7 @@
         {
           "anchor": "tools/check-ledger-ticks.el",
           "kind": "current explicit dispatch/import/documented invocation",
-          "path": "femacs-build/src/main.rs"
+          "path": "crates/femacs-build/src/main.rs"
         },
         {
           "anchor": "static/ledger-ticks",
@@ -5003,7 +5010,7 @@
       "current_sha256": "a873d64087afc7a2e758482a780a81ea26797eb17b4b4d62b414c0e48e1e5332"
     },
     {
-      "bytes": 38384,
+      "bytes": 38413,
       "decision": "retain",
       "family": "comparison-gate",
       "path": "tools/check-own-voice.el",
@@ -5011,12 +5018,12 @@
         {
           "anchor": "OWN_VOICE_SCRIPT",
           "kind": "current explicit dispatch/import/documented invocation",
-          "path": "femacs-build/src/release.rs"
+          "path": "crates/femacs-build/src/release.rs"
         },
         {
           "anchor": "tools/check-own-voice.el",
           "kind": "current explicit dispatch/import/documented invocation",
-          "path": "femacs-build/src/main.rs"
+          "path": "crates/femacs-build/src/main.rs"
         },
         {
           "anchor": "static/own-voice",
@@ -5026,12 +5033,12 @@
       ],
       "reason": "owned pure-Elisp / static tooling input; explicit reader retained",
       "replacement": null,
-      "sha256": "eed7db0d77ad07a2ca5f11d2a2c6ac4edfb6803a8e40974942d1dfe8ede227f3",
+      "sha256": "0f1f23e7deaa2103ecaa69f67acbadeafad64842184e76733c00e94cea774592",
       "uncertainty": null,
-      "current_sha256": "eed7db0d77ad07a2ca5f11d2a2c6ac4edfb6803a8e40974942d1dfe8ede227f3"
+      "current_sha256": "0f1f23e7deaa2103ecaa69f67acbadeafad64842184e76733c00e94cea774592"
     },
     {
-      "bytes": 59751,
+      "bytes": 59658,
       "decision": "retain",
       "family": "comparison-gate",
       "path": "tools/check-unsafe-boundary.el",
@@ -5039,7 +5046,7 @@
         {
           "anchor": "tools/check-unsafe-boundary.el",
           "kind": "current explicit dispatch/import/documented invocation",
-          "path": "femacs-build/src/main.rs"
+          "path": "crates/femacs-build/src/main.rs"
         },
         {
           "anchor": "static/unsafe-boundary",
@@ -5049,8 +5056,9 @@
       ],
       "reason": "owned pure-Elisp / static tooling input; explicit reader retained",
       "replacement": null,
-      "sha256": "170719860863aef938c51c8f596faaf402dcb7fda934385c5e7b4854840d33d2",
-      "uncertainty": null
+      "sha256": "6c69a81c837c94ea0e7d9aa9c428682814d6245af0d033ae5b8662103f777259",
+      "uncertainty": null,
+      "current_sha256": "6c69a81c837c94ea0e7d9aa9c428682814d6245af0d033ae5b8662103f777259"
     },
     {
       "bytes": 5979,
@@ -5314,7 +5322,7 @@
       "uncertainty": null
     },
     {
-      "bytes": 16366,
+      "bytes": 16577,
       "decision": "retain",
       "family": "fixture",
       "path": "tools/fixtures/image-loader-protection.el",
@@ -5327,8 +5335,9 @@
       ],
       "reason": "owned pure-Elisp / static tooling input; explicit reader retained",
       "replacement": null,
-      "sha256": "357de5bae14f71c89bac6aecc4e0266bc8b9d5fa90256c397e69f71350ab6327",
-      "uncertainty": null
+      "sha256": "4226c76ed53747cc6ad4d316b5a932453c1efbee3ef7baf921718bcf32047425",
+      "uncertainty": null,
+      "current_sha256": "4226c76ed53747cc6ad4d316b5a932453c1efbee3ef7baf921718bcf32047425"
     },
     {
       "bytes": 2276,
@@ -5574,7 +5583,7 @@
       "uncertainty": null
     },
     {
-      "bytes": 9367,
+      "bytes": 9374,
       "decision": "retain",
       "family": "fixture",
       "path": "tools/fixtures/runtime-acceptance-plan.json",
@@ -5587,9 +5596,9 @@
       ],
       "reason": "owned pure-Elisp / static tooling input; explicit reader retained",
       "replacement": null,
-      "sha256": "7627a277a204d52748384f7320e83429db35757a032f0cbe268ef1ec02f39c6a",
+      "sha256": "b05780a3d9b43e7ffcf314e3d75046f1540630e1af202c3364895fe9d441cc19",
       "uncertainty": null,
-      "current_sha256": "7627a277a204d52748384f7320e83429db35757a032f0cbe268ef1ec02f39c6a"
+      "current_sha256": "b05780a3d9b43e7ffcf314e3d75046f1540630e1af202c3364895fe9d441cc19"
     },
     {
       "bytes": 11202,
@@ -6363,7 +6372,7 @@
       "uncertainty": null
     },
     {
-      "bytes": 8733,
+      "bytes": 8793,
       "decision": "retain",
       "family": "generator",
       "path": "tools/gen-android-assets.el",
@@ -6376,13 +6385,14 @@
         {
           "anchor": "gen-android-assets.el",
           "kind": "current explicit dispatch/import/documented invocation",
-          "path": "femacs-build/src/android/mod.rs"
+          "path": "crates/femacs-build/src/android/mod.rs"
         }
       ],
       "reason": "owned pure-Elisp / static tooling input; explicit reader retained",
       "replacement": null,
-      "sha256": "2fc0b309419ed656a749b08164b076e0d2c9b1a7a420e24f4c8cc5fcb57225bc",
-      "uncertainty": null
+      "sha256": "fef97a5e663001f538304572f71c7f8408096059c5603f287570b2548d391126",
+      "uncertainty": null,
+      "current_sha256": "fef97a5e663001f538304572f71c7f8408096059c5603f287570b2548d391126"
     },
     {
       "bytes": 9949,
@@ -6398,7 +6408,7 @@
         {
           "anchor": "gen-config-json.el",
           "kind": "current explicit dispatch/import/documented invocation",
-          "path": "femacs-build/src/android/audit.rs"
+          "path": "crates/femacs-build/src/android/audit.rs"
         }
       ],
       "reason": "owned pure-Elisp / static tooling input; explicit reader retained",
@@ -6407,7 +6417,7 @@
       "uncertainty": null
     },
     {
-      "bytes": 22699,
+      "bytes": 22730,
       "decision": "retain",
       "family": "generator",
       "path": "tools/gen-doc.el",
@@ -6420,8 +6430,9 @@
       ],
       "reason": "owned pure-Elisp / static tooling input; explicit reader retained",
       "replacement": null,
-      "sha256": "2041309ce1f6752374727e4b3cd9cf8c00d12ad34fea1a5845871ec18b9e314c",
-      "uncertainty": null
+      "sha256": "ecf79070e5a195b7500db67ba116a29ff5670eb24742c24c168dccdaf297d3b4",
+      "uncertainty": null,
+      "current_sha256": "ecf79070e5a195b7500db67ba116a29ff5670eb24742c24c168dccdaf297d3b4"
     },
     {
       "bytes": 6566,
@@ -6437,7 +6448,7 @@
         {
           "anchor": "gen-emacs-config.el",
           "kind": "current explicit dispatch/import/documented invocation",
-          "path": "femacs-build/src/android/package.rs"
+          "path": "crates/femacs-build/src/android/package.rs"
         }
       ],
       "reason": "owned pure-Elisp / static tooling input; explicit reader retained",
@@ -6446,7 +6457,7 @@
       "uncertainty": null
     },
     {
-      "bytes": 29670,
+      "bytes": 29390,
       "decision": "retain",
       "family": "generator",
       "path": "tools/gen-macos-exports.el",
@@ -6459,16 +6470,17 @@
         {
           "anchor": "gen-macos-exports.el",
           "kind": "current explicit dispatch/import/documented invocation",
-          "path": "femacs-build/src/macos.rs"
+          "path": "crates/femacs-build/src/macos.rs"
         }
       ],
       "reason": "owned pure-Elisp / static tooling input; explicit reader retained",
       "replacement": null,
-      "sha256": "9782bf3337ec4eb29accf0a519411a413c7d0262ab3f1a11c7eb9b82f82e6917",
-      "uncertainty": null
+      "sha256": "7cbde356a3f18ab25c5e0a1ad6911a45d89f6aadf7a98665c18886456d642739",
+      "uncertainty": null,
+      "current_sha256": "7cbde356a3f18ab25c5e0a1ad6911a45d89f6aadf7a98665c18886456d642739"
     },
     {
-      "bytes": 12444,
+      "bytes": 12325,
       "decision": "retain",
       "family": "generator",
       "path": "tools/gen-macos-runtime.el",
@@ -6481,16 +6493,17 @@
         {
           "anchor": "gen-macos-runtime.el",
           "kind": "current explicit dispatch/import/documented invocation",
-          "path": "femacs-build/src/macos.rs"
+          "path": "crates/femacs-build/src/macos.rs"
         }
       ],
       "reason": "owned pure-Elisp / static tooling input; explicit reader retained",
       "replacement": null,
-      "sha256": "1b13f83b487a89966e232545c5653846a8ab99379daf874f7665e54838d5496c",
-      "uncertainty": null
+      "sha256": "64f4e2f2f8eee095ad6ee87a45663f3d9a4bbdc2f5af8b37a313e92fd8f3ea29",
+      "uncertainty": null,
+      "current_sha256": "64f4e2f2f8eee095ad6ee87a45663f3d9a4bbdc2f5af8b37a313e92fd8f3ea29"
     },
     {
-      "bytes": 11177,
+      "bytes": 11100,
       "decision": "retain",
       "family": "measurement",
       "path": "tools/l5-sweep.el",
@@ -6508,11 +6521,12 @@
       ],
       "reason": "owned pure-Elisp / static tooling input; explicit reader retained",
       "replacement": null,
-      "sha256": "84792dd33fdee1dc8f2193eec82d1cdd3d2c0642cbdf58ca7265e66beda947ea",
-      "uncertainty": null
+      "sha256": "96bf6a89fdb37c26a6e93f75770c730115215aed8c4787b2da73ab2ace9fc629",
+      "uncertainty": null,
+      "current_sha256": "96bf6a89fdb37c26a6e93f75770c730115215aed8c4787b2da73ab2ace9fc629"
     },
     {
-      "bytes": 16345,
+      "bytes": 16354,
       "decision": "retain",
       "family": "generator",
       "path": "tools/library-corrections.el",
@@ -6525,13 +6539,14 @@
         {
           "anchor": "library-corrections.el",
           "kind": "current explicit dispatch/import/documented invocation",
-          "path": "femacs-build/src/standalone.rs"
+          "path": "crates/femacs-build/src/standalone.rs"
         }
       ],
       "reason": "owned pure-Elisp / static tooling input; explicit reader retained",
       "replacement": null,
-      "sha256": "a3dc1d0dee7df452655c82d806cf60834bb5a33d42fcd24bb26d5a1832662920",
-      "uncertainty": null
+      "sha256": "d261e0b9bd1d0cbc4e2c04122cdfa44e88b7986b80f3fa57e13e5e35ec8cc95e",
+      "uncertainty": null,
+      "current_sha256": "d261e0b9bd1d0cbc4e2c04122cdfa44e88b7986b80f3fa57e13e5e35ec8cc95e"
     },
     {
       "bytes": 14819,
@@ -6552,7 +6567,7 @@
         {
           "anchor": "local-acceptance.el",
           "kind": "current explicit dispatch/import/documented invocation",
-          "path": "femacs-build/src/android/gate.rs"
+          "path": "crates/femacs-build/src/android/gate.rs"
         }
       ],
       "reason": "owned pure-Elisp / static tooling input; explicit reader retained",
@@ -6561,7 +6576,7 @@
       "uncertainty": null
     },
     {
-      "bytes": 4520,
+      "bytes": 4429,
       "decision": "retain",
       "family": "generator",
       "path": "tools/module-api.el",
@@ -6574,8 +6589,9 @@
       ],
       "reason": "owned pure-Elisp / static tooling input; explicit reader retained",
       "replacement": null,
-      "sha256": "c0ba4ee3b00ea3cfab9882f53bf9d37693e5757e9399ba8ac6782f0f459ee402",
-      "uncertainty": null
+      "sha256": "d3963eb92b54b47f75facda6b162518b0b15324b93d48721f3e41da2fd7f3ba6",
+      "uncertainty": null,
+      "current_sha256": "d3963eb92b54b47f75facda6b162518b0b15324b93d48721f3e41da2fd7f3ba6"
     },
     {
       "bytes": 4774,
@@ -6591,12 +6607,12 @@
         {
           "anchor": "probe-inputs.el",
           "kind": "current explicit dispatch/import/documented invocation",
-          "path": "femacs-build/src/probes.rs"
+          "path": "crates/femacs-build/src/probes.rs"
         },
         {
           "anchor": "probe-inputs.el",
           "kind": "current explicit dispatch/import/documented invocation",
-          "path": "femacs-build/src/probes_tests.rs"
+          "path": "crates/femacs-build/src/probes_tests.rs"
         }
       ],
       "reason": "owned pure-Elisp / static tooling input; explicit reader retained",
@@ -6635,7 +6651,7 @@
         {
           "anchor": "runtime-owner.el",
           "kind": "current explicit dispatch/import/documented invocation",
-          "path": "femacs-build/src/runtime.rs"
+          "path": "crates/femacs-build/src/runtime.rs"
         }
       ],
       "reason": "owned pure-Elisp / static tooling input; explicit reader retained",
@@ -6749,7 +6765,7 @@
       "uncertainty": null
     },
     {
-      "bytes": 8210,
+      "bytes": 8202,
       "decision": "retain",
       "family": "test",
       "path": "tools/test-macos-stability.el",
@@ -6767,12 +6783,12 @@
       ],
       "reason": "owned pure-Elisp / static tooling input; explicit reader retained",
       "replacement": null,
-      "sha256": "0ad1e34272a0159bc1482db5264e267a6efb5e4780da75b9678160be85e9bc74",
+      "sha256": "9a7583ad1ec02f0945d8dba80bc4a81c77007f0e2bb151542cb7f5ff735ca4e8",
       "uncertainty": null,
-      "current_sha256": "0ad1e34272a0159bc1482db5264e267a6efb5e4780da75b9678160be85e9bc74"
+      "current_sha256": "9a7583ad1ec02f0945d8dba80bc4a81c77007f0e2bb151542cb7f5ff735ca4e8"
     },
     {
-      "bytes": 11280,
+      "bytes": 11390,
       "decision": "retain",
       "family": "test",
       "path": "tools/test-repository-bootstrap.el",
@@ -6785,11 +6801,12 @@
       ],
       "reason": "owned pure-Elisp / static tooling input; explicit reader retained",
       "replacement": null,
-      "sha256": "bdb7cbd636da352cce74de85d4d3d53830d0f2f75ac9558ba09db3f5d68e2eb2",
-      "uncertainty": null
+      "sha256": "756115a0a30661c56c4cefaa53900fe843ab469c5297d5129c7ceac8a939e590",
+      "uncertainty": null,
+      "current_sha256": "756115a0a30661c56c4cefaa53900fe843ab469c5297d5129c7ceac8a939e590"
     },
     {
-      "bytes": 12625,
+      "bytes": 12641,
       "decision": "retain",
       "family": "test",
       "path": "tools/test-tooling-modernization.el",
@@ -6807,9 +6824,9 @@
       ],
       "reason": "owned pure-Elisp / static tooling input; explicit reader retained",
       "replacement": null,
-      "sha256": "96fcd29f58cfb6795b4a18be3a1f6f84789dfb690ee947c7cc817d2bd857be57",
+      "sha256": "74c241d16549e41f8608a66066710237bd31c1c5b1ecf3fbe7b9492b8f09273f",
       "uncertainty": null,
-      "current_sha256": "96fcd29f58cfb6795b4a18be3a1f6f84789dfb690ee947c7cc817d2bd857be57"
+      "current_sha256": "74c241d16549e41f8608a66066710237bd31c1c5b1ecf3fbe7b9492b8f09273f"
     },
     {
       "bytes": 7518,
@@ -6834,7 +6851,7 @@
       "uncertainty": null
     },
     {
-      "bytes": 14665,
+      "bytes": 14679,
       "decision": "retain",
       "family": "test",
       "path": "tools/testing/fe-test-dsl.el",
@@ -6852,8 +6869,9 @@
       ],
       "reason": "owned pure-Elisp / static tooling input; explicit reader retained",
       "replacement": null,
-      "sha256": "93bb0aa27c681611ecea6e1e74e45a4816005fb31baa79bab2ed708a3bec807f",
-      "uncertainty": null
+      "sha256": "d90e4ab9ca67a15af55f385d883135a8318191baa63dbe724e2c2789bd5e2c55",
+      "uncertainty": null,
+      "current_sha256": "d90e4ab9ca67a15af55f385d883135a8318191baa63dbe724e2c2789bd5e2c55"
     },
     {
       "bytes": 5004,
@@ -6944,7 +6962,7 @@
       "uncertainty": null
     },
     {
-      "bytes": 2376,
+      "bytes": 2516,
       "decision": "retain",
       "family": "test",
       "path": "tools/testing/suites/suite-ert-core.el",
@@ -6962,8 +6980,9 @@
       ],
       "reason": "owned pure-Elisp / static tooling input; explicit reader retained",
       "replacement": null,
-      "sha256": "fb2c4f1b564aca8f1e6d8dfb29b4688b14633db509109ccbe51454ed1b718b5c",
-      "uncertainty": null
+      "sha256": "d1d3f30644e5115942ca8f7572e8f69b9bdae0dc78e3424355bc7455671d0c14",
+      "uncertainty": null,
+      "current_sha256": "d1d3f30644e5115942ca8f7572e8f69b9bdae0dc78e3424355bc7455671d0c14"
     },
     {
       "bytes": 11770,
@@ -7010,7 +7029,7 @@
       "uncertainty": null
     },
     {
-      "bytes": 5323,
+      "bytes": 5259,
       "decision": "retain",
       "family": "test",
       "path": "tools/testing/suites/suite-static.el",
@@ -7028,9 +7047,9 @@
       ],
       "reason": "owned pure-Elisp / static tooling input; explicit reader retained",
       "replacement": null,
-      "sha256": "2fa1458bca8d5a2e1321b457f71b81edfb127d105cc1da92112782772b626517",
+      "sha256": "28e408e3520f98548a5ede90e903093129171847d02fe703b487e2b442edaa0e",
       "uncertainty": null,
-      "current_sha256": "2fa1458bca8d5a2e1321b457f71b81edfb127d105cc1da92112782772b626517"
+      "current_sha256": "28e408e3520f98548a5ede90e903093129171847d02fe703b487e2b442edaa0e"
     },
     {
       "bytes": 25721,
@@ -7055,7 +7074,7 @@
       "uncertainty": null
     },
     {
-      "bytes": 174200,
+      "bytes": 174508,
       "decision": "retain",
       "family": "fixture",
       "path": "tools/unsafe-boundary-manifest.json",
@@ -7063,16 +7082,17 @@
         {
           "anchor": "tools/unsafe-boundary-manifest.json",
           "kind": "current explicit dispatch/import/documented invocation",
-          "path": "femacs-build/src/main.rs"
+          "path": "crates/femacs-build/src/main.rs"
         }
       ],
       "reason": "owned pure-Elisp / static tooling input; explicit reader retained",
       "replacement": null,
-      "sha256": "15115fc19fb1f18bdcf9cd8a88e47bdb36a61318b79725b61fb21c22c5e8c0c4",
-      "uncertainty": null
+      "sha256": "009bbe13e95ed42ade274ff51110cf3d713fb3e7938bdb9863cc08a337445335",
+      "uncertainty": null,
+      "current_sha256": "009bbe13e95ed42ade274ff51110cf3d713fb3e7938bdb9863cc08a337445335"
     },
     {
-      "bytes": 1592,
+      "bytes": 1497,
       "decision": "retain",
       "family": "generator",
       "path": "tools/version-resources.el",
@@ -7090,18 +7110,19 @@
         {
           "anchor": "version-resources.el",
           "kind": "current explicit dispatch/import/documented invocation",
-          "path": "femacs-build/src/manuals.rs"
+          "path": "crates/femacs-build/src/manuals.rs"
         },
         {
           "anchor": "version-resources.el",
           "kind": "current explicit dispatch/import/documented invocation",
-          "path": "femacs-build/src/manuals_tests.rs"
+          "path": "crates/femacs-build/src/manuals_tests.rs"
         }
       ],
       "reason": "owned pure-Elisp / static tooling input; explicit reader retained",
       "replacement": null,
-      "sha256": "d28d0fd1ca313b43df356c82ff66dda3d889200c8fb4d494bdfe6ef7cb13ac48",
-      "uncertainty": null
+      "sha256": "c07cb0f7b58086121e25c0a41ad2e645cbedb3514cfc3b9ee07ddd8c2db82c2a",
+      "uncertainty": null,
+      "current_sha256": "c07cb0f7b58086121e25c0a41ad2e645cbedb3514cfc3b9ee07ddd8c2db82c2a"
     },
     {
       "bytes": 1583,
@@ -7177,7 +7198,7 @@
       "uncertainty": null
     },
     {
-      "bytes": 7144,
+      "bytes": 7389,
       "decision": "retain",
       "family": "verification",
       "path": "tools/test-phase3-ert-compat.el",
@@ -7190,8 +7211,9 @@
       ],
       "reason": "owned pure-Elisp Phase 3 Lisp semantics compatibility ERT suite runner; explicit reader retained",
       "replacement": null,
-      "sha256": "8736690548b2dcc3be7706eacc42244a5c3c64168fd31fc36b1015c21ac7ca87",
-      "uncertainty": null
+      "sha256": "34bd8954ab4825e780abac58daeaeef587a0ce55cd50cfa844dcfa69347f8672",
+      "uncertainty": null,
+      "current_sha256": "34bd8954ab4825e780abac58daeaeef587a0ce55cd50cfa844dcfa69347f8672"
     },
     {
       "bytes": 7845,

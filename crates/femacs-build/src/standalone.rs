@@ -41,7 +41,7 @@ pub(super) fn resources(repo: &Path, family: &str, program: Option<&Path>) -> Re
 /// The first dump search entry also identifies the source/data tree in the VM.
 /// Keep that canonical root; non-preloaded corrections belong to the product.
 pub(super) fn lisp_paths(repo: &Path, trailing: bool) -> String {
-    format!("{}{}", repo.join("lisp").display(), if trailing { "/" } else { "" })
+    format!("{}{}", repo.join("editor/lisp").display(), if trailing { "/" } else { "" })
 }
 
 pub(super) fn install_library_corrections(repo: &Path, lisp: &Path) -> Result<(), String> {
@@ -123,14 +123,14 @@ fn prepare_terminal_env_with_paths(
         // Generate checkout-local paths for the terminal configuration.
         let mut s = String::new();
         for (name, rel) in [
-            ("PATH_LOADSEARCH", "lisp"),
-            ("PATH_DUMPLOADSEARCH", "lisp"),
-            ("PATH_DUMPLOADSEARCH_SLASH", "lisp/"),
+            ("PATH_LOADSEARCH", "editor/lisp"),
+            ("PATH_DUMPLOADSEARCH", "editor/lisp"),
+            ("PATH_DUMPLOADSEARCH_SLASH", "editor/lisp/"),
             ("PATH_EXEC", "build/terminal/port/lib-src"),
-            ("PATH_DATA", "etc"),
-            ("PATH_DOC", "etc"),
+            ("PATH_DATA", "editor/etc"),
+            ("PATH_DOC", "editor/etc"),
             ("PATH_INFO", "build/info"),
-            ("PATH_BITMAPS", "etc/images"),
+            ("PATH_BITMAPS", "editor/etc/images"),
         ] {
             s.push_str(&format!(
                 "#[inline(always)] pub fn {name}() -> *const c_char {{ c{:?}.as_ptr() }}\n",
@@ -313,9 +313,9 @@ fn run_lisp_self_dump(lisp_bin: &Path, repo: &Path, pdmp_out: &Path) -> Result<(
         .current_dir(repo)
         .arg("--no-dump")
         .arg("--lisp-dir")
-        .arg(repo.join("lisp"))
+        .arg(repo.join("editor/lisp"))
         .arg("--data-dir")
-        .arg(repo.join("etc"))
+        .arg(repo.join("editor/etc"))
         .arg("--dump-out")
         .arg(pdmp_out)
         .env_remove("EMACSLOADPATH")
@@ -651,9 +651,9 @@ pub(super) fn lisp_package_in(repo: &Path, root: &Path, destination: &Path) -> R
             codesign_adhoc_and_verify(&bin_dir.join("femacs-lisp"))?;
             codesign_adhoc_and_verify(&bin_dir.join("http-host"))?;
 
-            crate::macos::copy_tree(&repo.join("lisp"), &stage.join("lisp"))?;
+            crate::macos::copy_tree(&repo.join("editor/lisp"), &stage.join("lisp"))?;
             install_library_corrections(repo, &stage.join("lisp"))?;
-            crate::macos::copy_tree(&repo.join("etc"), &stage.join("etc"))?;
+            crate::macos::copy_tree(&repo.join("editor/etc"), &stage.join("etc"))?;
 
             crate::sqlite::copy_product_runtime(
                 &root,

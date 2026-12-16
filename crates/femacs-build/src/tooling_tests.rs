@@ -137,7 +137,7 @@ fn owned_output_rejects_occupied_file_and_tracked_source_paths() {
     fs::write(&file, b"file").expect("file");
     assert!(owned_new_output(fx.path(), Some(&file), "unit").is_err());
 
-    for relative in ["src/new-output", "lisp/new-output", "test/new-output"] {
+    for relative in ["crates/new-output", "editor/lisp/new-output", "editor/test/new-output"] {
         let requested = fx.path().join(relative);
         assert!(
             owned_new_output(fx.path(), Some(&requested), "unit").is_err(),

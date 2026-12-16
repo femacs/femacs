@@ -1989,13 +1989,13 @@ fn port_tree(root: &Path) -> std::io::Result<()> {
         // The *target string* is relative to the link's own directory (`build/port/`, hence two
         // levels up), while the existence test has to be about the real tree the port owns - the
         // relative string resolves against this process's cwd and would skip every link.
-        if !Path::new(REPO).join(name).exists() {
+        if !Path::new(REPO).join("editor").join(name).exists() {
             continue;                       // a tree the port does not own is not linked
         }
         // Absolute target: the port tree is no longer always `build/port` (PGO phases live
         // under `build/pgo/<phase>/port`), so a fixed `../..` would point at the phase root.
-        let target = fs::canonicalize(Path::new(REPO).join(name))
-            .unwrap_or_else(|_| Path::new(REPO).join(name));
+        let target = fs::canonicalize(Path::new(REPO).join("editor").join(name))
+            .unwrap_or_else(|_| Path::new(REPO).join("editor").join(name));
         let link = root.join(name);
         // `symlink` is Unix-only, which is all this driver needs (`std::os::unix::fs`).
         let _ = fs::remove_file(&link);

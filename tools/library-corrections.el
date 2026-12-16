@@ -123,7 +123,7 @@
            (library-corrections--relative name)
            (library-corrections--require (string-prefix-p "lisp/" name)
                                          "library source pin escaped original library tree")
-           (let* ((read-res (library-corrections--read (std-path-join (list phys-repo name)))))
+           (let* ((read-res (library-corrections--read (std-path-join (list phys-repo "editor" name)))))
              (library-corrections--require
               (library-corrections--ident-equal (cdr read-res) expected)
               (format "upstream library changed; revalidate correct behavior and retire or revise correction: %s" name))

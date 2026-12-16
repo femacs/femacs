@@ -121,7 +121,7 @@
           (let ((script (std-path-join (list tmp "probe.el"))))
             (std-fs-write-string script (concat (mapconcat #'identity (nreverse probe-lines) "\n") "\n") t)
             (let* ((reference (check-coding-eol--run-prog ref-bin script (std-path-join (list repo "emacs" "lisp")) locale))
-                   (port (check-coding-eol--run-prog port-bin script (std-path-join (list repo "lisp")) locale))
+                   (port (check-coding-eol--run-prog port-bin script (std-path-join (list repo "editor" "lisp")) locale))
                    (failures 0))
               (dolist (row check-coding-eol--cases)
                 (let* ((label (nth 0 row))

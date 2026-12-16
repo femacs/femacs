@@ -29,8 +29,12 @@ use std::ffi::OsString;\nunsafe extern \"C\" { #[link_name=\"ns_relocate\"] fn r
         ("PATH_INFO", "info"),
         ("PATH_BITMAPS", "etc/images"),
     ] {
-        let owned = if tree == "lisp" { standalone::lisp_paths(repo, false) }
-                    else { repo.join(tree).display().to_string() };
+        let owned = match tree {
+            "lisp" => standalone::lisp_paths(repo, false),
+            "etc" | "etc/images" => repo.join("editor").join(tree).display().to_string(),
+            "info" => repo.join("build/info").display().to_string(),
+            _ => repo.join(tree).display().to_string(),
+        };
         code.push_str(&format!("#[inline(always)] pub fn {name}() -> *const c_char {{ if will_dump_p() {{ c{owned:?}.as_ptr() }} else {{ /* SAFETY: Relocates bundle-relative NUL-terminated path into static path cache. */ unsafe {{ relocate(c\"Contents/Resources/{tree}\".as_ptr()) }} }} }}\n"));
     }
     for (name, path) in [
@@ -494,7 +498,7 @@ fn populate_app(repo: &Path, root: &Path, info: &Path, app: &Path) -> Result<(),
         "sign Cocoa companion hexl",
     )?;
     for tree in ["lisp", "etc"] {
-        copy_tree(&repo.join(tree), &resources.join(tree))?;
+        copy_tree(&repo.join("editor").join(tree), &resources.join(tree))?;
     }
     standalone::install_library_corrections(repo, &resources.join("lisp"))?;
     crate::manuals::copy_set(info, &resources.join("info"))?;

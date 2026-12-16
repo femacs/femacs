@@ -585,14 +585,14 @@ unsafe fn live_path(slot: usize, suffix: &[u8]) -> *const c_char {
 }
 "#);
     for (slot, name, relative, original) in [
-        (0, "PATH_LOADSEARCH", "../lisp", repo.join("lisp")),
-        (1, "PATH_DUMPLOADSEARCH", "../lisp", repo.join("lisp")),
-        (2, "PATH_DUMPLOADSEARCH_SLASH", "../lisp/", repo.join("lisp")),
+        (0, "PATH_LOADSEARCH", "../lisp", repo.join("editor/lisp")),
+        (1, "PATH_DUMPLOADSEARCH", "../lisp", repo.join("editor/lisp")),
+        (2, "PATH_DUMPLOADSEARCH_SLASH", "../lisp/", repo.join("editor/lisp")),
         (3, "PATH_EXEC", exec_rel, root.join("port").join(exec_rel_trimmed)),
-        (4, "PATH_DATA", "../etc", repo.join("etc")),
-        (5, "PATH_DOC", "../etc", repo.join("etc")),
+        (4, "PATH_DATA", "../etc", repo.join("editor/etc")),
+        (5, "PATH_DOC", "../etc", repo.join("editor/etc")),
         (6, "PATH_INFO", "../info", root.join("runtime-info")),
-        (7, "PATH_BITMAPS", "../etc/images", repo.join("etc/images")),
+        (7, "PATH_BITMAPS", "../etc/images", repo.join("editor/etc/images")),
     ] {
         let owned = if name.starts_with("PATH_LOADSEARCH") || name.starts_with("PATH_DUMPLOADSEARCH") {
             crate::standalone::lisp_paths(repo, name == "PATH_DUMPLOADSEARCH_SLASH")
@@ -614,7 +614,7 @@ pub(crate) fn package_terminal(repo: &Path, root: &Path, info: &Path) -> Result<
         copy_new_or_same(&root.join("port/src").join(name), &destination.join("src").join(name))?;
     }
     for name in ["lisp", "etc"] {
-        crate::macos::copy_tree(&repo.join(name), &destination.join(name))?;
+        crate::macos::copy_tree(&repo.join("editor").join(name), &destination.join(name))?;
     }
     crate::standalone::install_library_corrections(repo, &destination.join("lisp"))?;
     crate::macos::copy_tree(&root.join("port/lib-src"), &destination.join("lib-src"))?;

@@ -23,6 +23,8 @@
 | `docs/retired-scaffolding.md` | 丢弃日志（P-102 ④） |
 | `docs/acceptance.md` / `docs/porting/port-plan.md` §7.1 | 验收阶梯 L0–L5 |
 
+说明：仓内所有 Rust crate 已收拢至 `crates/`（含 `crates/femacs`、`crates/femacs-build`、`crates/fe-packaging` 与 `crates/femacs-tools`）；Lisp 源码、资源与上游测试按 1:1 结构收拢至 `editor/{lisp,etc,leim,doc,admin,test}`。
+
 开工先确认 `git status --short` 和当前提交。独立生成与 macOS 构建不要求参照检出；`python3 tools/test-repository-bootstrap.py` 检查根布局和已提交输入。
 只有明确做对照审计且存在只读 `emacs/` 时，才运行 `tools/extract-abi.py --all` 与 `git -C emacs status --short`；缺参照不阻塞构建。
 

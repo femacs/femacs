@@ -500,10 +500,24 @@ pub fn resolve_package_paths(
     let sibling_lisp = pkg_root
         .map(|r| r.join("lisp"))
         .filter(|p| p.is_dir())
+        .or_else(|| pkg_root.map(|r| r.join("editor/lisp")).filter(|p| p.is_dir()))
+        .or_else(|| {
+            pkg_root
+                .and_then(|r| r.parent())
+                .map(|r| r.join("editor/lisp"))
+                .filter(|p| p.is_dir())
+        })
         .map(|p| std::fs::canonicalize(&p).unwrap_or(p));
     let sibling_etc = pkg_root
         .map(|r| r.join("etc"))
         .filter(|p| p.is_dir())
+        .or_else(|| pkg_root.map(|r| r.join("editor/etc")).filter(|p| p.is_dir()))
+        .or_else(|| {
+            pkg_root
+                .and_then(|r| r.parent())
+                .map(|r| r.join("editor/etc"))
+                .filter(|p| p.is_dir())
+        })
         .map(|p| std::fs::canonicalize(&p).unwrap_or(p));
 
     let lisp_dir = cli

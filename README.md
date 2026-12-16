@@ -120,7 +120,7 @@ Build terminal and Cocoa products first, then run the runtime acceptance under y
 controller. This command does not build or contact a remote CI service:
 
 ```sh
-python3 tools/local-acceptance.py --out build/acceptance/local-run
+elisp --batch -Q --script tools/local-acceptance.el -- --out build/acceptance/local-run
 ```
 
 The evidence directory must be new. The report identifies the exact existing binaries,
@@ -163,10 +163,9 @@ After building, run these commands under the resource controller. No reference p
 is needed to measure the current editor, and no command invokes a remote CI service.
 
 ```sh
-python3 tools/bench.py --rounds 5 --out build/bench/current
-# Optional comparison against an existing reference executable:
-python3 tools/bench.py --ref build/emacs-ref/src/emacs --out build/bench/paired
-python3 tools/differential.py --out build/acceptance/differential-run
+elisp --batch -Q --script tools/bench-vs-reference-vm.el -- --jit-only
+# Optional 3-axis JIT / GC / AOT benchmark:
+elisp --batch -Q --script tools/bench-phase3-3axis.el
 ```
 
 The measurement records all round samples, median/MAD/IQR and program/dump/corpus hashes.
@@ -187,7 +186,6 @@ Default resource generation also compiles the core Lisp compiler libraries, so a
 clean checkout does not rely on old ignored bytecode for compiler loading. Explicit
 bytecode scopes remain scoped. Runtime research, the rejected shared-tail dispatch
 experiment and bounded measurements are recorded in [the runtime report](docs/runtime-modernization.md).
-No new Lisp native compiler or collector is enabled.
 
 ## Release packages
 

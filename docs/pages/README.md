@@ -5,13 +5,14 @@ pages (`lisp.html`, `start.html`, `architecture.html`, `docs-hub.html`), artwork
 CSS, and Eliscript source (`site.eli`). It follows the browser's color scheme and
 keeps commands and documentation readable on narrow screens.
 
-The published Eliscript **0.1.4** browser host compiles and runs `site.eli`
-in the browser. Eliscript owns the scroll-driven header gradient and `FE` highlight,
+The published Eliscript **0.1.5** browser host compiles and runs `site.eli`
+in the browser. Eliscript owns the scroll-driven header narrowing (clamped no
+narrower than the top logo's displayed width), scroll gradient and `FE` highlight,
 language-summary switch, accessible command tabs and copy controls, and
 documentation search. Headings, commands and links
 remain readable when the compiler is unavailable. The language toggle switches
-summary text only. The site artwork uses the compressed `packaging/assets/fe-logo.png`
-cutout derived pixel-for-pixel from `packaging/assets/fe-logo-original.png` and
+summary text only. The site artwork uses the compressed `crates/fe-packaging/assets/fe-logo.png`
+cutout derived pixel-for-pixel from `crates/fe-packaging/assets/fe-logo-original.png` and
 copied to `docs/pages/assets/fe-logo.png`.
 
 ## Preview

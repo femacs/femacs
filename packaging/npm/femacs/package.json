@@ -9,7 +9,7 @@
   },
   "description": "Prebuilt FEmacs & standalone Elisp CLI binaries (elisp, femacs, fe) distributed as a zero-dependency launcher.",
   "devDependencies": {
-    "eliscript": "^0.1.4"
+    "eliscript": "^0.1.5"
   },
   "engines": {
     "node": ">=18"

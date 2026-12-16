@@ -1,7 +1,7 @@
 ;; Interactive documentation site script for Fe (femacs).
 ;;
 ;; Maintained as Eliscript source in `docs/pages/site.eli` and compiled in the
-;; browser at runtime by the published `eliscript@0.1.4` browser SDK.
+;; browser at runtime by the published `eliscript@0.1.5` browser SDK.
 
 (module fe.docs.site
   (import "eliscript/platform/browser"
@@ -271,11 +271,30 @@
           (same? (field (js-call win :matchMedia "(prefers-color-scheme: dark)") "matches") t)
         false)))
 
+  (defun root-font-px (win)
+    (let ((get-style (field win "getComputedStyle"))
+          (root (field page "documentElement")))
+      (if (and (present? get-style) (present? root))
+          (let ((px (Number/parseFloat (field (js-call win :getComputedStyle root) "fontSize"))))
+            (if (and (Number/isFinite px) (> px 0)) px 16))
+        16)))
+
+  (defun brand-mark-min-height (mark)
+    (if (present? mark)
+        (let* ((rect (js-call mark :getBoundingClientRect))
+               (rect-w (field rect "width"))
+               (off-w (field mark "offsetWidth"))
+               (base-w (if (and (same? (value-type off-w) "number") (> off-w 0)) off-w 38))
+               (cur-w (if (and (same? (value-type rect-w) "number") (> rect-w 0)) rect-w 0)))
+          (Math/ceil (Math/max (* base-w 1.04) cur-w)))
+      38))
+
   (defun bind-header-scroll ()
     (let ((header (node ".site-header"))
           (win globalThis.globalThis))
       (when (present? header)
         (let* ((header-style (field header "style"))
+               (brand-mark (node ".brand-mark"))
                (ticking false)
                (has-raf (present? (field win "requestAnimationFrame")))
                (apply-scroll
@@ -286,6 +305,11 @@
                           (span (if (and (same? (value-type vh-raw) "number") (> vh-raw 560)) vh-raw 560))
                           (p (clamp-unit (/ y span)))
                           (peak (* 4 p (- 1 p)))
+                          (compact (smooth-range 0 280 y))
+                          (base-h (* (root-font-px win) 4.6))
+                          (raw-min-h (brand-mark-min-height brand-mark))
+                          (min-h (if (> raw-min-h base-h) base-h raw-min-h))
+                          (header-h (lerp base-h min-h compact))
                           (dark-scheme (prefers-dark-mode win))
                           (bg-r (if dark-scheme 23 246))
                           (bg-g (if dark-scheme 25 244))
@@ -324,6 +348,10 @@
                            (setq fe-b (mix-channel 46 40 v)))))
                      (js-call header-style :setProperty "--header-scroll"
                               (js-call p :toFixed 3))
+                     (js-call header-style :setProperty "--header-compact"
+                              (js-call compact :toFixed 3))
+                     (js-call header-style :setProperty "--header-height"
+                              (str (js-call header-h :toFixed 1) "px"))
                      (js-call header-style :setProperty "--header-bg"
                               (str "rgba(" bg-r ", " bg-g ", " bg-b ", " (js-call bg-a :toFixed 3) ")"))
                      (js-call header-style :setProperty "--header-blur"
@@ -360,7 +388,7 @@
             (set-attr pill "data-eli-ready" "true")))
     (each (nodes "[data-eli-status-text]")
           (lambda (label)
-            (set-text label "Eliscript 0.1.4 · live"))))
+            (set-text label "Eliscript 0.1.5 · live"))))
 
   (defun start ()
     (bind-workflow-tabs)

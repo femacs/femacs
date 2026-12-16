@@ -8,7 +8,7 @@ All public workspace crates, prebuilt release archives, the zero-dependency npm 
 | --- | --- | --- | --- |
 | `lisp-vm` | [Cargo.toml](../crates/lisp-vm/Cargo.toml) | Rust `[lib]` (Tier 1) | Low-level Elisp-compatible VM, GC, bytecode engine & `isolate_vm` |
 | `lisp-std` | [Cargo.toml](../crates/lisp-std/Cargo.toml) | Rust `[lib]` (Tier 1) | 100% pure-Rust (`#![forbid(unsafe_code)]`) standard library batteries |
-| `femacs` | [Cargo.toml](../cli/Cargo.toml) | Rust `[[bin]]` (Tier 1) | macOS Fe editor CLI launchers (`femacs`, `fe`) |
+| `femacs` | [Cargo.toml](../crates/femacs/Cargo.toml) | Rust `[[bin]]` (Tier 1) | macOS Fe editor CLI launchers (`femacs`, `fe`) |
 | `lisp` | [Cargo.toml](../crates/lisp/Cargo.toml) | Rust `[lib]` (Tier 2) | High-level embeddable No-GIL Lisp runtime (depends on `lisp-vm`, `lisp-std`) |
 | `elisp` | [Cargo.toml](../crates/elisp/Cargo.toml) | Rust `[[bin]]` (Tier 3) | Standalone general-purpose CLI, package manager & TTY REPL (depends on `lisp`) |
 | Prebuilt archives | GitHub Release (`SHA256SUMS.txt`) | `.tar.gz` (`elisp`, `femacs`, `fe`) | `aarch64-apple-darwin`, `x86_64-apple-darwin`, `aarch64-unknown-linux-gnu`, `x86_64-unknown-linux-gnu` |
@@ -124,5 +124,5 @@ Pass `-f publish=false` (the default) to stage with `npm stage publish --access 
 
 ## 4. Cleanup & Recovery
 
-- After publishing, remove `target/`, `build/*`, `tools/__pycache__`, and `packaging/npm/femacs/{node_modules,dist,.tmp,package-lock.json}`, re-run the static gates, record the release in `maintenance/cleanup/reports/`, `maintenance/cleanup/LOG.md`, and `docs/status.md`, and GPG-sign push `[skip ci]`.
+- After publishing, remove `target/`, `build/*`, `tools/__pycache__`, and `packaging/npm/femacs/{node_modules,dist,.tmp,package-lock.json}`, re-run the static gates, record the release in `docs/archive/maintenance/cleanup/reports/`, `docs/archive/maintenance/cleanup/LOG.md`, and `docs/status.md`, and GPG-sign push `[skip ci]`.
 - If crates.io returns HTTP `429` or npm requires interactive 2FA mid-run, finish authentication/retry with `--skip-already-published` (and `--skip-tag` if `v<X.Y.Z>` is already pushed).

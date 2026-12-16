@@ -12,8 +12,8 @@
   <script type="importmap">
     {
       "imports": {
-        "eliscript/platform/browser": "https://unpkg.com/eliscript@0.1.4/platform/browser.mjs",
-        "eliscript/": "https://unpkg.com/eliscript@0.1.4/"
+        "eliscript/platform/browser": "https://unpkg.com/eliscript@0.1.5/platform/browser.mjs",
+        "eliscript/": "https://unpkg.com/eliscript@0.1.5/"
       }
     }
   </script>
@@ -51,8 +51,8 @@
     <section class="section reading" id="bootstrap-arch-heading">
       <h2>From source to a running editor</h2>
       <ol class="flow">
-        <li><strong>Build the editor</strong><span>Cargo and <code>femacs-build</code> build the owned source tree.</span></li>
-        <li><strong>Generate resources</strong><span>Lisp, data and toolchain inputs produce the resources for the selected product.</span></li>
+        <li><strong>Build the workspace</strong><span>Cargo and <code>crates/femacs-build</code> compile the unified <code>crates/</code> workspace and <code>platform/</code> shells.</span></li>
+        <li><strong>Generate resources</strong><span><code>editor/</code> Lisp, data, and <code>build-support/</code> manifests produce resources for the selected product.</span></li>
         <li><strong>Load the portable dump</strong><span>The terminal and Cocoa products load the dump and their own resource layout at startup.</span></li>
       </ol>
       <a class="text-link" href="https://github.com/femacs/femacs/blob/master/docs/repository-bootstrap.md">Read the bootstrap design <span aria-hidden="true">↗</span></a>
@@ -63,18 +63,18 @@
       <p><a class="text-link" href="lisp.html">Explore Standalone Lisp crates <span aria-hidden="true">→</span></a> · <a class="text-link" href="https://github.com/femacs/femacs/blob/master/docs/design/lisp-core.md">Read the standalone Lisp design <span aria-hidden="true">↗</span></a></p>
     </section>
     <section class="section reading" id="vm-arch-heading">
-      <h2>Evaluator and bytecode VM</h2>
-      <p>The standard build uses the Rust evaluator and bytecode VM. Native compilation is available in an optional build using libgccjit. The review records where native execution helps and the compile-time and runtime costs that kept it optional.</p>
+      <h2>Evaluator, bytecode VM &amp; Cranelift JIT</h2>
+      <p>The standard build combines the Rust evaluator and inline-cached bytecode VM with unboxed fixnum fast paths and an in-process Cranelift Tier-1/Tier-2 JIT compiler (<code>libgccjit</code> has been retired). Direct/indirect lexical fast paths and on-stack bytecode deoptimization preserve live Lisp mutability.</p>
       <a class="text-link" href="https://github.com/femacs/femacs/blob/master/docs/runtime-modernization.md">Read the runtime design <span aria-hidden="true">↗</span></a>
     </section>
     <section class="section reading" id="gc-arch-heading">
       <h2>Garbage collection</h2>
-      <p>The standard collector remains the default. An optional build exercises real automatic young-generation collections. The project records correctness and workload measurements separately and kept the young collector optional after its measured regressions.</p>
-      <a class="text-link" href="https://github.com/femacs/femacs/blob/master/maintenance/releases/2026-11-20-stage3-ga5-ga6-ga7-ga8-closure.md">Read the runtime and GC acceptance record <span aria-hidden="true">↗</span></a>
+      <p>Fe uses a generational nursery and sub-millisecond incremental tri-color garbage collector with write-barrier remembered sets and isolated thread heaps in No-GIL mode, while correctness and pause measurements are gated continuously.</p>
+      <a class="text-link" href="https://github.com/femacs/femacs/blob/master/docs/archive/maintenance/releases/2026-11-20-stage3-ga5-ga6-ga7-ga8-closure.md">Read the runtime and GC acceptance record <span aria-hidden="true">↗</span></a>
     </section>
     <section class="section reading" id="native-ui">
       <h2>Native Cocoa and terminal display</h2>
-      <p>The Swift Cocoa frontend handles Mac frames, input and desktop integration. The separate terminal product keeps the text interface. See the support matrix for the status of other platforms.</p>
+      <p>The native Swift Cocoa/Metal frontend under <code>platform/</code> handles Mac frames, input and desktop integration, while <code>crates/femacs-tty</code> drives the separate terminal interface. See the support matrix for the status of other platforms.</p>
       <a class="text-link" href="https://github.com/femacs/femacs/blob/master/docs/support-matrix.md">Read the support matrix <span aria-hidden="true">↗</span></a>
     </section>
   </main>
@@ -87,13 +87,13 @@
       <a href="https://crates.io/crates/lisp">lisp</a>
       <a href="https://crates.io/crates/femacs">femacs</a>
       <a href="https://github.com/femacs/femacs/blob/master/docs/i18n/zh-CN/README.md" lang="zh-CN">中文 README</a>
-      <span class="site-runtime" data-eli-status data-eli-ready="false" role="status" data-eli-status-text>Eliscript 0.1.4</span>
+      <span class="site-runtime" data-eli-status data-eli-ready="false" role="status" data-eli-status-text>Eliscript 0.1.5</span>
     </div>
   </footer>
   <script type="text/eliscript" src="site.eli"></script>
   <script type="module">
     try {
-      const base = "https://unpkg.com/eliscript@0.1.4";
+      const base = "https://unpkg.com/eliscript@0.1.5";
       const { mountEliscriptScripts } = await import(`${base}/dist/browser/host.mjs`);
       await mountEliscriptScripts(document);
     } catch (error) {

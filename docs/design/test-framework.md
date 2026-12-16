@@ -58,7 +58,7 @@ Note on path sharing: `crates/femacs-sys/src/lib.rs` declares `extern crate self
 
 ## 4. Thin Rust OS Supervision Layer (`femacs-build test-exec`)
 
-`femacs-build/src/test_exec.rs` (`#![forbid(unsafe_code)]`) delegates minimal OS syscalls (`kill(-pgid, sig)` and macOS `proc_pid_rusage`) to `femacs-build/src/os_ffi.rs` and exposes three JSON subcommands:
+`crates/femacs-build/src/test_exec.rs` (`#![forbid(unsafe_code)]`) delegates minimal OS syscalls (`kill(-pgid, sig)` and macOS `proc_pid_rusage`) to `crates/femacs-build/src/os_ffi.rs` and exposes three JSON subcommands:
 
 1. **`femacs-build test-exec supervise [OPTIONS] -- <PROGRAM> [ARGS...]`**
    - Options: `--timeout-ms N`, `--memory-limit-bytes N`, `--poll-ms N`, `--cwd DIR`, `--env K=V`, `--unset-env K`, `--pty`, `--max-output-bytes N`.

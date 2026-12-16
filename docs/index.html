@@ -12,8 +12,8 @@
   <script type="importmap">
     {
       "imports": {
-        "eliscript/platform/browser": "https://unpkg.com/eliscript@0.1.4/platform/browser.mjs",
-        "eliscript/": "https://unpkg.com/eliscript@0.1.4/"
+        "eliscript/platform/browser": "https://unpkg.com/eliscript@0.1.5/platform/browser.mjs",
+        "eliscript/": "https://unpkg.com/eliscript@0.1.5/"
       }
     }
   </script>
@@ -109,13 +109,13 @@
       <a href="https://crates.io/crates/lisp">lisp</a>
       <a href="https://crates.io/crates/femacs">femacs</a>
       <a href="https://github.com/femacs/femacs/blob/master/docs/i18n/zh-CN/README.md" lang="zh-CN">中文 README</a>
-      <span class="site-runtime" data-eli-status data-eli-ready="false" role="status" data-eli-status-text>Eliscript 0.1.4</span>
+      <span class="site-runtime" data-eli-status data-eli-ready="false" role="status" data-eli-status-text>Eliscript 0.1.5</span>
     </div>
   </footer>
   <script type="text/eliscript" src="pages/site.eli"></script>
   <script type="module">
     try {
-      const base = "https://unpkg.com/eliscript@0.1.4";
+      const base = "https://unpkg.com/eliscript@0.1.5";
       const { mountEliscriptScripts } = await import(`${base}/dist/browser/host.mjs`);
       await mountEliscriptScripts(document);
     } catch (error) {

@@ -22,7 +22,7 @@ pkg-config --variable=prefix tree-sitter
 
 两条读数应分别为 `0.27.1` 与所选前缀。预编译包若含安装位置占位符，只按实际位置重定位 `.pc` 的前缀，保留版本/header/library 身份。编译负载仍经当前外部资源控制器执行。
 
-本轮实际使用 Homebrew `0.27.1.arm64_golden_gate` 包：OCI manifest `40bad9ef192678201588c9d456a36d140a8a704ee085bc7a04da86b61d46e7e4`、202,130 字节 layer `c42e8f765aedd344347abdbae7fa65e11e07905b07f2cb24d63a19597fff62f2`，可由[对应公式版本](https://github.com/Homebrew/homebrew-core/blob/f07ac0964f9d02177aebb208b4030250609e22e1/Formula/t/tree-sitter.rb)和[固定 layer](https://ghcr.io/v2/homebrew/core/tree-sitter/blobs/sha256:c42e8f765aedd344347abdbae7fa65e11e07905b07f2cb24d63a19597fff62f2)定位。该包实测范围是 Apple Silicon/macOS 27，不据此推断旧系统支持。完整构建结果见[当前运行时矩阵](../maintenance/releases/2026-11-10-current-runtime-matrix-build.md)。
+本轮实际使用 Homebrew `0.27.1.arm64_golden_gate` 包：OCI manifest `40bad9ef192678201588c9d456a36d140a8a704ee085bc7a04da86b61d46e7e4`、202,130 字节 layer `c42e8f765aedd344347abdbae7fa65e11e07905b07f2cb24d63a19597fff62f2`，可由[对应公式版本](https://github.com/Homebrew/homebrew-core/blob/f07ac0964f9d02177aebb208b4030250609e22e1/Formula/t/tree-sitter.rb)和[固定 layer](https://ghcr.io/v2/homebrew/core/tree-sitter/blobs/sha256:c42e8f765aedd344347abdbae7fa65e11e07905b07f2cb24d63a19597fff62f2)定位。该包实测范围是 Apple Silicon/macOS 27，不据此推断旧系统支持。完整构建结果见[当前运行时矩阵](archive/maintenance/releases/2026-11-10-current-runtime-matrix-build.md)。
 
 
 固定来源与重建入口在 `build-support/toolchain-pins.json`：它记录上游 tarball 的 SHA-256、
@@ -44,7 +44,7 @@ python3 tools/toolchain-pins.py verify  --prefix /path/to/prefix   # 核对既�
 Python 环境执行 `python3 -m pip install -r tools/requirements-runtime.txt`；
 缺依赖时明确失败，不从历史验收目录加载模块。普通资源生成无需这些测量依赖。
 
-参照安装按[已锁定的官方配方](../maintenance/releases/2026-11-10-aligned-reference-selection.md)准备，保留用户已有图标和构建配置。`tools/runtime-reference-probe.py`及`tools/fixtures/reference-install-probe.el`提供正式采样入口，不从某次缓存脚本提取源码，不执行安装或修改配置。
+参照安装按[已锁定的官方配方](archive/maintenance/releases/2026-11-10-aligned-reference-selection.md)准备，保留用户已有图标和构建配置。`tools/runtime-reference-probe.py`及`tools/fixtures/reference-install-probe.el`提供正式采样入口，不从某次缓存脚本提取源码，不执行安装或修改配置。
 
 已有同一安装的选择回执时，使用 `python3 tools/runtime-reference-probe.py --build <fresh-build> --prior-selection <existing-selection.json> --out <fresh-build-output>`。它要求当前参照内容身份仍与旧选择一致，保留该epoch，并用真实新进程重新采样；历史回执不改写。
 
@@ -231,7 +231,7 @@ The old script names remain thin spellings for the owned Python lifecycle, not p
 | `back` | Three-Back screenshot/liveness experiment retired; full `accept` does not claim Back-key semantics. Add a specific current input case if that behavior is required later. |
 | `probes`, `bt`, `signal` | Temporary instrumented-build tags, root/debuggerd attachment and manual SIGIO experiments are retired. They are not silently emulated or reported as passing by a generic Lisp evaluation. Current failures use PID-bound native/crash/exit-info evidence. |
 
-For arbitrary controlled diagnostic Lisp use `batch`, `gui`, or `probe` with `--eval` or `--elisp-file`. Positional legacy stages fail visibly with the migration pointer. For full editing readiness use `accept`, followed by `android-readiness.py --require --receipt RECEIPT --apk APK --so SO`; startup `smoke` is a narrower scope. CLI withdrawal identities and recovery are in [CLN-20261025-04](../maintenance/cleanup/reports/2026-10-25-04-android-tooling.md). None of these mappings introduces old instrumentation, root access or a new platform retirement.
+For arbitrary controlled diagnostic Lisp use `batch`, `gui`, or `probe` with `--eval` or `--elisp-file`. Positional legacy stages fail visibly with the migration pointer. For full editing readiness use `accept`, followed by `android-readiness.py --require --receipt RECEIPT --apk APK --so SO`; startup `smoke` is a narrower scope. CLI withdrawal identities and recovery are in [CLN-20261025-04](archive/maintenance/cleanup/reports/2026-10-25-04-android-tooling.md). None of these mappings introduces old instrumentation, root access or a new platform retirement.
 
 
 Source classification preparation uses the committed rule specification and the

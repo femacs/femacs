@@ -1,4 +1,4 @@
-<p align="center"><img src="../../../packaging/assets/fe-logo.png" width="180" alt="Fe — 铁质 F 与竖向 GNU 牛角"></p>
+<p align="center"><img src="../../../crates/fe-packaging/assets/fe-logo.png" width="180" alt="Fe — 铁质 F 与竖向 GNU 牛角"></p>
 
 # Fe
 
@@ -57,29 +57,29 @@ elisp repl
 
 ## 构建与试用 Fe 编辑器
 
-在 Apple Silicon macOS 安装 Xcode 命令行工具、Python 3、rustup 和 GNU awk（`brew install gawk`）后，在仓库根目录执行：
+在 Apple Silicon macOS 安装 Xcode 命令行工具、`elisp`、rustup 和 GNU awk（`brew install gawk`）后，已提交的 `rust-toolchain.toml` 与 `x.toml` / `crates/femacs-x` 会锁定工具链，在仓库根目录执行：
 
 ```sh
-cargo run -p femacs-build -- build-terminal
+cargo x build-terminal
 build/terminal/port/src/emacs -Q -nw
-cargo run -p femacs-build -- build-macos
+cargo x build-macos
 dist/macos/Femacs.app/Contents/MacOS/Femacs -Q
 ```
 
-源码已经提升至根目录。构建从已提交的原始数据和生成器自举，不依赖被忽略的参照目录、旧缓存或已安装的编辑器。详情见[独立构建与验收](../../repository-bootstrap.md)。
+源码已统一收拢至根目录的工作区布局。构建从已提交的原始数据和生成器自举，不依赖被忽略的参照目录、旧缓存或已安装的编辑器。详情见[独立构建与验收](../../repository-bootstrap.md)。
 
 ### macOS 命令行入口
 
-构建或安装 Cocoa 应用后，在仓库根目录运行 `cargo install --locked --path cli`，同一个包会安装两个命令。
+构建或安装 Cocoa 应用后，在仓库根目录运行 `cargo install --locked --path crates/femacs`，同一个包会安装两个命令。
 
 - `femacs notes.org` 将参数原样交给 Fe。用 `femacs -nw notes.org` 进入原生终端模式。
 - `fe notes.org` 使用快捷终端预设。`fe -1 a.txt b.txt` 逐个打开文件，`fe -R -nw notes.org` 清掉预设后按原生参数启动。
 
-两条命令都需要 Cocoa 应用。应用若在常用的 Applications 目录之外，用 `FEMACS_APP` 指定应用包路径。详见[命令行入口说明](../../../cli/README.md)。
+两条命令都需要 Cocoa 应用。应用若在常用的 Applications 目录之外，用 `FEMACS_APP` 指定应用包路径。详见[命令行入口说明](../../../crates/femacs/README.md)。
 
 ## 源码布局
 
-`src/`、`lib/`、`lib-src/`、`platform/`、`cli/`、`packaging/` 与 `femacs-build/` 位于仓库根目录，独立/分层 Crate 位于 `crates/`（`lisp-vm`、`lisp-std`、`lisp`、`elisp`、`femacs-host`、`femacs-tools`、`http-host`）；`lisp/`、`leim/`、`admin/`、`etc/` 保留原始数据与生成器；`docs/` 为项目文档与网站源码。
+所有 Rust Crate 位于 `crates/`（`lisp-vm`、`lisp-std`、`lisp`、`elisp`、`femacs`、`femacs-build`、`fe-packaging`、`femacs-host`、`femacs-tools`、`femacs-runtime-backends`、`femacs-render-abi`、`femacs-tty`、`femacs-x`、`http-host`），原生平台壳位于 `platform/`，发行配方位于 `packaging/`（`homebrew/`、`npm/`）；`editor/` 以 1:1 结构保存原始 Lisp、数据、输入法、手册、生成器与测试树（`lisp/`、`etc/`、`leim/`、`doc/`、`admin/`、`test/`）；`build-support/` 保存目标构建描述，`tools/` 保存脚本与门禁，`docs/` 为项目文档与网站源码。
 
 ## 文档
 

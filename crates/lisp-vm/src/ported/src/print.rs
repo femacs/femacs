@@ -2516,6 +2516,19 @@ unsafe fn print_vectorlike_unreadable (obj: Lisp_Object, printcharfun: Lisp_Obje
     /* Impossible cases.  */
     | pvec_type::PVEC_FREE
     | pvec_type::PVEC_OTHER => { }
+    pvec_type::PVEC_POLY_OBJECT | pvec_type::PVEC_PERSISTENT_VEC
+    | pvec_type::PVEC_PERSISTENT_HAMT | pvec_type::PVEC_PERSISTENT_LIST
+    | pvec_type::PVEC_PERSISTENT_QUEUE | pvec_type::PVEC_TRANSIENT
+    | pvec_type::PVEC_ARRAY_BUFFER | pvec_type::PVEC_TYPED_ARRAY
+    | pvec_type::PVEC_PROMISE | pvec_type::PVEC_ASYNC_SCOPE
+    | pvec_type::PVEC_MICROTASK_CONT | pvec_type::PVEC_MODULE_NS
+    | pvec_type::PVEC_PROTO_TABLE | pvec_type::PVEC_REGEXP
+    | pvec_type::PVEC_JS_ARRAY | pvec_type::PVEC_WEAK_REF => {
+      let text = crate::poly::format_poly_pvec (obj);
+      let bytes = text.as_bytes ();
+      strout (bytes.as_ptr () as *const c_char, bytes.len () as ptrdiff_t, bytes.len () as ptrdiff_t, printcharfun);
+      return;
+    }
     }
   emacs_abort ();
 
@@ -3186,11 +3199,22 @@ unsafe fn print_object (mut obj: Lisp_Object, printcharfun: Lisp_Object, escapef
 	pvec_type::PVEC_BOOL_VECTOR => {
 	  print_bool_vector (obj, printcharfun);
 	}
+	p if crate::poly::is_poly_pvec_type (p) => {
+	  let text = crate::poly::format_poly_pvec (obj);
+	  let bytes = text.as_bytes ();
+	  strout (bytes.as_ptr () as *const c_char, bytes.len () as ptrdiff_t, bytes.len () as ptrdiff_t, printcharfun);
+	}
 	_ => {
 	  print_vectorlike_unreadable (obj, printcharfun, escapeflag, buf.as_mut_ptr ());
 	}
 	}
       }
+
+    Lisp_Type::Lisp_Type_Unused0 => {
+      let text = crate::poly::format_poly_imm (obj);
+      let bytes = text.as_bytes ();
+      strout (bytes.as_ptr () as *const c_char, bytes.len () as ptrdiff_t, bytes.len () as ptrdiff_t, printcharfun);
+    }
 
     _ => { emacs_abort (); }
     }

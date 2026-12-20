@@ -7,7 +7,6 @@
 
 #[cfg(feature = "cranelift_jit")]
 pub mod compiler;
-#[cfg(feature = "cranelift_jit")]
 pub mod mem;
 #[cfg(feature = "cranelift_jit")]
 pub mod runtime;

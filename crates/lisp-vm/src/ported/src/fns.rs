@@ -2515,6 +2515,9 @@ unsafe fn internal_equal_1 (o1: Lisp_Object, o2: Lisp_Object, equal_kind: equal_
 				XSYMBOL_WITH_POS_POS (o2)));
 	    }
 
+	  p if crate::poly::is_poly_pvec_type (p) =>
+	    { return crate::poly::equal_poly_pvec (o1, o2); }
+
 	    /* Compare these element-wise.  */
 	  pvec_type::PVEC_CLOSURE
 	  | pvec_type::PVEC_CHAR_TABLE
@@ -5577,6 +5580,14 @@ unsafe fn sxhash_obj (obj: Lisp_Object, depth: c_int) -> EMACS_UINT
     Lisp_Type::Lisp_Int0 | Lisp_Type::Lisp_Int1 =>
       { return XUFIXNUM (obj) as EMACS_UINT; }
 
+    Lisp_Type::Lisp_Type_Unused0 =>
+      {
+        return match crate::poly::poly_imm_kind (obj) {
+          Some ((k, p)) => crate::poly::imm::hash_imm (k, p) as EMACS_UINT,
+          None => (obj as usize) as EMACS_UINT,
+        };
+      }
+
     Lisp_Type::Lisp_Symbol =>
       { return XHASH (obj) as EMACS_UINT; }
 
@@ -5586,6 +5597,8 @@ unsafe fn sxhash_obj (obj: Lisp_Object, depth: c_int) -> EMACS_UINT
     Lisp_Type::Lisp_Vectorlike =>
       {
 	let pvec_type: pvec_type = PSEUDOVECTOR_TYPE (XVECTOR (obj));
+	if crate::poly::is_poly_pvec_type (pvec_type)
+	  { return crate::poly::sxhash_poly_pvec (obj); }
 	if ! ((pvec_type::PVEC_NORMAL_VECTOR as c_int) < (pvec_type as c_int)
 	      && (pvec_type as c_int) < (pvec_type::PVEC_CLOSURE as c_int))
 	  {

@@ -219,6 +219,34 @@
     "platform/linux/src/text_atlas.rs"
   ],
   "isolated_unsafe_boundaries": {
+    "crates/lisp-vm/src/poly/maglev/lower_cranelift.rs": {
+      "boundary_class": "jit_code_slab_entry",
+      "caller": "crate::poly::engine_switch::dispatch_proto (Tier 2 Maglev + Cranelift)",
+      "failure_path": "Returns None on non-integer args or unsupported graphs and falls back cleanly to Tier 0 interpreter",
+      "invariant": "code_ptr is sealed RX by JitCodeSlab::allocate with matching extern C signature (*const i64, u64) -> i64",
+      "ownership": "IsolatePolyState owns MaglevCache and underlying JitCodeSlab exclusively"
+    },
+    "crates/lisp-vm/src/poly/mod.rs": {
+      "boundary_class": "poly_vm_isolate_bridge",
+      "caller": "lisp-vm hooks (alloc, fns, print, safe_data, host_runtime) and poly::subrs",
+      "failure_path": "Non-vectorlike or out-of-range tags return None or fallback printable strings without dereferencing",
+      "invariant": "Lisp_Poly_Handle allocates 3 words with lisplen=1 traced by legacy GC and handle_id indexing per-isolate pvec_arena",
+      "ownership": "IsolateContext.poly owns IsolatePolyState exclusively; finalize_poly_pvec drops swept arena entries"
+    },
+    "crates/lisp-vm/src/poly/sparkplug/mod.rs": {
+      "boundary_class": "jit_code_slab_entry",
+      "caller": "crate::poly::engine_switch::dispatch_proto (Tier 1 Sparkplug)",
+      "failure_path": "Unsupported ops or non-integer args return None and fall back to Tier 0 interpreter",
+      "invariant": "code_ptr is sealed RX by JitCodeSlab::allocate with matching extern C signature (*mut i64, u64) -> i64",
+      "ownership": "IsolatePolyState owns SparkplugCache and underlying JitCodeSlab exclusively"
+    },
+    "crates/lisp-vm/src/poly/subrs.rs": {
+      "boundary_class": "vm_subr_registration",
+      "caller": "syms_of_vm_all (ported/src/emacs.rs) and Lisp evaluator",
+      "failure_path": "Type mismatches or compilation errors signal standard Lisp error cleanly",
+      "invariant": "All poly-* subrs run on the active Lisp thread under the VM lock with valid Lisp_Object operands",
+      "ownership": "VmGlobal<Lisp_Subr> definitions registered once during VM cold boot"
+    },
     "crates/femacs-render-abi/src/ffi.rs": {
       "boundary_class": "display_list_c_abi",
       "caller": "dispnew::update_window_frame (Rust core) and platform native frontends (Swift/Vulkan/D3D12/Compose)",

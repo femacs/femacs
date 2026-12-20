@@ -1,0 +1,466 @@
+#![deny(static_mut_refs, unsafe_op_in_unsafe_fn)]
+//! Unified multi-language runtime core (`poly`) hosted inside `lisp-vm`.
+//!
+//! Locks the shared ABI across all 8 roadmap phases:
+//! - `ImmKind` (`0b001`, discriminants `1..=7`) encoded in `Lisp_Type_Unused0`
+//! - 16 contiguous `pvec_type` IDs (`36..=51`, `PVEC_TAG_MAX = PVEC_WEAK_REF`)
+//! - `IsolatePolyState` attached at the tail of `IsolateContext`
+//! - `Arc<SharedImmutableSpace>` for zero-copy read-only cross-isolate sharing
+//! - Tier 0 interpreter -> Tier 1 Sparkplug -> Tier 2 Maglev + Cranelift
+//! - Exact moving Scavenger GC, 512B CardTable, WeakRef, and EventLoop
+
+pub mod bytecode;
+pub mod collections;
+pub mod dts_gen;
+pub mod elc_transpile;
+pub mod eli_compile;
+pub mod engine_switch;
+pub mod event_loop;
+pub mod feedback;
+pub mod femacs_sdk;
+pub mod gc;
+pub mod imm;
+pub mod interp;
+pub mod js_builtins;
+#[cfg(feature = "poly_js")]
+pub mod js_compile;
+#[cfg(feature = "poly_js")]
+pub mod js_parser;
+pub mod maglev;
+pub mod shape;
+pub mod sparkplug;
+pub mod string;
+pub mod subrs;
+pub mod watchpoint;
+
+use core::ffi::c_void;
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use crate::common::*;
+
+pub use bytecode::{BytecodeBuilder, BytecodeProto, Constant, FrontendLang, Op};
+pub use collections::{
+    PersistentHamt, PersistentList, PersistentQueue, PersistentVec, ProtoTable, TransientHamt,
+    TransientVec,
+};
+pub use engine_switch::{EngineMode, EngineStats};
+pub use feedback::{FeedbackVector, IcState, TypeFeedback};
+pub use gc::shared_space::SharedImmutableSpace;
+pub use imm::{ImmKind, decode_imm, encode_imm, is_poly_imm_raw};
+pub use interp::{PolyHeap, PolyValue};
+pub use shape::{PolyObjectData, PropAttr, Shape, ShapeId, ShapeTable};
+pub use string::{PolyString, StringInterner};
+pub use watchpoint::{CodeId, WatchpointId, WatchpointRegistry, WatchpointSet, WatchpointState};
+
+/// Lowest `pvec_type` ID reserved for the polyglot runtime.
+pub const PVEC_POLY_FIRST: i32 = 36;
+/// Highest `pvec_type` ID reserved for the polyglot runtime.
+pub const PVEC_POLY_LAST: i32 = 51;
+
+/// Unified error type returned by polyglot runtime entrypoints.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PolyError {
+    pub kind: &'static str,
+    pub message: String,
+}
+
+impl PolyError {
+    pub fn new(kind: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            kind,
+            message: message.into(),
+        }
+    }
+}
+
+impl std::fmt::Display for PolyError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}", self.kind, self.message)
+    }
+}
+
+impl std::error::Error for PolyError {}
+
+/// GC-managed Lisp pseudovector header carrying a single traced Lisp slot plus an
+/// opaque arena handle into [`IsolatePolyState`].
+#[repr(C, align(8))]
+pub struct Lisp_Poly_Handle {
+    pub header: vectorlike_header,
+    pub lisp_slot0: Lisp_Object,
+    pub handle_id: u64,
+    pub aux_tag: u64,
+}
+
+/// Entry stored inside [`IsolatePolyState::pvec_arena`].
+#[derive(Clone, Debug)]
+pub struct PolyArenaEntry {
+    pub tag: i32,
+    pub value: PolyValue,
+}
+
+/// Per-isolate state owned exclusively by `IsolateContext.poly` (or thread-local fallback
+/// when standalone Rust tests run without booting the ported VM isolate).
+pub struct IsolatePolyState {
+    pub heap: PolyHeap,
+    pub strings: StringInterner,
+    pub pvec_arena: HashMap<u64, PolyArenaEntry>,
+    pub next_pvec_handle: u64,
+    pub gc: gc::scavenger::PolyGcState,
+    pub card_table: gc::card_table::CardTable,
+    pub shared_space: Arc<SharedImmutableSpace>,
+    pub sparkplug: sparkplug::SparkplugCache,
+    pub maglev: maglev::lower_cranelift::MaglevCache,
+    pub event_loop: event_loop::EventLoopState,
+    pub engine_mode: EngineMode,
+    pub stats: EngineStats,
+}
+
+impl Default for IsolatePolyState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl IsolatePolyState {
+    /// Allocate a fresh per-isolate polyglot state initialized to the default mode.
+    pub fn new() -> Self {
+        Self::with_shared(Arc::new(SharedImmutableSpace::new()))
+    }
+
+    /// Allocate a fresh state sharing a read-only [`SharedImmutableSpace`].
+    pub fn with_shared(shared_space: Arc<SharedImmutableSpace>) -> Self {
+        let engine_mode = engine_switch::engine_mode_from_env();
+        Self {
+            heap: PolyHeap::new(),
+            strings: StringInterner::new(),
+            pvec_arena: HashMap::new(),
+            next_pvec_handle: 1,
+            gc: gc::scavenger::PolyGcState::new(),
+            card_table: gc::card_table::CardTable::new(4096),
+            shared_space,
+            sparkplug: sparkplug::SparkplugCache::new(),
+            maglev: maglev::lower_cranelift::MaglevCache::new(),
+            event_loop: event_loop::EventLoopState::new(),
+            engine_mode,
+            stats: EngineStats::default(),
+        }
+    }
+
+    /// Insert a [`PolyValue`] into the per-isolate arena and return its handle id.
+    pub fn insert_pvec(&mut self, tag: i32, value: PolyValue) -> u64 {
+        let id = self.next_pvec_handle;
+        self.next_pvec_handle = self.next_pvec_handle.wrapping_add(1);
+        self.pvec_arena.insert(id, PolyArenaEntry { tag, value });
+        id
+    }
+
+    /// Retrieve an arena entry by handle id.
+    #[inline]
+    pub fn get_pvec(&self, id: u64) -> Option<&PolyArenaEntry> {
+        self.pvec_arena.get(&id)
+    }
+
+    /// Remove an arena entry when the legacy GC finalizes its carrier pseudovector.
+    #[inline]
+    pub fn remove_pvec(&mut self, id: u64) -> Option<PolyArenaEntry> {
+        self.pvec_arena.remove(&id)
+    }
+}
+
+std::thread_local! {
+    static FALLBACK_POLY_STATE: RefCell<IsolatePolyState> = RefCell::new(IsolatePolyState::new());
+}
+
+/// Execute `f` against the active isolate's [`IsolatePolyState`], falling back to a
+/// thread-local instance when invoked from standalone unit tests outside an isolate.
+pub fn with_poly_state<R>(f: impl FnOnce(&mut IsolatePolyState) -> R) -> R {
+    #[cfg(feature = "isolate_vm")]
+    {
+        let ctx_ptr = crate::sys::isolate::current_isolate_ptr();
+        if !ctx_ptr.is_null() {
+            // SAFETY: `ctx_ptr` is the live, uniquely bound `IsolateContext` on the current thread
+            // (guaranteed by `IsolateScopeGuard`); `poly` is an owned `Box<IsolatePolyState>`.
+            let state = unsafe { &mut *(*ctx_ptr).poly };
+            return f(state);
+        }
+    }
+    FALLBACK_POLY_STATE.with(|cell| f(&mut cell.borrow_mut()))
+}
+
+/// Check whether `obj` carries a valid `ImmKind` tag in `Lisp_Type_Unused0` (`0b001`).
+#[inline(always)]
+pub fn is_poly_imm(obj: Lisp_Object) -> bool {
+    is_poly_imm_raw(obj as usize)
+}
+
+/// Construct a tagged `Lisp_Object` for an [`ImmKind`] immediate.
+#[inline(always)]
+pub fn make_poly_imm(kind: ImmKind, payload: u32) -> Lisp_Object {
+    encode_imm(kind, payload) as Lisp_Object
+}
+
+/// Decode a `Lisp_Object` immediate if it holds a valid [`ImmKind`].
+#[inline(always)]
+pub fn poly_imm_kind(obj: Lisp_Object) -> Option<(ImmKind, u32)> {
+    decode_imm(obj as usize)
+}
+
+/// Return `true` when `ptype` falls inside the polyglot pseudovector range `36..=51`.
+#[inline(always)]
+pub const fn is_poly_pvec_type(ptype: pvec_type) -> bool {
+    let id = ptype as i32;
+    id >= PVEC_POLY_FIRST && id <= PVEC_POLY_LAST
+}
+
+/// Canonical Lisp type name for a polyglot `pvec_type`.
+pub const fn poly_pvec_type_name(ptype: pvec_type) -> &'static str {
+    match ptype {
+        pvec_type::PVEC_POLY_OBJECT => "poly-object",
+        pvec_type::PVEC_PERSISTENT_VEC => "persistent-vec",
+        pvec_type::PVEC_PERSISTENT_HAMT => "persistent-hamt",
+        pvec_type::PVEC_PERSISTENT_LIST => "persistent-list",
+        pvec_type::PVEC_PERSISTENT_QUEUE => "persistent-queue",
+        pvec_type::PVEC_TRANSIENT => "poly-transient",
+        pvec_type::PVEC_ARRAY_BUFFER => "array-buffer",
+        pvec_type::PVEC_TYPED_ARRAY => "typed-array",
+        pvec_type::PVEC_PROMISE => "poly-promise",
+        pvec_type::PVEC_ASYNC_SCOPE => "async-scope",
+        pvec_type::PVEC_MICROTASK_CONT => "microtask-cont",
+        pvec_type::PVEC_MODULE_NS => "module-ns",
+        pvec_type::PVEC_PROTO_TABLE => "proto-table",
+        pvec_type::PVEC_REGEXP => "poly-regexp",
+        pvec_type::PVEC_JS_ARRAY => "js-array",
+        pvec_type::PVEC_WEAK_REF => "weak-ref",
+        _ => "poly-value",
+    }
+}
+
+/// Allocate a GC-managed pseudovector carrying `value` inside the active isolate arena.
+///
+/// # Safety
+/// Must be called on an active Lisp thread holding the VM lock.
+pub unsafe fn allocate_poly_pvec(
+    tag: pvec_type,
+    value: PolyValue,
+    lisp_slot0: Lisp_Object,
+) -> Lisp_Object {
+    let handle_id = with_poly_state(|s| s.insert_pvec(tag as i32, value));
+    // SAFETY: Caller holds the VM lock on an active Lisp thread; `allocate_pseudovector(3, 1, 3, tag)`
+    // allocates 3 words with 1 GC-traced Lisp slot (`lisp_slot0`) and 2 non-Lisp u64 words.
+    unsafe {
+        let vec = crate::alloc::allocate_pseudovector(3, 1, 3, tag);
+        let h = vec as *mut Lisp_Poly_Handle;
+        (*h).lisp_slot0 = lisp_slot0;
+        (*h).handle_id = handle_id;
+        (*h).aux_tag = tag as u64;
+        make_lisp_ptr(vec as *mut c_void, Lisp_Type::Lisp_Vectorlike)
+    }
+}
+
+/// Read the arena [`PolyValue`] associated with a polyglot pseudovector `obj`.
+///
+/// # Safety
+/// `obj` must be a valid live `Lisp_Vectorlike` with `is_poly_pvec_type(PSEUDOVECTOR_TYPE(XVECTOR(obj)))`.
+pub unsafe fn read_poly_pvec(obj: Lisp_Object) -> Option<PolyValue> {
+    if !VECTORLIKEP(obj) {
+        return None;
+    }
+    // SAFETY: `VECTORLIKEP(obj)` verified above; handle layout matches `allocate_poly_pvec`.
+    let handle_id = unsafe {
+        let vec = XVECTOR(obj);
+        if !is_poly_pvec_type(PSEUDOVECTOR_TYPE(vec)) {
+            return None;
+        }
+        let h = vec as *const Lisp_Poly_Handle;
+        (*h).handle_id
+    };
+    with_poly_state(|s| s.get_pvec(handle_id).map(|e| e.value.clone()))
+}
+
+/// Release the arena entry owned by a swept polyglot pseudovector.
+///
+/// # Safety
+/// `vector` must be a valid unmarked pseudovector being finalized during GC sweep.
+pub unsafe fn finalize_poly_pvec(vector: *mut Lisp_Vector) {
+    // SAFETY: Caller is `finalize_one_vector` operating on a live unmarked poly pseudovector.
+    let handle_id = unsafe { (*(vector as *const Lisp_Poly_Handle)).handle_id };
+    with_poly_state(|s| {
+        let _ = s.remove_pvec(handle_id);
+    });
+}
+
+/// Compute a stable `sxhash` value for a polyglot pseudovector `obj`.
+///
+/// # Safety
+/// `obj` must be a live polyglot pseudovector (`36..=51`).
+pub unsafe fn sxhash_poly_pvec(obj: Lisp_Object) -> EMACS_UINT {
+    // SAFETY: `obj` is a valid polyglot pseudovector checked by `sxhash_obj`.
+    let val = unsafe { read_poly_pvec(obj) };
+    match val {
+        Some(v) => v.hash_u64() as EMACS_UINT,
+        None => (obj as usize) as EMACS_UINT,
+    }
+}
+
+/// Compare two polyglot pseudovectors for structural equality (`equal`).
+///
+/// # Safety
+/// Both `o1` and `o2` must be live polyglot pseudovectors.
+pub unsafe fn equal_poly_pvec(o1: Lisp_Object, o2: Lisp_Object) -> bool {
+    if o1 == o2 {
+        return true;
+    }
+    // SAFETY: Both operands are verified live polyglot pseudovectors.
+    let (v1, v2) = unsafe { (read_poly_pvec(o1), read_poly_pvec(o2)) };
+    match (v1, v2) {
+        (Some(a), Some(b)) => a.deep_eq(&b),
+        _ => false,
+    }
+}
+
+/// Format a polyglot pseudovector for `prin1`/`princ` output.
+///
+/// # Safety
+/// `obj` must be a live polyglot pseudovector.
+pub unsafe fn format_poly_pvec(obj: Lisp_Object) -> String {
+    // SAFETY: `obj` is a valid polyglot pseudovector verified by `print_object`.
+    let ptype = unsafe { PSEUDOVECTOR_TYPE(XVECTOR(obj)) };
+    // SAFETY: `obj` is a valid polyglot pseudovector verified by `print_object`.
+    let val = unsafe { read_poly_pvec(obj) };
+    match val {
+        Some(v) => format!("#<{} {}>", poly_pvec_type_name(ptype), v.to_display_string()),
+        None => format!("#<{}>", poly_pvec_type_name(ptype)),
+    }
+}
+
+/// Return a printable label for a polyglot immediate `obj`.
+pub fn format_poly_imm(obj: Lisp_Object) -> String {
+    match poly_imm_kind(obj) {
+        Some((k, p)) => imm::format_imm(k, p),
+        None => "#<poly:invalid-imm>".to_string(),
+    }
+}
+
+/// Safe type name lookup for `Lisp_Type_Unused0` internal immediates (never dereferences memory).
+#[inline]
+pub fn poly_imm_type_name(obj: Lisp_Object) -> &'static str {
+    match poly_imm_kind(obj) {
+        Some((k, _)) => imm::imm_type_name(k),
+        None => "poly-value",
+    }
+}
+
+/// Return the canonical `cl-type-of` string for a polyglot immediate or pseudovector.
+///
+/// # Safety
+/// If `obj` is `Lisp_Vectorlike`, it must point to a valid header.
+pub unsafe fn type_name_for_object(obj: Lisp_Object) -> &'static str {
+    if let Some((k, _)) = poly_imm_kind(obj) {
+        return imm::imm_type_name(k);
+    }
+    if VECTORLIKEP(obj) {
+        // SAFETY: `VECTORLIKEP(obj)` guarantees a readable pseudovector header.
+        let ptype = unsafe { PSEUDOVECTOR_TYPE(XVECTOR(obj)) };
+        return poly_pvec_type_name(ptype);
+    }
+    "poly-value"
+}
+
+/// Compile JavaScript source into a [`BytecodeProto`] (feature-safe wrapper for downstream crates).
+pub fn compile_js_source(id: u64, name: &str, source: &str) -> Result<BytecodeProto, String> {
+    #[cfg(feature = "poly_js")]
+    {
+        js_compile::compile_js_source(id, name, source)
+    }
+    #[cfg(not(feature = "poly_js"))]
+    {
+        let _ = (id, name, source);
+        Err("poly_js feature is disabled in this build".to_string())
+    }
+}
+
+/// Compile TypeScript source with parse-time type erasure into a [`BytecodeProto`].
+pub fn compile_ts_source(id: u64, name: &str, source: &str) -> Result<BytecodeProto, String> {
+    #[cfg(feature = "poly_js")]
+    {
+        js_compile::compile_ts_source(id, name, source)
+    }
+    #[cfg(not(feature = "poly_js"))]
+    {
+        let _ = (id, name, source);
+        Err("poly_js feature is disabled in this build".to_string())
+    }
+}
+
+/// Bridge a [`PolyValue`] into a tagged `Lisp_Object` (primitives & persistent handles).
+///
+/// # Safety
+/// Must be called on an active Lisp thread holding the VM lock.
+pub unsafe fn poly_value_to_lisp(val: &PolyValue) -> Lisp_Object {
+    // SAFETY: Caller holds VM lock on an active Lisp thread.
+    unsafe {
+        match val {
+            PolyValue::Nil => Qnil(),
+            PolyValue::Bool(true) => Qt(),
+            PolyValue::Bool(false) => Qnil(),
+            PolyValue::Imm(k, p) => make_poly_imm(*k, *p),
+            PolyValue::Int(n) => make_int(*n as intmax_t),
+            PolyValue::Float(f) => make_float(*f),
+            PolyValue::Str(s) => {
+                let text = s.to_owned_string();
+                let ptr = text.as_ptr() as *const core::ffi::c_char;
+                make_string(ptr, text.len() as ptrdiff_t)
+            }
+            PolyValue::Symbol(s) => intern_utf8_bytes(s.as_bytes()),
+            PolyValue::PVec(_) => {
+                allocate_poly_pvec(pvec_type::PVEC_PERSISTENT_VEC, val.clone(), Qnil())
+            }
+            PolyValue::PHamt(_) => {
+                allocate_poly_pvec(pvec_type::PVEC_PERSISTENT_HAMT, val.clone(), Qnil())
+            }
+            PolyValue::PList(_) => {
+                allocate_poly_pvec(pvec_type::PVEC_PERSISTENT_LIST, val.clone(), Qnil())
+            }
+            PolyValue::PQueue(_) => {
+                allocate_poly_pvec(pvec_type::PVEC_PERSISTENT_QUEUE, val.clone(), Qnil())
+            }
+            PolyValue::Object(_) => {
+                allocate_poly_pvec(pvec_type::PVEC_POLY_OBJECT, val.clone(), Qnil())
+            }
+            PolyValue::Array(_) => {
+                allocate_poly_pvec(pvec_type::PVEC_JS_ARRAY, val.clone(), Qnil())
+            }
+            PolyValue::ArrayBuffer(_) => {
+                allocate_poly_pvec(pvec_type::PVEC_ARRAY_BUFFER, val.clone(), Qnil())
+            }
+            PolyValue::TypedArray(_) => {
+                allocate_poly_pvec(pvec_type::PVEC_TYPED_ARRAY, val.clone(), Qnil())
+            }
+            PolyValue::RegExp(_) => {
+                allocate_poly_pvec(pvec_type::PVEC_REGEXP, val.clone(), Qnil())
+            }
+            PolyValue::Promise(_) => {
+                allocate_poly_pvec(pvec_type::PVEC_PROMISE, val.clone(), Qnil())
+            }
+            PolyValue::AsyncScope(_) => {
+                allocate_poly_pvec(pvec_type::PVEC_ASYNC_SCOPE, val.clone(), Qnil())
+            }
+            PolyValue::ModuleNs(_) => {
+                allocate_poly_pvec(pvec_type::PVEC_MODULE_NS, val.clone(), Qnil())
+            }
+            PolyValue::WeakRef(_) => {
+                allocate_poly_pvec(pvec_type::PVEC_WEAK_REF, val.clone(), Qnil())
+            }
+            PolyValue::Cons(pair) => {
+                let car = poly_value_to_lisp(&pair.0);
+                let cdr = poly_value_to_lisp(&pair.1);
+                Fcons(car, cdr)
+            }
+            PolyValue::Closure(_) | PolyValue::Builtin(_) => {
+                allocate_poly_pvec(pvec_type::PVEC_PROTO_TABLE, val.clone(), Qnil())
+            }
+        }
+    }
+}

@@ -612,10 +612,26 @@ pub enum pvec_type {
     PVEC_SUB_CHAR_TABLE = 33,
     PVEC_RECORD = 34,
     PVEC_FONT = 35,
+    PVEC_POLY_OBJECT = 36,
+    PVEC_PERSISTENT_VEC = 37,
+    PVEC_PERSISTENT_HAMT = 38,
+    PVEC_PERSISTENT_LIST = 39,
+    PVEC_PERSISTENT_QUEUE = 40,
+    PVEC_TRANSIENT = 41,
+    PVEC_ARRAY_BUFFER = 42,
+    PVEC_TYPED_ARRAY = 43,
+    PVEC_PROMISE = 44,
+    PVEC_ASYNC_SCOPE = 45,
+    PVEC_MICROTASK_CONT = 46,
+    PVEC_MODULE_NS = 47,
+    PVEC_PROTO_TABLE = 48,
+    PVEC_REGEXP = 49,
+    PVEC_JS_ARRAY = 50,
+    PVEC_WEAK_REF = 51,
 }
 
-/// Kept equal to the highest member (src/lisp.h: PVEC_TAG_MAX = PVEC_FONT).
-pub const PVEC_TAG_MAX: pvec_type = pvec_type::PVEC_FONT;
+/// Kept equal to the highest member (extended with contiguous polyglot tags 36..=51).
+pub const PVEC_TAG_MAX: pvec_type = pvec_type::PVEC_WEAK_REF;
 
 #[inline(always)]
 pub fn lisp_h_VECTORLIKEP (x: Lisp_Object) -> bool {
@@ -1347,6 +1363,23 @@ pub fn PSEUDOVECTOR_TYPE (v: *mut Lisp_Vector) -> pvec_type {
             32 => pvec_type::PVEC_CHAR_TABLE,
             33 => pvec_type::PVEC_SUB_CHAR_TABLE,
             34 => pvec_type::PVEC_RECORD,
+            35 => pvec_type::PVEC_FONT,
+            36 => pvec_type::PVEC_POLY_OBJECT,
+            37 => pvec_type::PVEC_PERSISTENT_VEC,
+            38 => pvec_type::PVEC_PERSISTENT_HAMT,
+            39 => pvec_type::PVEC_PERSISTENT_LIST,
+            40 => pvec_type::PVEC_PERSISTENT_QUEUE,
+            41 => pvec_type::PVEC_TRANSIENT,
+            42 => pvec_type::PVEC_ARRAY_BUFFER,
+            43 => pvec_type::PVEC_TYPED_ARRAY,
+            44 => pvec_type::PVEC_PROMISE,
+            45 => pvec_type::PVEC_ASYNC_SCOPE,
+            46 => pvec_type::PVEC_MICROTASK_CONT,
+            47 => pvec_type::PVEC_MODULE_NS,
+            48 => pvec_type::PVEC_PROTO_TABLE,
+            49 => pvec_type::PVEC_REGEXP,
+            50 => pvec_type::PVEC_JS_ARRAY,
+            51 => pvec_type::PVEC_WEAK_REF,
             _ => pvec_type::PVEC_FONT,
         }
     } else {

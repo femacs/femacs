@@ -161,7 +161,7 @@ pub fn wrong_length_argument_safe (a1: Lisp_Object, a2: Lisp_Object, a3: Lisp_Ob
 #[unsafe(no_mangle)]
 pub extern "C-unwind" fn wrong_type_argument (predicate: Lisp_Object, value: Lisp_Object) -> !
 {
-  eassert! (!TAGGEDP (value, Lisp_Type::Lisp_Type_Unused0));
+  eassert! (!TAGGEDP (value, Lisp_Type::Lisp_Type_Unused0) || crate::poly::is_poly_imm (value));
   xsignal2 (Qwrong_type_argument (), predicate, value)
 }
 

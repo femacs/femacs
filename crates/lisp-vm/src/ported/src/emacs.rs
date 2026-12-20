@@ -2296,6 +2296,7 @@ unsafe fn syms_of_vm_all ()
 
   syms_of_buffer ();
   syms_of_bytecode ();
+  crate::poly::subrs::syms_of_poly ();
   syms_of_callint ();
   syms_of_casefiddle ();
   syms_of_casetab ();

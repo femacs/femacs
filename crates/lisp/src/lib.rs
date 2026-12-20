@@ -8,12 +8,15 @@ pub mod concurrency;
 pub mod engine;
 pub mod error;
 pub mod exec;
+pub mod module_loader;
+pub mod node_compat;
 mod os_ffi;
 #[cfg(feature = "pkg")]
 pub mod pkg;
 pub mod rpc;
 pub mod stdlib_cache;
 pub mod value;
+pub mod wintercg;
 
 #[cfg(feature = "vm")]
 pub use engine::{BootstrapMode, ConcurrencyMode, Engine, EngineConfig, VmRuntimeStats};

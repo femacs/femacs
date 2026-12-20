@@ -1042,7 +1042,7 @@ fn dump_builtin_symbol_p (object: Lisp_Object) -> bool
 */
 fn dump_object_self_representing_p (object: Lisp_Object) -> bool
 {
-  return FIXNUMP (object) || dump_builtin_symbol_p (object);
+  return FIXNUMP (object) || crate::poly::is_poly_imm (object) || dump_builtin_symbol_p (object);
 }
 
 fn intmax_t_from_lisp (value: Lisp_Object) -> intmax_t
@@ -1642,7 +1642,7 @@ fn dump_queue_dequeue (dump_queue: *mut dump_queue, basis: dump_off) -> Lisp_Obj
 /* Return whether we need to write OBJECT to the dump file.  */
 fn dump_object_needs_dumping_p (object: Lisp_Object) -> bool
 {
-  return !(FIXNUMP (object));
+  return !(FIXNUMP (object) || crate::poly::is_poly_imm (object));
 }
 
 fn dump_enqueue_object (ctx: *mut dump_context, object: Lisp_Object, weight: link_weight)
@@ -3517,6 +3517,14 @@ fn dump_vectorlike (ctx: *mut dump_context, lv: Lisp_Object, offset: dump_off) -
       | pvec_type::PVEC_FREE
       | pvec_type::PVEC_TS_PARSER
       | pvec_type::PVEC_TS_NODE
+      | pvec_type::PVEC_POLY_OBJECT | pvec_type::PVEC_PERSISTENT_VEC
+      | pvec_type::PVEC_PERSISTENT_HAMT | pvec_type::PVEC_PERSISTENT_LIST
+      | pvec_type::PVEC_PERSISTENT_QUEUE | pvec_type::PVEC_TRANSIENT
+      | pvec_type::PVEC_ARRAY_BUFFER | pvec_type::PVEC_TYPED_ARRAY
+      | pvec_type::PVEC_PROMISE | pvec_type::PVEC_ASYNC_SCOPE
+      | pvec_type::PVEC_MICROTASK_CONT | pvec_type::PVEC_MODULE_NS
+      | pvec_type::PVEC_PROTO_TABLE | pvec_type::PVEC_REGEXP
+      | pvec_type::PVEC_JS_ARRAY | pvec_type::PVEC_WEAK_REF
         => { break 'dump_vectorlike; }
     }
   }

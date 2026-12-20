@@ -1668,6 +1668,16 @@ unsafe fn raw_to_vm_value(val: Lisp_Object, depth: usize) -> VmValue {
         if EQ(val, Qt()) {
             return VmValue::Bool(true);
         }
+        if crate::poly::is_poly_imm(val) {
+            return match crate::poly::poly_imm_kind(val) {
+                Some((crate::poly::ImmKind::JsFalse, _)) => VmValue::Bool(false),
+                Some((crate::poly::ImmKind::JsTrue, _)) => VmValue::Bool(true),
+                Some((crate::poly::ImmKind::JsNull | crate::poly::ImmKind::JsUndefined, _)) => {
+                    VmValue::Nil
+                }
+                _ => VmValue::Opaque(crate::poly::format_poly_imm(val)),
+            };
+        }
         if crate::common::FIXNUMP(val) {
             return VmValue::Int(XFIXNUM(val) as i64);
         }
@@ -1694,6 +1704,11 @@ unsafe fn raw_to_vm_value(val: Lisp_Object, depth: usize) -> VmValue {
         }
         if SYMBOLP(val) {
             return VmValue::Symbol(raw_symbol_to_owned(val));
+        }
+        if crate::common::VECTORLIKEP(val)
+            && crate::poly::is_poly_pvec_type(crate::common::PSEUDOVECTOR_TYPE(crate::common::XVECTOR(val)))
+        {
+            return VmValue::Opaque(crate::poly::format_poly_pvec(val));
         }
         if VECTORP(val) {
             let len = ASIZE(val);

@@ -1,0 +1,142 @@
+#![forbid(unsafe_code)]
+//! Unified execution engine switch (`Legacy` / `PolyTier0` / `PolySparkplug` / `PolyFull`).
+
+use std::sync::Arc;
+
+use super::bytecode::BytecodeProto;
+use super::feedback::{MAGLEV_THRESHOLD, SPARKPLUG_THRESHOLD};
+use super::interp::{PolyHeap, PolyValue, execute_proto};
+use super::maglev::deopt::{DeoptFrameState, DeoptReason};
+use super::maglev::ir::build_maglev_graph;
+use super::maglev::lower_cranelift::MaglevCache;
+use super::maglev::optimize::optimize_graph;
+use super::sparkplug::SparkplugCache;
+use super::watchpoint::WatchpointId;
+
+/// Active execution tier policy selectable via `FEMACS_ENGINE` or `--engine`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum EngineMode {
+    /// Original ported Elisp VM interpreter + legacy Cranelift JIT.
+    Legacy,
+    /// Unified `BytecodeProto` Tier 0 interpreter with IC feedback only.
+    PolyTier0,
+    /// Tier 0 interpreter + Tier 1 Sparkplug template compiler.
+    PolySparkplug,
+    /// Full tiered pipeline: Tier 0 → Tier 1 Sparkplug → Tier 2 Maglev + Cranelift.
+    PolyFull,
+}
+
+impl EngineMode {
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "legacy" => Some(Self::Legacy),
+            "poly_tier0" | "tier0" => Some(Self::PolyTier0),
+            "poly_sparkplug" | "sparkplug" => Some(Self::PolySparkplug),
+            "poly_full" | "full" | "default" => Some(Self::PolyFull),
+            _ => None,
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Legacy => "legacy",
+            Self::PolyTier0 => "poly_tier0",
+            Self::PolySparkplug => "poly_sparkplug",
+            Self::PolyFull => "poly_full",
+        }
+    }
+}
+
+/// Resolve the default [`EngineMode`] from `FEMACS_ENGINE` (cached lock-free via `OnceLock`).
+pub fn engine_mode_from_env() -> EngineMode {
+    static CACHED: std::sync::OnceLock<EngineMode> = std::sync::OnceLock::new();
+    *CACHED.get_or_init(|| {
+        std::env::var("FEMACS_ENGINE")
+            .ok()
+            .and_then(|v| EngineMode::parse(&v))
+            .unwrap_or(EngineMode::PolyFull)
+    })
+}
+
+/// Per-isolate runtime execution counters across tiers.
+#[derive(Clone, Debug, Default)]
+pub struct EngineStats {
+    pub tier0_runs: u64,
+    pub sparkplug_runs: u64,
+    pub maglev_runs: u64,
+    pub deopts: u64,
+    pub legacy_fallbacks: u64,
+}
+
+/// Dispatch a [`BytecodeProto`] through the configured tiered pipeline.
+pub fn dispatch_proto(
+    mode: EngineMode,
+    heap: &mut PolyHeap,
+    sparkplug: &mut SparkplugCache,
+    maglev: &mut MaglevCache,
+    stats: &mut EngineStats,
+    proto: Arc<BytecodeProto>,
+    args: &[PolyValue],
+    watchpoints: &[WatchpointId],
+) -> Result<PolyValue, String> {
+    if mode == EngineMode::Legacy {
+        stats.legacy_fallbacks += 1;
+        return execute_proto(heap, proto, args);
+    }
+
+    let invocations = heap.feedback_for(&proto).invocations;
+
+    // Tier 2: Maglev + Cranelift when hot and enabled.
+    if mode == EngineMode::PolyFull && invocations >= MAGLEV_THRESHOLD {
+        // Check watchpoint validity before entering Tier 2.
+        let wp_broken = watchpoints
+            .iter()
+            .any(|&wp| heap.watchpoints.get(wp).is_some_and(|s| !s.is_valid()));
+        if wp_broken {
+            maglev.invalidate(proto.id);
+            stats.deopts += 1;
+            let deopt = DeoptFrameState {
+                proto: Arc::clone(&proto),
+                resume_pc: 0,
+                saved_regs: args.to_vec(),
+                saved_upvalues: Vec::new(),
+                reason: DeoptReason::WatchpointFired("watchpoint invalidated".to_string()),
+            };
+            return deopt.execute_fallback(heap);
+        }
+
+        if maglev.get(proto.id).is_none() {
+            let fv = heap.feedback.get(&proto.id);
+            let mut graph = build_maglev_graph(&proto, fv, watchpoints);
+            let _ = optimize_graph(&mut graph);
+            if graph.fully_lowerable {
+                let _ = maglev.compile(&graph);
+            }
+        }
+        if let Some(compiled) = maglev.get(proto.id).cloned() {
+            if let Some(res) = maglev.execute_int(&compiled, args) {
+                stats.maglev_runs += 1;
+                heap.feedback_for(&proto).record_invocation();
+                return Ok(res);
+            }
+        }
+    }
+
+    // Tier 1: Sparkplug when warm and enabled.
+    if matches!(mode, EngineMode::PolySparkplug | EngineMode::PolyFull)
+        && invocations >= SPARKPLUG_THRESHOLD
+    {
+        let compiled = sparkplug.compile(&proto);
+        if let Some(c) = compiled {
+            if let Some(res) = sparkplug.execute_int(&c, args) {
+                stats.sparkplug_runs += 1;
+                heap.feedback_for(&proto).record_invocation();
+                return Ok(res);
+            }
+        }
+    }
+
+    // Tier 0: Register bytecode interpreter + IC feedback collection.
+    stats.tier0_runs += 1;
+    execute_proto(heap, proto, args)
+}

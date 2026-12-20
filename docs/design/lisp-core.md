@@ -99,3 +99,7 @@ See [docs/release-process.md](../release-process.md) for the full programmatic 5
 - **macOS (`aarch64-apple-darwin`)**: Full real-host verified (`cargo test`, `isolate_vm`, release `otool -L` OS-libs-only, `cargo package` isolated rebuild, and `fe-test`).
 - **Linux (`aarch64-unknown-linux-gnu` / `x86_64-unknown-linux-gnu`)**: `aarch64` verified inside ephemeral Debian 12 Lima VM (`ldd` glibc-only, warm `.pdmp`, PTY REPL, `NoGil` 4-worker speedup, `init`/`pkg`); `x86_64` cross-compile verified.
 - **Windows (`x86_64-pc-windows-msvc` / `x86_64-pc-windows-gnu`)**: **Cross-compile architecture verified ONLY** (`cargo check` green across all 4 crates); **no physical Windows host runtime verification has been performed**.
+
+## 7. Unified Polyglot Runtime Extension (`lisp-vm::poly`)
+
+See [`polyglot-engine.md`](polyglot-engine.md) and [`../sdk/README.md`](../sdk/README.md) for the multi-language runtime design adding `ImmKind` (`0b001`, values `1..=7`), contiguous pseudovectors `36..=51` (`PVEC_TAG_MAX = PVEC_WEAK_REF`), `IsolateContext.poly`, Tier 0/1/2 execution (`interp`, `sparkplug`, `maglev` + Cranelift `0.128.4`), exact moving generational GC (`scavenger`, 512B `card_table`, `shared_space`), cooperative `event_loop`, and the `crates/lisp` platform layer (`module_loader`, `wintercg`, `node_compat`). Existing package versions (`0.0.4`) and `Cargo.lock` remain unchanged.

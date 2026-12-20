@@ -135,6 +135,7 @@ pub mod host_runtime;
 pub mod rope;
 pub mod jit;
 pub mod gc_engine;
+pub mod poly;
 pub mod worker_pool;
 pub mod worker_bridge;
 pub use host_runtime::ConcurrencyMode;

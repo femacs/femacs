@@ -4241,6 +4241,15 @@ unsafe fn cleanup_vector (vector: *mut Lisp_Vector)
     | pvec_type::PVEC_TS_NODE | pvec_type::PVEC_SQLITE | pvec_type::PVEC_CLOSURE
     | pvec_type::PVEC_CHAR_TABLE | pvec_type::PVEC_SUB_CHAR_TABLE | pvec_type::PVEC_RECORD
       => { }
+    pvec_type::PVEC_POLY_OBJECT | pvec_type::PVEC_PERSISTENT_VEC
+    | pvec_type::PVEC_PERSISTENT_HAMT | pvec_type::PVEC_PERSISTENT_LIST
+    | pvec_type::PVEC_PERSISTENT_QUEUE | pvec_type::PVEC_TRANSIENT
+    | pvec_type::PVEC_ARRAY_BUFFER | pvec_type::PVEC_TYPED_ARRAY
+    | pvec_type::PVEC_PROMISE | pvec_type::PVEC_ASYNC_SCOPE
+    | pvec_type::PVEC_MICROTASK_CONT | pvec_type::PVEC_MODULE_NS
+    | pvec_type::PVEC_PROTO_TABLE | pvec_type::PVEC_REGEXP
+    | pvec_type::PVEC_JS_ARRAY | pvec_type::PVEC_WEAK_REF
+      => { crate::poly::finalize_poly_pvec (vector); }
     }
 
   }
@@ -8375,6 +8384,7 @@ unsafe fn mark_stack_push_value (value: Lisp_Object)
   // SAFETY: VM GC heap, tagged `Lisp_Object` layout, or conservative stack/alloca boundary; executed on the owning Lisp thread under the VM global lock with valid object/block pointers.
   unsafe {
   if FIXNUMP (value)
+      || crate::poly::is_poly_imm (value)
       || BASE_EQ (value, HASH_UNUSED_ENTRY_KEY ())
       || (NILP (value) && ((*lispsym.as_mut_ptr ())[0].u.s.bits & SYMBOL_GC_MARK_BIT) != 0)
     { return; }
@@ -8858,7 +8868,7 @@ unsafe fn process_mark_stack (base_sp: ptrdiff_t)
 	  break 'mark_obj;
 	  }
 
-	Lisp_Type::Lisp_Int0 | Lisp_Type::Lisp_Int1 =>
+	Lisp_Type::Lisp_Int0 | Lisp_Type::Lisp_Int1 | Lisp_Type::Lisp_Type_Unused0 =>
 	  { break 'mark_obj; }
 
 	_ =>
@@ -8927,7 +8937,7 @@ pub extern "C-unwind" fn survives_gc_p (obj: Lisp_Object) -> bool
 
   match XTYPE (obj)
     {
-    Lisp_Type::Lisp_Int0 | Lisp_Type::Lisp_Int1 =>
+    Lisp_Type::Lisp_Int0 | Lisp_Type::Lisp_Int1 | Lisp_Type::Lisp_Type_Unused0 =>
       { survives_p = true; }
 
     Lisp_Type::Lisp_Symbol =>
@@ -10869,7 +10879,7 @@ pub(crate) unsafe fn gc_run_remark_and_noncons_sweep (
         continue;
       }
       let obj = raw_obj as Lisp_Object;
-      if FIXNUMP (obj) || NILP (obj) || deadp (obj) || hash_unused_entry_key_p (obj) {
+      if FIXNUMP (obj) || crate::poly::is_poly_imm (obj) || NILP (obj) || deadp (obj) || hash_unused_entry_key_p (obj) {
         continue;
       }
       match XTYPE (obj) {
@@ -10928,7 +10938,15 @@ pub(crate) unsafe fn gc_run_remark_and_noncons_sweep (
               | pvec_type::PVEC_CHAR_TABLE
               | pvec_type::PVEC_SUB_CHAR_TABLE
               | pvec_type::PVEC_BIGNUM
-              | pvec_type::PVEC_OBARRAY => {
+              | pvec_type::PVEC_OBARRAY
+              | pvec_type::PVEC_POLY_OBJECT | pvec_type::PVEC_PERSISTENT_VEC
+              | pvec_type::PVEC_PERSISTENT_HAMT | pvec_type::PVEC_PERSISTENT_LIST
+              | pvec_type::PVEC_PERSISTENT_QUEUE | pvec_type::PVEC_TRANSIENT
+              | pvec_type::PVEC_ARRAY_BUFFER | pvec_type::PVEC_TYPED_ARRAY
+              | pvec_type::PVEC_PROMISE | pvec_type::PVEC_ASYNC_SCOPE
+              | pvec_type::PVEC_MICROTASK_CONT | pvec_type::PVEC_MODULE_NS
+              | pvec_type::PVEC_PROTO_TABLE | pvec_type::PVEC_REGEXP
+              | pvec_type::PVEC_JS_ARRAY | pvec_type::PVEC_WEAK_REF => {
                 set_vector_marked (ptr);
               }
               pvec_type::PVEC_BOOL_VECTOR => {

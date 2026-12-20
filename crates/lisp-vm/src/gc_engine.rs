@@ -1042,7 +1042,7 @@ pub fn write_barrier_slot(container: Lisp_Object, val: Lisp_Object) {
             // in `run_minor_gc()` Step 1b (`Marking`/`Remark` already pushed `val` above).
             // Large containers (> `LARGE_CONTAINER_SLOT_THRESHOLD` / `LARGE_HASH_TABLE_THRESHOLD`)
             // fall back directly to `remembered_nursery` so minor GC never skips or re-scans huge arrays.
-            if !container_in_nursery && !FIXNUMP(container) && !NILP(container) && !deadp(container)
+            if !container_in_nursery && !FIXNUMP(container) && !crate::poly::is_poly_imm(container) && !NILP(container) && !deadp(container)
             {
                 let use_container_set = match XTYPE(container) {
                     Lisp_Type::Lisp_Cons | Lisp_Type::Lisp_Symbol => true,
@@ -1392,7 +1392,7 @@ pub unsafe fn intercept_mark_object(obj: Lisp_Object) -> bool {
             return true;
         }
         if gc.major.major_seed_active {
-            if !FIXNUMP(obj) && !NILP(obj) && !deadp(obj) && !hash_unused_entry_key_p(obj) {
+            if !FIXNUMP(obj) && !crate::poly::is_poly_imm(obj) && !NILP(obj) && !deadp(obj) && !hash_unused_entry_key_p(obj) {
                 gc.major.gray_stack.push(obj);
             }
             return true;
@@ -1556,7 +1556,7 @@ pub unsafe fn run_minor_gc() -> (usize, usize) {
             let mut rem_containers = core::mem::take(&mut gc.nursery.remembered_containers);
             for raw_container in rem_containers.iter() {
                 let c = raw_container as Lisp_Object;
-                if FIXNUMP(c) || NILP(c) || deadp(c) {
+                if FIXNUMP(c) || crate::poly::is_poly_imm(c) || NILP(c) || deadp(c) {
                     continue;
                 }
                 match XTYPE(c) {
@@ -1864,7 +1864,7 @@ unsafe fn start_incremental_major() {
 
 #[inline(always)]
 unsafe fn push_major_gray(stack: &mut Vec<Lisp_Object>, obj: Lisp_Object) {
-    if !FIXNUMP(obj) && !NILP(obj) && !hash_unused_entry_key_p(obj) {
+    if !FIXNUMP(obj) && !crate::poly::is_poly_imm(obj) && !NILP(obj) && !hash_unused_entry_key_p(obj) {
         stack.push(obj);
     }
 }
@@ -1887,7 +1887,7 @@ unsafe fn step_major_mark_slice() {
         let mut steps = 0usize;
         while let Some(obj) = gc.major.gray_stack.pop() {
             steps += 1;
-            if !FIXNUMP(obj) && !NILP(obj) && !deadp(obj) && !hash_unused_entry_key_p(obj) {
+            if !FIXNUMP(obj) && !crate::poly::is_poly_imm(obj) && !NILP(obj) && !deadp(obj) && !hash_unused_entry_key_p(obj) {
                 match XTYPE(obj) {
                     Lisp_Type::Lisp_Cons => {
                         let raw = (obj as usize) - (Lisp_Type::Lisp_Cons as usize);

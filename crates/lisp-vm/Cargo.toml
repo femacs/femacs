@@ -15,7 +15,8 @@ categories = ["compilers", "development-tools"]
 path = "src/lib.rs"
 
 [features]
-default = ["cranelift_jit"]
+default = ["cranelift_jit", "poly_js"]
+poly_js = []
 isolate_vm = ["dep:object", "object/read_core"]
 tty_terminfo = []
 have_ns = []

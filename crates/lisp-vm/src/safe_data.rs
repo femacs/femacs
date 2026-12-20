@@ -57,6 +57,7 @@ pub fn cl_type_of(object: Lisp_Object) -> Lisp_Object {
     #[allow(unreachable_patterns)]
     match XTYPE(object) {
         Lisp_Type::Lisp_Int0 | Lisp_Type::Lisp_Int1 => Qfixnum(),
+        Lisp_Type::Lisp_Type_Unused0 => intern_utf8_bytes(crate::poly::poly_imm_type_name(object).as_bytes()),
         Lisp_Type::Lisp_Symbol => {
             if NILP(object) {
                 Qnull()
@@ -98,6 +99,9 @@ pub fn cl_type_of(object: Lisp_Object) -> Lisp_Object {
                     };
                 }
                 pvec_type::PVEC_BUFFER => return Qbuffer(),
+                p if crate::poly::is_poly_pvec_type(p) => {
+                    return intern_utf8_bytes(crate::poly::poly_pvec_type_name(p).as_bytes());
+                }
                 pvec_type::PVEC_CHAR_TABLE => return Qchar_table(),
                 pvec_type::PVEC_BOOL_VECTOR => return Qbool_vector(),
                 pvec_type::PVEC_FRAME => return Qframe(),

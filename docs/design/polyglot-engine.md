@@ -49,5 +49,5 @@ This document describes the architecture and ABI invariants of the pure-Rust mul
 
 - `crates/lisp-vm`: pure Rust with optional feature `poly_js` (zero C or external parser dependencies).
 - `crates/lisp-std`: unchanged (`#![forbid(unsafe_code)]`).
-- `crates/lisp`: `module_loader` (ESM/CJS live bindings), `wintercg` Web API core, and `node_compat` (16 pure-Rust `node:*` modules; explicitly rejects `.node` binary addons with `ERR_DLOPEN_UNSUPPORTED`).
+- `crates/lisp`: `platform_bridge` (`#![forbid(unsafe_code)]`, process-wide default bridge fallback, loopback HTTP server/`http_fetch_local`, `flate2` gzip/gunzip), `module_loader` (ESM/CJS live bindings), `wintercg` Web API core, and `node_compat` (16 pure-Rust `node:*` modules; explicitly rejects `.node` binary addons with `ERR_DLOPEN_UNSUPPORTED`).
 - `crates/elisp`: unified CLI branding (`brand.rs`) preserving `elisp` and `eliscript` aliases alongside `--engine` and `--lang` flags.

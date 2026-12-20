@@ -5,13 +5,59 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use super::bytecode::{BytecodeProto, Constant, Op};
-use super::collections::{PersistentHamt, PersistentList, PersistentQueue, PersistentVec};
+use super::collections::{
+    PersistentHamt, PersistentList, PersistentQueue, PersistentSet, PersistentVec,
+};
+use super::event_loop::EventLoopState;
 use super::feedback::{FeedbackVector, TypeFeedback};
 use super::imm::ImmKind;
 use super::js_builtins::{self, JsArrayData, JsRegExp};
 use super::shape::{PolyObjectData, PropAttr, ShapeId, ShapeTable};
 use super::string::PolyString;
 use super::watchpoint::{CodeId, WatchpointId, WatchpointRegistry};
+
+/// Safe host bridge installed by `crates/lisp` to wire `module_loader`, `wintercg`,
+/// and all 16 `node:*` modules directly into JS/TS VM execution.
+pub trait PolyPlatformBridge: Send + Sync {
+    /// Resolve & load an ESM/CJS/`node:*` module specifier, returning a namespace/exports value.
+    fn import_module(&self, heap: &mut PolyHeap, specifier: &str) -> Result<PolyValue, String>;
+    /// Dispatch a WinterCG global call (e.g. `fetch`, `URL`, `TextEncoder`, `crypto.randomUUID`).
+    fn call_wintercg(
+        &self,
+        heap: &mut PolyHeap,
+        name: &str,
+        args: &[PolyValue],
+    ) -> Option<Result<PolyValue, String>>;
+}
+
+/// Safe VM bridge installed by `poly/subrs.rs` to wire live `femacs.*` SDK operations
+/// (buffers, commands, hooks, markers, overlays, bidirectional eval, exception propagation).
+pub trait PolyVmBridge: Send + Sync {
+    /// Call a live Elisp/FEmacs primitive or registered function.
+    fn call_elisp(
+        &self,
+        heap: &mut PolyHeap,
+        name: &str,
+        args: &[PolyValue],
+    ) -> Result<PolyValue, String>;
+    /// Evaluate Elisp source code and return the converted [`PolyValue`].
+    fn eval_elisp(&self, heap: &mut PolyHeap, code: &str) -> Result<PolyValue, String>;
+}
+
+/// Saved state for a suspended ES generator (`function*` / `yield`).
+#[derive(Clone, Debug)]
+pub struct GeneratorState {
+    pub frame: InterpFrame,
+    pub done: bool,
+    pub resume_reg: Option<u16>,
+}
+
+/// Iterator cursor backing `for..of`, spread, and destructuring.
+#[derive(Clone, Debug)]
+pub struct IteratorState {
+    pub items: Vec<PolyValue>,
+    pub index: usize,
+}
 
 /// Runtime value carried inside the unified polyglot engine across Tiers 0–2.
 #[derive(Clone, Debug)]
@@ -33,8 +79,12 @@ pub enum PolyValue {
     AsyncScope(u64),
     ModuleNs(u64),
     WeakRef(u64),
+    Cell(u32),
+    Generator(u64),
+    Iterator(u64),
     PVec(PersistentVec<PolyValue>),
     PHamt(PersistentHamt<String, PolyValue>),
+    PSet(PersistentSet<String>),
     PList(PersistentList<PolyValue>),
     PQueue(PersistentQueue<PolyValue>),
     Closure(Arc<PolyClosure>),
@@ -110,8 +160,12 @@ impl PolyValue {
             Self::AsyncScope(id) => format!("[AsyncScope #{id}]"),
             Self::ModuleNs(id) => format!("[Module #{id}]"),
             Self::WeakRef(id) => format!("[WeakRef #{id}]"),
+            Self::Cell(id) => format!("[Cell #{id}]"),
+            Self::Generator(id) => format!("[Generator #{id}]"),
+            Self::Iterator(id) => format!("[Iterator #{id}]"),
             Self::PVec(v) => format!("[pvec len={}]", v.len()),
             Self::PHamt(m) => format!("[phamt len={}]", m.len()),
+            Self::PSet(s) => format!("[pset len={}]", s.len()),
             Self::PList(l) => format!("[plist len={}]", l.len()),
             Self::PQueue(q) => format!("[pqueue len={}]", q.len()),
             Self::Closure(c) => format!("[Function {}]", c.proto.name),
@@ -223,7 +277,17 @@ impl PolyValue {
             Self::Imm(k, p) => super::imm::hash_imm(*k, *p),
             Self::Object(id) | Self::Array(id) | Self::ArrayBuffer(id) | Self::TypedArray(id)
             | Self::RegExp(id) | Self::Promise(id) | Self::AsyncScope(id) | Self::ModuleNs(id)
-            | Self::WeakRef(id) => id.wrapping_mul(0xBF58_476D_1CE4_E5B9),
+            | Self::WeakRef(id) | Self::Generator(id) | Self::Iterator(id) => {
+                id.wrapping_mul(0xBF58_476D_1CE4_E5B9)
+            }
+            Self::Cell(id) => (*id as u64).wrapping_mul(0x94D0_49BB_1331_11EB),
+            Self::PSet(s) => {
+                let mut h = s.len() as u64 ^ 0x7053_6574;
+                for k in s.to_vec().into_iter().take(16) {
+                    h ^= super::string::fnv1a_hash(k.as_bytes());
+                }
+                h
+            }
             Self::PVec(v) => {
                 let mut h = v.len() as u64 ^ 0x7056_6563;
                 for i in 0..v.len().min(16) {
@@ -286,7 +350,7 @@ impl InterpFrame {
 }
 
 /// Self-contained execution heap for Tier 0 interpretation and Tier 2 deopt fallback.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Default)]
 pub struct PolyHeap {
     pub shapes: ShapeTable,
     pub watchpoints: WatchpointRegistry,
@@ -297,9 +361,31 @@ pub struct PolyHeap {
     pub buffers: HashMap<u64, Vec<u8>>,
     pub typed_arrays: HashMap<u64, js_builtins::TypedArrayData>,
     pub regexps: HashMap<u64, JsRegExp>,
+    pub cells: HashMap<u32, PolyValue>,
+    pub generators: HashMap<u64, GeneratorState>,
+    pub iterators: HashMap<u64, IteratorState>,
+    pub module_exports: HashMap<String, PolyValue>,
+    pub event_loop: EventLoopState,
+    pub accessors: HashMap<(u64, String), (Option<PolyValue>, Option<PolyValue>)>,
     pub feedback: HashMap<u64, FeedbackVector>,
     pub output: Vec<String>,
+    pub platform_bridge: Option<Arc<dyn PolyPlatformBridge>>,
+    pub vm_bridge: Option<Arc<dyn PolyVmBridge>>,
     next_id: u64,
+    next_cell_id: u32,
+}
+
+impl std::fmt::Debug for PolyHeap {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PolyHeap")
+            .field("globals_len", &self.globals.len())
+            .field("objects_len", &self.objects.len())
+            .field("arrays_len", &self.arrays.len())
+            .field("cells_len", &self.cells.len())
+            .field("has_platform_bridge", &self.platform_bridge.is_some())
+            .field("has_vm_bridge", &self.vm_bridge.is_some())
+            .finish()
+    }
 }
 
 impl PolyHeap {
@@ -314,10 +400,40 @@ impl PolyHeap {
             buffers: HashMap::new(),
             typed_arrays: HashMap::new(),
             regexps: HashMap::new(),
+            cells: HashMap::new(),
+            generators: HashMap::new(),
+            iterators: HashMap::new(),
+            module_exports: HashMap::new(),
+            event_loop: EventLoopState::new(),
+            accessors: HashMap::new(),
             feedback: HashMap::new(),
             output: Vec::new(),
+            platform_bridge: None,
+            vm_bridge: None,
             next_id: 1,
+            next_cell_id: 1,
         }
+    }
+
+    pub fn alloc_cell(&mut self, initial: PolyValue) -> u32 {
+        let id = self.next_cell_id;
+        self.next_cell_id = self.next_cell_id.wrapping_add(1).max(1);
+        self.cells.insert(id, initial);
+        id
+    }
+
+    pub fn load_cell(&self, id: u32) -> PolyValue {
+        self.cells.get(&id).cloned().unwrap_or(PolyValue::Nil)
+    }
+
+    pub fn store_cell(&mut self, id: u32, val: PolyValue) {
+        self.cells.insert(id, val);
+    }
+
+    pub fn alloc_iterator(&mut self, items: Vec<PolyValue>) -> u64 {
+        let id = self.alloc_id();
+        self.iterators.insert(id, IteratorState { items, index: 0 });
+        id
     }
 
     pub fn alloc_id(&mut self) -> u64 {
@@ -378,12 +494,29 @@ impl PolyHeap {
 
     pub fn get_prop(&mut self, obj: &PolyValue, name: &str) -> PolyValue {
         match obj {
-            PolyValue::Object(id) => self
-                .objects
-                .get(id)
-                .and_then(|o| o.get(&self.shapes, name))
-                .cloned()
-                .unwrap_or(PolyValue::Nil),
+            PolyValue::Object(id) => {
+                let mut cur_id = Some(*id);
+                let mut depth = 0usize;
+                while let Some(oid) = cur_id {
+                    if depth >= 32 {
+                        break;
+                    }
+                    depth += 1;
+                    if let Some(o) = self.objects.get(&oid) {
+                        if let Some(v) = o.get(&self.shapes, name) {
+                            return v.clone();
+                        }
+                        if let Some(PolyValue::Object(pid)) = o.get(&self.shapes, "__proto__") {
+                            cur_id = Some(*pid);
+                            continue;
+                        }
+                        cur_id = o.proto_id;
+                    } else {
+                        break;
+                    }
+                }
+                PolyValue::Nil
+            }
             PolyValue::Array(id) => {
                 if name == "length" {
                     let len = self.arrays.get(id).map_or(0, |a| a.len()) as i64;
@@ -514,16 +647,28 @@ pub fn resume_frame(heap: &mut PolyHeap, mut frame: InterpFrame) -> Result<PolyV
                 heap.set_global(name, val);
             }
             Op::LoadUpvalue { dst, idx } => {
-                let v = frame.upvalues.get(idx as usize).cloned().unwrap_or(PolyValue::Nil);
+                let raw = frame.upvalues.get(idx as usize).cloned().unwrap_or(PolyValue::Nil);
+                let v = match raw {
+                    PolyValue::Cell(cid) => heap.load_cell(cid),
+                    other => other,
+                };
                 set_reg(&mut frame.regs, dst, v);
             }
             Op::StoreUpvalue { idx, src } => {
                 let v = get_reg(&frame.regs, src);
                 let i = idx as usize;
-                if i >= frame.upvalues.len() {
-                    frame.upvalues.resize(i + 1, PolyValue::Nil);
+                let cell_id = match frame.upvalues.get(i) {
+                    Some(PolyValue::Cell(cid)) => Some(*cid),
+                    _ => None,
+                };
+                if let Some(cid) = cell_id {
+                    heap.store_cell(cid, v);
+                } else {
+                    if i >= frame.upvalues.len() {
+                        frame.upvalues.resize(i + 1, PolyValue::Nil);
+                    }
+                    frame.upvalues[i] = v;
                 }
-                frame.upvalues[i] = v;
             }
             Op::Add { dst, lhs, rhs, ic } => {
                 let l = get_reg(&frame.regs, lhs);
@@ -765,7 +910,18 @@ pub fn resume_frame(heap: &mut PolyHeap, mut frame: InterpFrame) -> Result<PolyV
                         frame = next_frame;
                     }
                     PolyValue::Builtin(name) => {
-                        let res = js_builtins::call_builtin(heap, &name, &args)?;
+                        let bridge_opt = heap
+                            .platform_bridge
+                            .clone()
+                            .or_else(super::default_platform_bridge);
+                        let res = if let Some(bridge) = bridge_opt {
+                            match bridge.call_wintercg(heap, &name, &args) {
+                                Some(r) => r?,
+                                None => js_builtins::call_builtin(heap, &name, &args)?,
+                            }
+                        } else {
+                            js_builtins::call_builtin(heap, &name, &args)?
+                        };
                         set_reg(&mut frame.regs, dst, res);
                     }
                     other => {
@@ -798,7 +954,18 @@ pub fn resume_frame(heap: &mut PolyHeap, mut frame: InterpFrame) -> Result<PolyV
                         );
                     }
                     PolyValue::Builtin(name) => {
-                        let res = js_builtins::call_builtin(heap, &name, &args)?;
+                        let bridge_opt = heap
+                            .platform_bridge
+                            .clone()
+                            .or_else(super::default_platform_bridge);
+                        let res = if let Some(bridge) = bridge_opt {
+                            match bridge.call_wintercg(heap, &name, &args) {
+                                Some(r) => r?,
+                                None => js_builtins::call_builtin(heap, &name, &args)?,
+                            }
+                        } else {
+                            js_builtins::call_builtin(heap, &name, &args)?
+                        };
                         if let Some((mut caller, dst)) = call_stack.pop() {
                             set_reg(&mut caller.regs, dst, res);
                             frame = caller;
@@ -891,7 +1058,18 @@ pub fn resume_frame(heap: &mut PolyHeap, mut frame: InterpFrame) -> Result<PolyV
                         frame = next_frame;
                     }
                     PolyValue::Builtin(name) => {
-                        let res = js_builtins::call_builtin(heap, &name, &args)?;
+                        let bridge_opt = heap
+                            .platform_bridge
+                            .clone()
+                            .or_else(super::default_platform_bridge);
+                        let res = if let Some(bridge) = bridge_opt {
+                            match bridge.call_wintercg(heap, &name, &args) {
+                                Some(r) => r?,
+                                None => js_builtins::call_builtin(heap, &name, &args)?,
+                            }
+                        } else {
+                            js_builtins::call_builtin(heap, &name, &args)?
+                        };
                         set_reg(&mut frame.regs, dst, res);
                     }
                     _ => return Err("TypeError: apply target is not callable".to_string()),
@@ -1080,6 +1258,294 @@ pub fn resume_frame(heap: &mut PolyHeap, mut frame: InterpFrame) -> Result<PolyV
                 };
                 set_reg(&mut frame.regs, dst, v);
             }
+            Op::AllocCell { dst, src } => {
+                let v = get_reg(&frame.regs, src);
+                let id = heap.alloc_cell(v);
+                set_reg(&mut frame.regs, dst, PolyValue::Cell(id));
+            }
+            Op::LoadCell { dst, cell } => {
+                let v = match get_reg(&frame.regs, cell) {
+                    PolyValue::Cell(id) => heap.load_cell(id),
+                    other => other,
+                };
+                set_reg(&mut frame.regs, dst, v);
+            }
+            Op::StoreCell { cell, src } => {
+                let v = get_reg(&frame.regs, src);
+                if let PolyValue::Cell(id) = get_reg(&frame.regs, cell) {
+                    heap.store_cell(id, v);
+                }
+            }
+            Op::LoadThis { dst } => {
+                let this_val = heap.get_global("__this__");
+                set_reg(&mut frame.regs, dst, this_val);
+            }
+            Op::LoadNewTarget { dst } => {
+                let nt = heap.get_global("__new_target__");
+                set_reg(&mut frame.regs, dst, nt);
+            }
+            Op::NewObjWithProto { dst, proto } => {
+                let pid = match get_reg(&frame.regs, proto) {
+                    PolyValue::Object(id) => Some(id),
+                    _ => None,
+                };
+                let oid = heap.alloc_object(pid);
+                if let Some(p) = pid {
+                    let _ = heap.set_prop(&PolyValue::Object(oid), "__proto__", PolyValue::Object(p));
+                }
+                set_reg(&mut frame.regs, dst, PolyValue::Object(oid));
+            }
+            Op::DefineProp { obj, name_idx, val, .. } => {
+                let name = const_str(&frame.proto, name_idx)?;
+                let target = get_reg(&frame.regs, obj);
+                let v = get_reg(&frame.regs, val);
+                let _ = heap.set_prop(&target, &name, v)?;
+            }
+            Op::DefineAccessor { obj, name_idx, getter, setter, has_get, has_set } => {
+                let name = const_str(&frame.proto, name_idx)?;
+                if let PolyValue::Object(oid) = get_reg(&frame.regs, obj) {
+                    let g = if has_get { Some(get_reg(&frame.regs, getter)) } else { None };
+                    let s = if has_set { Some(get_reg(&frame.regs, setter)) } else { None };
+                    heap.accessors.insert((oid, name), (g, s));
+                }
+            }
+            Op::InOp { dst, key, obj } => {
+                let k = get_reg(&frame.regs, key).to_display_string();
+                let target = get_reg(&frame.regs, obj);
+                let present = match target {
+                    PolyValue::Object(id) => !matches!(heap.get_prop(&PolyValue::Object(id), &k), PolyValue::Nil),
+                    PolyValue::Array(id) => {
+                        if let Ok(idx) = k.parse::<usize>() {
+                            heap.arrays.get(&id).is_some_and(|a| idx < a.len())
+                        } else {
+                            k == "length"
+                        }
+                    }
+                    _ => false,
+                };
+                set_reg(&mut frame.regs, dst, PolyValue::Bool(present));
+            }
+            Op::InstanceOf { dst, obj, ctor } => {
+                let target = get_reg(&frame.regs, obj);
+                let ctor_v = get_reg(&frame.regs, ctor);
+                let ok = match (&target, &ctor_v) {
+                    (PolyValue::Object(oid), PolyValue::Object(cid)) => {
+                        let proto_target = heap.get_prop(&PolyValue::Object(*cid), "prototype");
+                        let mut cur = Some(*oid);
+                        let mut found = false;
+                        for _ in 0..32 {
+                            let Some(id) = cur else { break };
+                            let p = heap.objects.get(&id).and_then(|o| o.proto_id);
+                            if let PolyValue::Object(pid) = proto_target {
+                                if p == Some(pid) {
+                                    found = true;
+                                    break;
+                                }
+                            }
+                            cur = p;
+                        }
+                        found
+                    }
+                    (PolyValue::Array(_), PolyValue::Builtin(b)) if b == "Array" => true,
+                    (PolyValue::RegExp(_), PolyValue::Builtin(b)) if b == "RegExp" => true,
+                    _ => false,
+                };
+                set_reg(&mut frame.regs, dst, PolyValue::Bool(ok));
+            }
+            Op::ForInKeys { dst, obj } => {
+                let keys = match get_reg(&frame.regs, obj) {
+                    PolyValue::Object(id) => heap
+                        .objects
+                        .get(&id)
+                        .map(|o| o.own_keys(&heap.shapes))
+                        .unwrap_or_default()
+                        .into_iter()
+                        .map(|k| PolyValue::Str(PolyString::flat(k)))
+                        .collect(),
+                    PolyValue::Array(id) => (0..heap.arrays.get(&id).map_or(0, |a| a.len()))
+                        .map(|i| PolyValue::Str(PolyString::flat(i.to_string())))
+                        .collect(),
+                    _ => Vec::new(),
+                };
+                let aid = heap.alloc_array(keys);
+                set_reg(&mut frame.regs, dst, PolyValue::Array(aid));
+            }
+            Op::GetIterator { dst, iterable } => {
+                let items = match get_reg(&frame.regs, iterable) {
+                    PolyValue::Array(id) => heap.arrays.get(&id).map(|a| a.to_vec()).unwrap_or_default(),
+                    PolyValue::PVec(v) => v.to_vec(),
+                    PolyValue::PSet(s) => s.to_vec().into_iter().map(|k| PolyValue::Str(PolyString::flat(k))).collect(),
+                    PolyValue::PList(l) => l.to_vec(),
+                    PolyValue::Str(s) => s
+                        .to_owned_string()
+                        .chars()
+                        .map(|c| PolyValue::Str(PolyString::flat(c.to_string())))
+                        .collect(),
+                    _ => Vec::new(),
+                };
+                let id = heap.alloc_iterator(items);
+                set_reg(&mut frame.regs, dst, PolyValue::Iterator(id));
+            }
+            Op::IterNext { dst_val, dst_done, iter } => {
+                let (val, done) = match get_reg(&frame.regs, iter) {
+                    PolyValue::Iterator(id) => match heap.iterators.get_mut(&id) {
+                        Some(st) if st.index < st.items.len() => {
+                            let v = st.items[st.index].clone();
+                            st.index += 1;
+                            (v, false)
+                        }
+                        _ => (PolyValue::Imm(ImmKind::JsUndefined, 0), true),
+                    },
+                    _ => (PolyValue::Imm(ImmKind::JsUndefined, 0), true),
+                };
+                set_reg(&mut frame.regs, dst_val, val);
+                set_reg(&mut frame.regs, dst_done, PolyValue::Bool(done));
+            }
+            Op::SpreadPush { arr, src } => {
+                if let PolyValue::Array(aid) = get_reg(&frame.regs, arr) {
+                    let items = match get_reg(&frame.regs, src) {
+                        PolyValue::Array(sid) => heap.arrays.get(&sid).map(|a| a.to_vec()).unwrap_or_default(),
+                        PolyValue::PVec(v) => v.to_vec(),
+                        other => vec![other],
+                    };
+                    if let Some(target) = heap.arrays.get_mut(&aid) {
+                        for it in items {
+                            target.push(it);
+                        }
+                    }
+                }
+            }
+            Op::ApplySpread { dst, callee, args_arr } => {
+                let fn_v = get_reg(&frame.regs, callee);
+                let items = match get_reg(&frame.regs, args_arr) {
+                    PolyValue::Array(aid) => heap.arrays.get(&aid).map(|a| a.to_vec()).unwrap_or_default(),
+                    PolyValue::PVec(v) => v.to_vec(),
+                    _ => Vec::new(),
+                };
+                let res = match fn_v {
+                    PolyValue::Builtin(name) => js_builtins::call_builtin(heap, &name, &items)?,
+                    PolyValue::Closure(cl) => {
+                        let sub_frame = InterpFrame::new(Arc::clone(&cl.proto), cl.upvalues.clone(), &items);
+                        resume_frame(heap, sub_frame)?
+                    }
+                    _ => PolyValue::Imm(ImmKind::JsUndefined, 0),
+                };
+                set_reg(&mut frame.regs, dst, res);
+            }
+            Op::Pow { dst, lhs, rhs } => {
+                let a = get_reg(&frame.regs, lhs).to_f64();
+                let b = get_reg(&frame.regs, rhs).to_f64();
+                set_reg(&mut frame.regs, dst, PolyValue::Float(a.powf(b)));
+            }
+            Op::UShr { dst, lhs, rhs } => {
+                let a = get_reg(&frame.regs, lhs).to_f64() as u32;
+                let b = (get_reg(&frame.regs, rhs).to_f64() as u32) & 31;
+                set_reg(&mut frame.regs, dst, PolyValue::Int((a >> b) as i64));
+            }
+            Op::BitNot { dst, src } => {
+                let a = get_reg(&frame.regs, src).to_f64() as i32;
+                set_reg(&mut frame.regs, dst, PolyValue::Int((!a) as i64));
+            }
+            Op::Yield { dst, src } => {
+                let v = get_reg(&frame.regs, src);
+                let gid = heap.alloc_id();
+                heap.generators.insert(
+                    gid,
+                    GeneratorState {
+                        frame: frame.clone(),
+                        done: false,
+                        resume_reg: Some(dst),
+                    },
+                );
+                set_reg(&mut frame.regs, dst, v.clone());
+                if call_stack.is_empty() {
+                    return Ok(v);
+                }
+            }
+            Op::YieldDelegate { dst, iterable } => {
+                let v = get_reg(&frame.regs, iterable);
+                set_reg(&mut frame.regs, dst, v);
+            }
+            Op::ImportModule { dst, spec_idx } => {
+                let spec = const_str(&frame.proto, spec_idx)?;
+                let bridge_opt = heap
+                    .platform_bridge
+                    .clone()
+                    .or_else(super::default_platform_bridge);
+                let module_val = if let Some(bridge) = bridge_opt {
+                    bridge.import_module(heap, &spec)?
+                } else if let Some(cached) = heap.module_exports.get(&spec).cloned() {
+                    cached
+                } else {
+                    return Err(format!("ERR_MODULE_NOT_FOUND: cannot import `{spec}` (no platform bridge installed)"));
+                };
+                set_reg(&mut frame.regs, dst, module_val);
+            }
+            Op::DynamicImport { dst, spec } => {
+                let spec_s = get_reg(&frame.regs, spec).to_display_string();
+                let pid = heap.event_loop.create_promise();
+                let bridge_opt = heap
+                    .platform_bridge
+                    .clone()
+                    .or_else(super::default_platform_bridge);
+                if let Some(bridge) = bridge_opt {
+                    match bridge.import_module(heap, &spec_s) {
+                        Ok(val) => {
+                            heap.event_loop.resolve_promise(pid, val);
+                        }
+                        Err(err) => {
+                            heap.event_loop.reject_promise(pid, PolyValue::Str(PolyString::flat(err)));
+                        }
+                    }
+                } else {
+                    heap.event_loop.reject_promise(
+                        pid,
+                        PolyValue::Str(PolyString::flat(format!("ERR_MODULE_NOT_FOUND: {spec_s}"))),
+                    );
+                }
+                set_reg(&mut frame.regs, dst, PolyValue::Promise(pid));
+            }
+            Op::ExportBinding { name_idx, src } => {
+                let name = const_str(&frame.proto, name_idx)?;
+                let v = get_reg(&frame.regs, src);
+                heap.module_exports.insert(name.clone(), v.clone());
+                heap.set_global(name, v);
+            }
+            Op::NewPSet { dst, start, count } => {
+                let mut set = PersistentSet::new();
+                for i in 0..count {
+                    set = set.conj(get_reg(&frame.regs, start + i).to_display_string());
+                }
+                set_reg(&mut frame.regs, dst, PolyValue::PSet(set));
+            }
+            Op::SuperCall { dst, arg_base, argc } => {
+                let args: Vec<PolyValue> = (0..argc).map(|i| get_reg(&frame.regs, arg_base + i)).collect();
+                let super_val = heap.get_global("__super__");
+                let res = match super_val {
+                    PolyValue::Closure(cl) => {
+                        let sub = InterpFrame::new(Arc::clone(&cl.proto), cl.upvalues.clone(), &args);
+                        resume_frame(heap, sub)?
+                    }
+                    _ => PolyValue::Imm(ImmKind::JsUndefined, 0),
+                };
+                set_reg(&mut frame.regs, dst, res);
+            }
+            Op::HostElispCall { dst, name_idx, arg_base, argc } => {
+                let name = const_str(&frame.proto, name_idx)?;
+                let args: Vec<PolyValue> = (0..argc).map(|i| get_reg(&frame.regs, arg_base + i)).collect();
+                let res = if let Some(bridge) = heap.vm_bridge.clone() {
+                    bridge.call_elisp(heap, &name, &args)?
+                } else {
+                    return Err(format!("vm bridge not attached for Elisp call `{name}`"));
+                };
+                set_reg(&mut frame.regs, dst, res);
+            }
+            Op::ElispVarBind { name_idx, src } => {
+                let name = const_str(&frame.proto, name_idx)?;
+                let v = get_reg(&frame.regs, src);
+                heap.set_global(name, v);
+            }
+            Op::ElispVarUnbind { .. } => {}
             Op::PushHandler { catch_pc, err_reg } => {
                 frame.handlers.push((catch_pc as usize, err_reg));
             }
@@ -1094,7 +1560,25 @@ pub fn resume_frame(heap: &mut PolyHeap, mut frame: InterpFrame) -> Result<PolyV
             }
             Op::Await { dst, src } => {
                 let v = get_reg(&frame.regs, src);
-                set_reg(&mut frame.regs, dst, v);
+                let resolved = match v {
+                    PolyValue::Promise(pid) => {
+                        heap.event_loop.drain_microtasks();
+                        match heap.event_loop.promise_value(pid) {
+                            Some(val) => val,
+                            None => match heap.event_loop.promise_reason(pid) {
+                                Some(reason) => {
+                                    if !unwind_exception(&mut frame, &mut call_stack, reason.clone()) {
+                                        return Err(reason.to_display_string());
+                                    }
+                                    continue;
+                                }
+                                None => PolyValue::Promise(pid),
+                            },
+                        }
+                    }
+                    other => other,
+                };
+                set_reg(&mut frame.regs, dst, resolved);
             }
             Op::Print { src } => {
                 let text = get_reg(&frame.regs, src).to_display_string();

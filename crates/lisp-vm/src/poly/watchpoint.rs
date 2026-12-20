@@ -1,12 +1,230 @@
 #![forbid(unsafe_code)]
 //! Dependency invalidation sets (`WatchpointSet`) for speculative JIT guards.
 //!
-//! Global bindings, module exports, prototype methods, and constant slots attach
-//! a [`WatchpointId`]. Compiled Tier 1/Tier 2 code subscribes its `CodeId` to the
-//! watchpoint; mutating the guarded cell calls [`WatchpointRegistry::fire`],
-//! returning every invalidated `CodeId` for immediate deoptimization.
+//! Includes a global lock-free fast-path atomic counter (`ACTIVE_WATCHPOINTS`):
+//! when zero watchpoints are subscribed to VM symbol functions, calling
+//! [`notify_symbol_fn_ptr`] from `set_symbol_function` executes a single relaxed
+//! atomic load (~1 ns) with zero lock contention.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
+
+/// Global count of active subscribed symbol-function/bytecode/shape watchpoints.
+static ACTIVE_WATCHPOINTS: AtomicU64 = AtomicU64::new(0);
+/// Global monotonic invalidation epoch bumped whenever any VM watchpoint fires.
+static GLOBAL_INVALIDATION_EPOCH: AtomicU64 = AtomicU64::new(1);
+
+/// Monotonic invalidation log for cross-hook VM symbol/bytecode/shape invalidation.
+struct GlobalInvalidationHub {
+    symbol_fn_versions: HashMap<usize, u64>,
+    bytecode_versions: HashMap<u32, u64>,
+    shape_proto_versions: HashMap<u32, u64>,
+    subscribed_syms: HashSet<usize>,
+    subscribed_bytecodes: HashSet<u32>,
+    subscribed_shapes: HashSet<u32>,
+    symbol_fn_fired_count: u64,
+    bytecode_fired_count: u64,
+    shape_proto_fired_count: u64,
+}
+
+impl GlobalInvalidationHub {
+    fn new() -> Self {
+        Self {
+            symbol_fn_versions: HashMap::new(),
+            bytecode_versions: HashMap::new(),
+            shape_proto_versions: HashMap::new(),
+            subscribed_syms: HashSet::new(),
+            subscribed_bytecodes: HashSet::new(),
+            subscribed_shapes: HashSet::new(),
+            symbol_fn_fired_count: 0,
+            bytecode_fired_count: 0,
+            shape_proto_fired_count: 0,
+        }
+    }
+}
+
+fn global_hub() -> &'static Mutex<GlobalInvalidationHub> {
+    static HUB: OnceLock<Mutex<GlobalInvalidationHub>> = OnceLock::new();
+    HUB.get_or_init(|| Mutex::new(GlobalInvalidationHub::new()))
+}
+
+/// Fast-path hook invoked from `lisp-vm`'s `set_symbol_function`.
+#[inline]
+pub fn notify_symbol_fn_ptr(sym_ptr: usize) {
+    if ACTIVE_WATCHPOINTS.load(Ordering::Relaxed) == 0 {
+        return;
+    }
+    if let Ok(mut hub) = global_hub().lock() {
+        if hub.subscribed_syms.contains(&sym_ptr) {
+            let epoch = GLOBAL_INVALIDATION_EPOCH.fetch_add(1, Ordering::Release) + 1;
+            hub.symbol_fn_versions.insert(sym_ptr, epoch);
+            hub.symbol_fn_fired_count = hub.symbol_fn_fired_count.saturating_add(1);
+        }
+    }
+}
+
+/// Fast-path hook invoked when a bytecode object or its constant vector mutates.
+#[inline]
+pub fn notify_bytecode_mutation(bytecode_id: u32) {
+    if ACTIVE_WATCHPOINTS.load(Ordering::Relaxed) == 0 {
+        return;
+    }
+    if let Ok(mut hub) = global_hub().lock() {
+        if hub.subscribed_bytecodes.contains(&bytecode_id) {
+            let epoch = GLOBAL_INVALIDATION_EPOCH.fetch_add(1, Ordering::Release) + 1;
+            hub.bytecode_versions.insert(bytecode_id, epoch);
+            hub.bytecode_fired_count = hub.bytecode_fired_count.saturating_add(1);
+        }
+    }
+}
+
+/// Fast-path hook invoked when a shape prototype chain mutates.
+#[inline]
+pub fn notify_shape_proto_mutation(shape_id: u32) {
+    if ACTIVE_WATCHPOINTS.load(Ordering::Relaxed) == 0 {
+        return;
+    }
+    if let Ok(mut hub) = global_hub().lock() {
+        if hub.subscribed_shapes.contains(&shape_id) {
+            let epoch = GLOBAL_INVALIDATION_EPOCH.fetch_add(1, Ordering::Release) + 1;
+            hub.shape_proto_versions.insert(shape_id, epoch);
+            hub.shape_proto_fired_count = hub.shape_proto_fired_count.saturating_add(1);
+        }
+    }
+}
+
+/// Register interest in a VM symbol pointer so future `set_symbol_function` calls bump its epoch.
+pub fn watch_symbol_fn_ptr(sym_ptr: usize) -> u64 {
+    if let Ok(mut hub) = global_hub().lock() {
+        if hub.subscribed_syms.insert(sym_ptr) {
+            ACTIVE_WATCHPOINTS.fetch_add(1, Ordering::Release);
+        }
+        *hub.symbol_fn_versions.get(&sym_ptr).unwrap_or(&0)
+    } else {
+        0
+    }
+}
+
+/// Register interest in a bytecode object ID for runtime self-modification detection.
+pub fn watch_bytecode_id(bytecode_id: u32) -> u64 {
+    if let Ok(mut hub) = global_hub().lock() {
+        if hub.subscribed_bytecodes.insert(bytecode_id) {
+            ACTIVE_WATCHPOINTS.fetch_add(1, Ordering::Release);
+        }
+        *hub.bytecode_versions.get(&bytecode_id).unwrap_or(&0)
+    } else {
+        0
+    }
+}
+
+/// Register interest in a shape prototype ID for prototype-chain watchpoints.
+pub fn watch_shape_proto(shape_id: u32) -> u64 {
+    if let Ok(mut hub) = global_hub().lock() {
+        if hub.subscribed_shapes.insert(shape_id) {
+            ACTIVE_WATCHPOINTS.fetch_add(1, Ordering::Release);
+        }
+        *hub.shape_proto_versions.get(&shape_id).unwrap_or(&0)
+    } else {
+        0
+    }
+}
+
+/// Query current invalidation version for a watched symbol function pointer.
+pub fn symbol_fn_version(sym_ptr: usize) -> u64 {
+    if ACTIVE_WATCHPOINTS.load(Ordering::Relaxed) == 0 {
+        return 0;
+    }
+    global_hub()
+        .lock()
+        .ok()
+        .and_then(|h| h.symbol_fn_versions.get(&sym_ptr).copied())
+        .unwrap_or(0)
+}
+
+/// Query current invalidation version for a watched bytecode ID.
+pub fn bytecode_version(bytecode_id: u32) -> u64 {
+    if ACTIVE_WATCHPOINTS.load(Ordering::Relaxed) == 0 {
+        return 0;
+    }
+    global_hub()
+        .lock()
+        .ok()
+        .and_then(|h| h.bytecode_versions.get(&bytecode_id).copied())
+        .unwrap_or(0)
+}
+
+/// Query current invalidation version for a watched shape prototype ID.
+pub fn shape_proto_version(shape_id: u32) -> u64 {
+    if ACTIVE_WATCHPOINTS.load(Ordering::Relaxed) == 0 {
+        return 0;
+    }
+    global_hub()
+        .lock()
+        .ok()
+        .and_then(|h| h.shape_proto_versions.get(&shape_id).copied())
+        .unwrap_or(0)
+}
+
+/// Current global invalidation epoch.
+#[inline]
+pub fn global_invalidation_epoch() -> u64 {
+    GLOBAL_INVALIDATION_EPOCH.load(Ordering::Acquire)
+}
+
+/// Diagnostic snapshot of global watchpoint invalidation counters.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GlobalWatchpointStats {
+    pub active_watchpoints: u64,
+    pub symbol_fn_fired: u64,
+    pub bytecode_fired: u64,
+    pub shape_proto_fired: u64,
+    pub epoch: u64,
+}
+
+pub fn global_watchpoint_stats() -> GlobalWatchpointStats {
+    let active = ACTIVE_WATCHPOINTS.load(Ordering::Relaxed);
+    let epoch = GLOBAL_INVALIDATION_EPOCH.load(Ordering::Acquire);
+    if let Ok(hub) = global_hub().lock() {
+        GlobalWatchpointStats {
+            active_watchpoints: active,
+            symbol_fn_fired: hub.symbol_fn_fired_count,
+            bytecode_fired: hub.bytecode_fired_count,
+            shape_proto_fired: hub.shape_proto_fired_count,
+            epoch,
+        }
+    } else {
+        GlobalWatchpointStats {
+            active_watchpoints: active,
+            epoch,
+            ..Default::default()
+        }
+    }
+}
+
+/// Structured key identifying a watchpoint across Tier 1/Tier 2 code and the VM.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum WatchpointKey {
+    SymbolFn(String),
+    SymbolFnPtr(usize),
+    ModuleBinding { module: String, name: String },
+    ShapeProto(u32),
+    BytecodeMutation(u32),
+    GlobalConst(String),
+}
+
+impl WatchpointKey {
+    pub fn to_label(&self) -> String {
+        match self {
+            Self::SymbolFn(s) => format!("symfn:{s}"),
+            Self::SymbolFnPtr(p) => format!("symfnptr:{p:#x}"),
+            Self::ModuleBinding { module, name } => format!("mod:{module}:{name}"),
+            Self::ShapeProto(id) => format!("shape_proto:{id}"),
+            Self::BytecodeMutation(id) => format!("bytecode:{id}"),
+            Self::GlobalConst(name) => format!("global:{name}"),
+        }
+    }
+}
 
 /// Identifier for a watchpoint inside a [`WatchpointRegistry`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -48,20 +266,18 @@ impl WatchpointSet {
         }
     }
 
-    /// True if speculative optimizations assuming stability are still valid.
     #[inline]
     pub fn is_valid(&self) -> bool {
         self.state != WatchpointState::Invalidated
     }
 
-    /// Number of currently subscribed code artifacts.
     #[inline]
     pub fn subscriber_count(&self) -> usize {
         self.subscribers.len()
     }
 }
 
-/// Per-isolate registry managing named and anonymous [`WatchpointSet`] instances.
+/// Per-isolate registry managing named, keyed, and anonymous [`WatchpointSet`] instances.
 #[derive(Clone, Debug, Default)]
 pub struct WatchpointRegistry {
     sets: Vec<WatchpointSet>,
@@ -70,20 +286,16 @@ pub struct WatchpointRegistry {
 }
 
 impl WatchpointRegistry {
-    /// Create an empty registry.
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// Allocate a fresh anonymous watchpoint.
     pub fn alloc(&mut self, label: impl Into<String>) -> WatchpointId {
         let id = WatchpointId(self.sets.len() as u32);
-        let label = label.into();
-        self.sets.push(WatchpointSet::new(id, label));
+        self.sets.push(WatchpointSet::new(id, label.into()));
         id
     }
 
-    /// Look up or create a named watchpoint (e.g., `global:<name>`, `proto:<shape>.<prop>`).
     pub fn intern(&mut self, label: impl Into<String>) -> WatchpointId {
         let key = label.into();
         if let Some(&id) = self.by_label.get(&key) {
@@ -95,13 +307,27 @@ impl WatchpointRegistry {
         id
     }
 
-    /// Borrow a [`WatchpointSet`] by id.
+    pub fn intern_key(&mut self, key: &WatchpointKey) -> WatchpointId {
+        match key {
+            WatchpointKey::SymbolFnPtr(p) => {
+                watch_symbol_fn_ptr(*p);
+            }
+            WatchpointKey::BytecodeMutation(id) => {
+                watch_bytecode_id(*id);
+            }
+            WatchpointKey::ShapeProto(id) => {
+                watch_shape_proto(*id);
+            }
+            _ => {}
+        }
+        self.intern(key.to_label())
+    }
+
     #[inline]
     pub fn get(&self, id: WatchpointId) -> Option<&WatchpointSet> {
         self.sets.get(id.0 as usize)
     }
 
-    /// Mark `id` as intact (first stable observation).
     pub fn mark_intact(&mut self, id: WatchpointId) {
         if let Some(set) = self.sets.get_mut(id.0 as usize) {
             if set.state == WatchpointState::Clear {
@@ -110,7 +336,6 @@ impl WatchpointRegistry {
         }
     }
 
-    /// Subscribe `code_id` to `id`. Returns `false` if `id` is already invalidated.
     pub fn subscribe(&mut self, id: WatchpointId, code_id: CodeId) -> bool {
         let Some(set) = self.sets.get_mut(id.0 as usize) else {
             return false;
@@ -125,8 +350,7 @@ impl WatchpointRegistry {
         true
     }
 
-    /// Fire `id`, transitioning it to [`WatchpointState::Invalidated`] and returning
-    /// every subscribed [`CodeId`] to deoptimize.
+    /// Fire `id`, returning every subscribed [`CodeId`] to deoptimize.
     pub fn fire(&mut self, id: WatchpointId) -> Vec<CodeId> {
         let Some(set) = self.sets.get_mut(id.0 as usize) else {
             return Vec::new();
@@ -141,7 +365,6 @@ impl WatchpointRegistry {
         evicted
     }
 
-    /// Fire a named watchpoint if it exists.
     pub fn fire_label(&mut self, label: &str) -> Vec<CodeId> {
         match self.by_label.get(label).copied() {
             Some(id) => self.fire(id),
@@ -149,18 +372,25 @@ impl WatchpointRegistry {
         }
     }
 
-    /// Return `true` when `code_id` has been invalidated by any fired watchpoint.
+    pub fn fire_key(&mut self, key: &WatchpointKey) -> Vec<CodeId> {
+        match key {
+            WatchpointKey::SymbolFnPtr(p) => notify_symbol_fn_ptr(*p),
+            WatchpointKey::BytecodeMutation(id) => notify_bytecode_mutation(*id),
+            WatchpointKey::ShapeProto(id) => notify_shape_proto_mutation(*id),
+            _ => {}
+        }
+        self.fire_label(&key.to_label())
+    }
+
     #[inline]
     pub fn is_code_invalidated(&self, code_id: CodeId) -> bool {
         self.invalidated_codes.contains(&code_id)
     }
 
-    /// Clear invalidation record after a code object has been discarded or recompiled.
     pub fn clear_code_invalidation(&mut self, code_id: CodeId) {
         self.invalidated_codes.remove(&code_id);
     }
 
-    /// Total watchpoints allocated.
     #[inline]
     pub fn len(&self) -> usize {
         self.sets.len()
@@ -171,7 +401,6 @@ impl WatchpointRegistry {
         self.sets.is_empty()
     }
 
-    /// Count of watchpoints currently in the invalidated state.
     pub fn invalidated_count(&self) -> usize {
         self.sets
             .iter()

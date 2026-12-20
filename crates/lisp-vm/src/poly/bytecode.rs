@@ -100,6 +100,41 @@ pub enum Op {
     Car { dst: u16, src: u16 },
     Cdr { dst: u16, src: u16 },
 
+    // Upvalue mutable cells (shared across closures & per-iteration `let`)
+    /// `cell = heap.alloc_cell(r[src]); r[dst] = cell`
+    AllocCell { dst: u16, src: u16 },
+    /// `r[dst] = heap.load_cell(r[cell])`
+    LoadCell { dst: u16, cell: u16 },
+    /// `heap.store_cell(r[cell], r[src])`
+    StoreCell { cell: u16, src: u16 },
+
+    // Prototypes, descriptors, `this`/`super`, iteration, generators & modules
+    LoadThis { dst: u16 },
+    NewObjWithProto { dst: u16, proto: u16 },
+    DefineProp { obj: u16, name_idx: u16, val: u16, flags: u8 },
+    DefineAccessor { obj: u16, name_idx: u16, getter: u16, setter: u16, has_get: bool, has_set: bool },
+    InOp { dst: u16, key: u16, obj: u16 },
+    InstanceOf { dst: u16, obj: u16, ctor: u16 },
+    ForInKeys { dst: u16, obj: u16 },
+    GetIterator { dst: u16, iterable: u16 },
+    IterNext { dst_val: u16, dst_done: u16, iter: u16 },
+    SpreadPush { arr: u16, src: u16 },
+    ApplySpread { dst: u16, callee: u16, args_arr: u16 },
+    Pow { dst: u16, lhs: u16, rhs: u16 },
+    UShr { dst: u16, lhs: u16, rhs: u16 },
+    BitNot { dst: u16, src: u16 },
+    Yield { dst: u16, src: u16 },
+    YieldDelegate { dst: u16, iterable: u16 },
+    ImportModule { dst: u16, spec_idx: u16 },
+    DynamicImport { dst: u16, spec: u16 },
+    ExportBinding { name_idx: u16, src: u16 },
+    NewPSet { dst: u16, start: u16, count: u16 },
+    SuperCall { dst: u16, arg_base: u16, argc: u16 },
+    LoadNewTarget { dst: u16 },
+    HostElispCall { dst: u16, name_idx: u16, arg_base: u16, argc: u16 },
+    ElispVarBind { name_idx: u16, src: u16 },
+    ElispVarUnbind { count: u16 },
+
     // Exceptions & async
     PushHandler { catch_pc: u32, err_reg: u16 },
     PopHandler,
@@ -145,6 +180,7 @@ pub struct BytecodeProto {
     pub register_count: u16,
     pub ic_slot_count: u16,
     pub is_async: bool,
+    pub is_generator: bool,
     pub is_strict: bool,
     pub ops: Vec<Op>,
     pub consts: Vec<Constant>,
@@ -202,6 +238,7 @@ pub struct BytecodeBuilder {
     max_reg: u16,
     next_ic: u16,
     is_async: bool,
+    is_generator: bool,
     is_strict: bool,
     ops: Vec<Op>,
     consts: Vec<Constant>,
@@ -220,6 +257,7 @@ impl BytecodeBuilder {
             max_reg: param_count,
             next_ic: 0,
             is_async: false,
+            is_generator: false,
             is_strict: true,
             ops: Vec::new(),
             consts: Vec::new(),
@@ -230,6 +268,10 @@ impl BytecodeBuilder {
 
     pub fn set_async(&mut self, is_async: bool) {
         self.is_async = is_async;
+    }
+
+    pub fn set_generator(&mut self, is_generator: bool) {
+        self.is_generator = is_generator;
     }
 
     pub fn set_strict(&mut self, is_strict: bool) {
@@ -306,6 +348,16 @@ impl BytecodeBuilder {
         self.ops.len() as u32
     }
 
+    /// Mutable access to emitted ops (used by transpilers patching jump/handler slots).
+    pub fn code_mut(&mut self) -> &mut [Op] {
+        &mut self.ops
+    }
+
+    /// Read-only access to emitted ops.
+    pub fn ops(&self) -> &[Op] {
+        &self.ops
+    }
+
     /// Patch a previously emitted jump instruction target.
     pub fn patch_jump(&mut self, pc: u32, target: u32) {
         if let Some(op) = self.ops.get_mut(pc as usize) {
@@ -335,6 +387,7 @@ impl BytecodeBuilder {
             register_count: self.max_reg.max(1),
             ic_slot_count: self.next_ic,
             is_async: self.is_async,
+            is_generator: self.is_generator,
             is_strict: self.is_strict,
             ops: self.ops,
             consts: self.consts,

@@ -94,17 +94,17 @@ fn js_builtins_regexp_and_typed_arrays() {
 fn event_loop_promises_and_async_scope_cancellation() {
     let mut loop_state = EventLoopState::new();
     let p1 = loop_state.create_promise();
-    let p2 = loop_state.then_promise(p1, Some("ok".to_string()), None);
+    let p2 = loop_state.then(p1, Some("ok".to_string()), None);
     assert!(loop_state.resolve_promise(p1, PolyValue::Int(99)));
     let drained = loop_state.drain_microtasks();
-    assert_eq!(drained.len(), 1);
+    assert_eq!(drained, 1);
     match loop_state.promise_state(p2) {
         Some(PromiseState::Fulfilled(v)) => assert!(v.strict_eq(&PolyValue::Int(99))),
         other => panic!("expected fulfilled child promise, got {other:?}"),
     }
 
-    let root_scope = loop_state.create_scope("root", None);
-    let child_scope = loop_state.create_scope("child", Some(root_scope));
+    let root_scope = loop_state.open_scope("root", None);
+    let child_scope = loop_state.open_scope("child", Some(root_scope));
     let pending = loop_state.create_promise();
     loop_state
         .scopes
@@ -112,7 +112,7 @@ fn event_loop_promises_and_async_scope_cancellation() {
         .unwrap()
         .pending_promises
         .push(pending);
-    let cancelled = loop_state.cancel_scope(root_scope);
+    let cancelled = loop_state.cancel_scope(root_scope, PolyValue::Str(PolyString::flat("cancelled")));
     assert_eq!(cancelled, 2);
     assert!(matches!(
         loop_state.promise_state(pending),
@@ -130,11 +130,90 @@ fn femacs_sdk_dts_matches_checked_in_file() {
     assert!(!SDK_METHODS.is_empty());
     assert_eq!(
         sdk_namespaces(),
-        vec!["femacs", "femacs.buffer", "femacs.command", "femacs.events"]
+        vec![
+            "femacs",
+            "femacs.buffer",
+            "femacs.command",
+            "femacs.hooks",
+            "femacs.markers",
+            "femacs.overlays",
+            "femacs.events",
+        ]
     );
     let generated = generate_femacs_dts();
     let manifest_dir = env!("CARGO_MANIFEST_DIR");
     let path = std::path::Path::new(manifest_dir).join("../../docs/sdk/femacs.d.ts");
     let on_disk = std::fs::read_to_string(&path).expect("read docs/sdk/femacs.d.ts");
     assert_eq!(generated, on_disk);
+}
+
+#[cfg(feature = "poly_js")]
+#[test]
+fn round2_json_parse_rfc8259_and_full_regexp() {
+    use lisp_vm::poly::js_builtins::{JsRegExp, json_parse, json_stringify};
+    let mut heap = PolyHeap::new();
+    let parsed = json_parse(&mut heap, r#"{"a":1,"b":[true,null,"hi\n\"x\""],"c":{"u":"\u0041"}}"#).unwrap();
+    let ser = json_stringify(&heap, &parsed);
+    assert!(ser.contains("\"a\":1"));
+    assert!(ser.contains("\"u\":\"A\""));
+    assert!(json_parse(&mut heap, "{bad json}").is_err());
+
+    let re = JsRegExp::compile(r"(?<word>[a-z]+)-(\d{2,4})", "i").unwrap();
+    let m = re.exec_full("ID=FOO-1234!").unwrap();
+    assert_eq!(m.captures[0].as_deref(), Some("FOO"));
+    assert_eq!(m.captures[1].as_deref(), Some("1234"));
+    assert_eq!(m.named[0].0, "word");
+    assert_eq!(re.replace_str("a-12 b-345", "$1:$2", true), "a:12 b:345");
+
+    let br = JsRegExp::compile(r"(\w+)=\1", "").unwrap();
+    assert!(br.test("foo=foo"));
+    assert!(!br.test("foo=bar"));
+    let la = JsRegExp::compile(r"foo(?!bar)", "").unwrap();
+    assert!(la.test("foobaz"));
+    assert!(!la.test("foobar"));
+}
+
+#[cfg(feature = "poly_js")]
+#[test]
+fn round2_es2023_templates_loops_switch_operators_and_closures() {
+    let mut heap = PolyHeap::new();
+    let r = compile_js_source(201, "ops.js", "let x = 2 ** 10; x + (~0);").unwrap();
+    let out = execute_proto(&mut heap, Arc::new(r), &[]).unwrap();
+    assert!(out.strict_eq(&PolyValue::Int(1023)));
+
+    let t = compile_js_source(202, "tpl.js", "let who = \"FEmacs\"; `hi ${who}!`;").unwrap();
+    let tout = execute_proto(&mut heap, Arc::new(t), &[]).unwrap();
+    assert_eq!(tout.to_display_string(), "hi FEmacs!");
+
+    let f = compile_js_source(203, "forof.js", "let s = 0; for (const x of [1, 2, 3, 4]) { s += x; } s;").unwrap();
+    let fout = execute_proto(&mut heap, Arc::new(f), &[]).unwrap();
+    assert!(fout.strict_eq(&PolyValue::Int(10)));
+
+    let sw = compile_js_source(204, "sw.js", "let k = 2; let out = 0; switch (k) { case 1: out = 10; break; case 2: out = 42; break; default: out = -1; } out;").unwrap();
+    let swout = execute_proto(&mut heap, Arc::new(sw), &[]).unwrap();
+    assert!(swout.strict_eq(&PolyValue::Int(42)));
+
+    let dw = compile_js_source(205, "dw.js", "let n = 0; do { n += 1; } while (n < 5); n;").unwrap();
+    let dwout = execute_proto(&mut heap, Arc::new(dw), &[]).unwrap();
+    assert!(dwout.strict_eq(&PolyValue::Int(5)));
+
+    let js_json = compile_js_source(206, "json.js", "let o = JSON.parse('{\"k\":42}'); o.k;").unwrap();
+    let jout = execute_proto(&mut heap, Arc::new(js_json), &[]).unwrap();
+    assert!(jout.strict_eq(&PolyValue::Int(42)));
+
+    // Shared mutable closure upvalue cell test.
+    let counter_src = r#"
+        function makeCounter(start) {
+            return () => {
+                start = start + 1;
+                return start;
+            };
+        }
+        let c = makeCounter(40);
+        c();
+        c();
+    "#;
+    let cproto = compile_js_source(207, "counter.js", counter_src).unwrap();
+    let cout = execute_proto(&mut heap, Arc::new(cproto), &[]).unwrap();
+    assert!(cout.strict_eq(&PolyValue::Int(42)));
 }

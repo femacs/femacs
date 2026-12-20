@@ -215,8 +215,11 @@ pub fn typed_array_set(heap: &mut PolyHeap, id: u64, idx: usize, val: PolyValue)
     }
 }
 
-/// Pure-Rust backtracking regex matcher supporting ES core anchors, classes, quantifiers,
-/// alternation, and `i`/`g`/`m`/`s` flags without adding external regex crates to `lisp-vm`.
+/// Full pure-Rust ES RegExp engine supporting character classes, `\d\D\w\W\s\S`,
+/// anchors `^ $ \b \B`, greedy/lazy quantifiers `* + ? {m} {m,} {m,n}`, capturing
+/// groups `(...)`, non-capturing `(?:...)`, named groups `(?<name>...)`,
+/// backreferences `\1`, alternation `|`, lookaheads `(?=...)`/`(?!...)`, and flags
+/// `g`/`i`/`m`/`s`/`u`/`y`.
 #[derive(Clone, Debug)]
 pub struct JsRegExp {
     pub pattern: String,
@@ -225,238 +228,403 @@ pub struct JsRegExp {
     pub global: bool,
     pub multiline: bool,
     pub dot_all: bool,
+    pub sticky: bool,
     pub last_index: usize,
+    ast: ReNode,
+    group_names: Vec<Option<String>>,
+    num_groups: usize,
 }
 
-impl JsRegExp {
-    pub fn compile(pattern: &str, flags: &str) -> Result<Self, String> {
-        // Basic delimiter sanity check for malformed groups/classes.
-        let mut parens = 0i32;
-        let mut in_class = false;
-        let chars: Vec<char> = pattern.chars().collect();
-        let mut i = 0;
-        while i < chars.len() {
-            match chars[i] {
-                '\\' => i += 1,
-                '[' if !in_class => in_class = true,
-                ']' if in_class => in_class = false,
-                '(' if !in_class => parens += 1,
-                ')' if !in_class => {
-                    parens -= 1;
-                    if parens < 0 {
-                        return Err("SyntaxError: unmatched ')' in RegExp".to_string());
-                    }
-                }
-                _ => {}
-            }
-            i += 1;
-        }
-        if in_class || parens != 0 {
-            return Err("SyntaxError: unterminated group or class in RegExp".to_string());
-        }
-        Ok(Self {
-            pattern: pattern.to_string(),
-            flags: flags.to_string(),
-            ignore_case: flags.contains('i'),
-            global: flags.contains('g'),
-            multiline: flags.contains('m'),
-            dot_all: flags.contains('s'),
-            last_index: 0,
-        })
-    }
+/// Match result produced by [`JsRegExp::exec_full`].
+#[derive(Clone, Debug)]
+pub struct ReMatch {
+    pub start: usize,
+    pub end: usize,
+    pub captures: Vec<Option<String>>,
+    pub named: Vec<(String, Option<String>)>,
+}
 
-    /// Test whether `text` matches this regular expression.
-    pub fn test(&self, text: &str) -> bool {
-        self.find(text).is_some()
-    }
-
-    /// Find the first `(start_char, end_char)` match in `text`.
-    pub fn find(&self, text: &str) -> Option<(usize, usize)> {
-        let tchars: Vec<char> = text.chars().collect();
-        let alts = split_top_level_alts(&self.pattern);
-        let start_from = if self.global { self.last_index.min(tchars.len()) } else { 0 };
-        for alt in &alts {
-            let anchored_start = alt.starts_with('^');
-            let body = if anchored_start { &alt[1..] } else { alt.as_str() };
-            let anchored_end = body.ends_with('$') && !body.ends_with("\\$");
-            let core = if anchored_end {
-                &body[..body.len() - 1]
-            } else {
-                body
-            };
-            let atoms = parse_atoms(core);
-            for s in start_from..=tchars.len() {
-                if anchored_start && s != 0 && !(self.multiline && s > 0 && tchars[s - 1] == '\n') {
-                    continue;
-                }
-                if let Some(end) = match_atoms(&atoms, 0, &tchars, s, self) {
-                    if !anchored_end
-                        || end == tchars.len()
-                        || (self.multiline && tchars.get(end) == Some(&'\n'))
-                    {
-                        return Some((s, end));
-                    }
-                }
-                if anchored_start && !self.multiline {
-                    break;
-                }
-            }
-        }
-        None
-    }
+#[derive(Clone, Debug)]
+enum ReNode {
+    Seq(Vec<ReNode>),
+    Alt(Vec<ReNode>),
+    Atom(ReAtom),
+    Repeat {
+        inner: Box<ReNode>,
+        min: usize,
+        max: Option<usize>,
+        lazy: bool,
+    },
+    Group {
+        index: usize,
+        inner: Box<ReNode>,
+    },
+    BackRef(usize),
+    AnchorStart,
+    AnchorEnd,
+    WordBoundary(bool),
+    Lookahead {
+        positive: bool,
+        inner: Box<ReNode>,
+    },
 }
 
 #[derive(Clone, Debug)]
 enum ReAtom {
     Lit(char),
     Any,
-    Digit,
-    Word,
-    Space,
-    Class { neg: bool, chars: Vec<(char, char)> },
+    Digit(bool),
+    Word(bool),
+    Space(bool),
+    Class { neg: bool, ranges: Vec<(char, char)> },
 }
 
-#[derive(Clone, Debug)]
-struct ReToken {
-    atom: ReAtom,
-    min: usize,
-    max: Option<usize>,
+struct ReParser {
+    chars: Vec<char>,
+    pos: usize,
+    group_names: Vec<Option<String>>,
 }
 
-fn split_top_level_alts(pat: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut cur = String::new();
-    let mut depth = 0usize;
-    let mut in_cls = false;
-    let mut esc = false;
-    for ch in pat.chars() {
-        if esc {
-            cur.push(ch);
-            esc = false;
-            continue;
-        }
-        match ch {
-            '\\' => {
-                cur.push(ch);
-                esc = true;
-            }
-            '[' if !in_cls => {
-                in_cls = true;
-                cur.push(ch);
-            }
-            ']' if in_cls => {
-                in_cls = false;
-                cur.push(ch);
-            }
-            '(' if !in_cls => {
-                depth += 1;
-                cur.push(ch);
-            }
-            ')' if !in_cls => {
-                depth = depth.saturating_sub(1);
-                cur.push(ch);
-            }
-            '|' if !in_cls && depth == 0 => {
-                out.push(std::mem::take(&mut cur));
-            }
-            other => cur.push(other),
+impl ReParser {
+    fn new(pattern: &str) -> Self {
+        Self {
+            chars: pattern.chars().collect(),
+            pos: 0,
+            group_names: Vec::new(),
         }
     }
-    out.push(cur);
-    out
-}
 
-fn parse_atoms(core: &str) -> Vec<ReToken> {
-    let cs: Vec<char> = core.chars().collect();
-    let mut i = 0;
-    let mut out = Vec::new();
-    while i < cs.len() {
-        let atom = match cs[i] {
-            '(' | ')' => {
-                i += 1;
-                continue;
+    fn peek(&self) -> Option<char> {
+        self.chars.get(self.pos).copied()
+    }
+
+    fn next(&mut self) -> Option<char> {
+        let ch = self.peek()?;
+        self.pos += 1;
+        Some(ch)
+    }
+
+    fn parse_alt(&mut self) -> Result<ReNode, String> {
+        let mut branches = vec![self.parse_seq()?];
+        while self.peek() == Some('|') {
+            self.pos += 1;
+            branches.push(self.parse_seq()?);
+        }
+        if branches.len() == 1 {
+            Ok(branches.pop().unwrap())
+        } else {
+            Ok(ReNode::Alt(branches))
+        }
+    }
+
+    fn parse_seq(&mut self) -> Result<ReNode, String> {
+        let mut items = Vec::new();
+        while let Some(ch) = self.peek() {
+            if ch == '|' || ch == ')' {
+                break;
             }
-            '.' => {
-                i += 1;
-                ReAtom::Any
-            }
-            '\\' if i + 1 < cs.len() => {
-                let next = cs[i + 1];
-                i += 2;
-                match next {
-                    'd' => ReAtom::Digit,
-                    'w' => ReAtom::Word,
-                    's' => ReAtom::Space,
-                    other => ReAtom::Lit(other),
-                }
-            }
-            '[' => {
-                i += 1;
-                let neg = i < cs.len() && cs[i] == '^';
-                if neg {
-                    i += 1;
-                }
-                let mut ranges = Vec::new();
-                while i < cs.len() && cs[i] != ']' {
-                    let lo = cs[i];
-                    if i + 2 < cs.len() && cs[i + 1] == '-' && cs[i + 2] != ']' {
-                        ranges.push((lo, cs[i + 2]));
-                        i += 3;
+            let base = self.parse_primary()?;
+            let node = self.parse_quantifier(base)?;
+            items.push(node);
+        }
+        Ok(ReNode::Seq(items))
+    }
+
+    fn parse_primary(&mut self) -> Result<ReNode, String> {
+        let ch = self.next().ok_or_else(|| "SyntaxError: unexpected end of RegExp".to_string())?;
+        match ch {
+            '^' => Ok(ReNode::AnchorStart),
+            '$' => Ok(ReNode::AnchorEnd),
+            '.' => Ok(ReNode::Atom(ReAtom::Any)),
+            '\\' => self.parse_escape(),
+            '[' => self.parse_class(),
+            '(' => self.parse_group(),
+            ')' => Err("SyntaxError: unmatched ')' in RegExp".to_string()),
+            other => Ok(ReNode::Atom(ReAtom::Lit(other))),
+        }
+    }
+
+    fn parse_escape(&mut self) -> Result<ReNode, String> {
+        let esc = self.next().ok_or_else(|| "SyntaxError: trailing backslash in RegExp".to_string())?;
+        match esc {
+            'd' => Ok(ReNode::Atom(ReAtom::Digit(false))),
+            'D' => Ok(ReNode::Atom(ReAtom::Digit(true))),
+            'w' => Ok(ReNode::Atom(ReAtom::Word(false))),
+            'W' => Ok(ReNode::Atom(ReAtom::Word(true))),
+            's' => Ok(ReNode::Atom(ReAtom::Space(false))),
+            'S' => Ok(ReNode::Atom(ReAtom::Space(true))),
+            'b' => Ok(ReNode::WordBoundary(false)),
+            'B' => Ok(ReNode::WordBoundary(true)),
+            'n' => Ok(ReNode::Atom(ReAtom::Lit('\n'))),
+            'r' => Ok(ReNode::Atom(ReAtom::Lit('\r'))),
+            't' => Ok(ReNode::Atom(ReAtom::Lit('\t'))),
+            '0' => Ok(ReNode::Atom(ReAtom::Lit('\0'))),
+            '1'..='9' => {
+                let mut num = (esc as u8 - b'0') as usize;
+                while let Some(d) = self.peek() {
+                    if d.is_ascii_digit() {
+                        self.pos += 1;
+                        num = num.saturating_mul(10).saturating_add((d as u8 - b'0') as usize);
                     } else {
-                        ranges.push((lo, lo));
-                        i += 1;
+                        break;
                     }
                 }
-                if i < cs.len() && cs[i] == ']' {
-                    i += 1;
-                }
-                ReAtom::Class { neg, chars: ranges }
+                Ok(ReNode::BackRef(num))
             }
-            ch => {
-                i += 1;
-                ReAtom::Lit(ch)
+            'u' => {
+                let mut code = 0u32;
+                for _ in 0..4 {
+                    let h = self.next().ok_or_else(|| "SyntaxError: invalid \\u escape".to_string())?;
+                    let d = h.to_digit(16).ok_or_else(|| "SyntaxError: invalid \\u hex".to_string())?;
+                    code = (code << 4) | d;
+                }
+                Ok(ReNode::Atom(ReAtom::Lit(char::from_u32(code).unwrap_or('\u{FFFD}'))))
             }
-        };
-        let (min, max) = if i < cs.len() {
-            match cs[i] {
-                '*' => {
-                    i += 1;
-                    (0, None)
+            'x' => {
+                let mut code = 0u32;
+                for _ in 0..2 {
+                    let h = self.next().ok_or_else(|| "SyntaxError: invalid \\x escape".to_string())?;
+                    let d = h.to_digit(16).ok_or_else(|| "SyntaxError: invalid \\x hex".to_string())?;
+                    code = (code << 4) | d;
                 }
-                '+' => {
-                    i += 1;
-                    (1, None)
-                }
-                '?' => {
-                    i += 1;
-                    (0, Some(1))
-                }
-                _ => (1, Some(1)),
+                Ok(ReNode::Atom(ReAtom::Lit(char::from_u32(code).unwrap_or('\u{FFFD}'))))
             }
-        } else {
-            (1, Some(1))
-        };
-        out.push(ReToken { atom, min, max });
+            other => Ok(ReNode::Atom(ReAtom::Lit(other))),
+        }
     }
-    out
+
+    fn parse_class(&mut self) -> Result<ReNode, String> {
+        let neg = if self.peek() == Some('^') {
+            self.pos += 1;
+            true
+        } else {
+            false
+        };
+        let mut ranges = Vec::new();
+        while let Some(ch) = self.next() {
+            if ch == ']' {
+                return Ok(ReNode::Atom(ReAtom::Class { neg, ranges }));
+            }
+            let first = if ch == '\\' {
+                match self.next() {
+                    Some('d') => {
+                        ranges.push(('0', '9'));
+                        continue;
+                    }
+                    Some('w') => {
+                        ranges.push(('0', '9'));
+                        ranges.push(('A', 'Z'));
+                        ranges.push(('a', 'z'));
+                        ranges.push(('_', '_'));
+                        continue;
+                    }
+                    Some('s') => {
+                        for sc in [' ', '\t', '\n', '\r', '\x0B', '\x0C'] {
+                            ranges.push((sc, sc));
+                        }
+                        continue;
+                    }
+                    Some('n') => '\n',
+                    Some('r') => '\r',
+                    Some('t') => '\t',
+                    Some(c) => c,
+                    None => return Err("SyntaxError: unterminated character class".to_string()),
+                }
+            } else {
+                ch
+            };
+            if self.peek() == Some('-') && self.chars.get(self.pos + 1).copied() != Some(']') {
+                self.pos += 1;
+                let end_ch = self.next().ok_or_else(|| "SyntaxError: unterminated range".to_string())?;
+                let last = if end_ch == '\\' {
+                    self.next().ok_or_else(|| "SyntaxError: unterminated escape".to_string())?
+                } else {
+                    end_ch
+                };
+                ranges.push((first, last));
+            } else {
+                ranges.push((first, first));
+            }
+        }
+        Err("SyntaxError: unterminated character class in RegExp".to_string())
+    }
+
+    fn parse_group(&mut self) -> Result<ReNode, String> {
+        if self.peek() == Some('?') {
+            self.pos += 1;
+            match self.peek() {
+                Some(':') => {
+                    self.pos += 1;
+                    let inner = self.parse_alt()?;
+                    if self.next() != Some(')') {
+                        return Err("SyntaxError: unterminated group in RegExp".to_string());
+                    }
+                    return Ok(inner);
+                }
+                Some('=') => {
+                    self.pos += 1;
+                    let inner = self.parse_alt()?;
+                    if self.next() != Some(')') {
+                        return Err("SyntaxError: unterminated lookahead in RegExp".to_string());
+                    }
+                    return Ok(ReNode::Lookahead {
+                        positive: true,
+                        inner: Box::new(inner),
+                    });
+                }
+                Some('!') => {
+                    self.pos += 1;
+                    let inner = self.parse_alt()?;
+                    if self.next() != Some(')') {
+                        return Err("SyntaxError: unterminated negative lookahead in RegExp".to_string());
+                    }
+                    return Ok(ReNode::Lookahead {
+                        positive: false,
+                        inner: Box::new(inner),
+                    });
+                }
+                Some('<') => {
+                    self.pos += 1;
+                    let mut gname = String::new();
+                    while let Some(c) = self.next() {
+                        if c == '>' {
+                            break;
+                        }
+                        gname.push(c);
+                    }
+                    let index = self.group_names.len() + 1;
+                    self.group_names.push(Some(gname));
+                    let inner = self.parse_alt()?;
+                    if self.next() != Some(')') {
+                        return Err("SyntaxError: unterminated named group in RegExp".to_string());
+                    }
+                    return Ok(ReNode::Group {
+                        index,
+                        inner: Box::new(inner),
+                    });
+                }
+                _ => {}
+            }
+        }
+        let index = self.group_names.len() + 1;
+        self.group_names.push(None);
+        let inner = self.parse_alt()?;
+        if self.next() != Some(')') {
+            return Err("SyntaxError: unterminated capturing group in RegExp".to_string());
+        }
+        Ok(ReNode::Group {
+            index,
+            inner: Box::new(inner),
+        })
+    }
+
+    fn parse_quantifier(&mut self, base: ReNode) -> Result<ReNode, String> {
+        let Some(ch) = self.peek() else {
+            return Ok(base);
+        };
+        let (min, max) = match ch {
+            '*' => {
+                self.pos += 1;
+                (0, None)
+            }
+            '+' => {
+                self.pos += 1;
+                (1, None)
+            }
+            '?' => {
+                self.pos += 1;
+                (0, Some(1))
+            }
+            '{' => {
+                let save = self.pos;
+                self.pos += 1;
+                let mut m_str = String::new();
+                while let Some(c) = self.peek() {
+                    if c.is_ascii_digit() {
+                        m_str.push(c);
+                        self.pos += 1;
+                    } else {
+                        break;
+                    }
+                }
+                if m_str.is_empty() {
+                    self.pos = save;
+                    return Ok(base);
+                }
+                let min_v = m_str.parse::<usize>().unwrap_or(0);
+                let max_v = if self.peek() == Some(',') {
+                    self.pos += 1;
+                    let mut n_str = String::new();
+                    while let Some(c) = self.peek() {
+                        if c.is_ascii_digit() {
+                            n_str.push(c);
+                            self.pos += 1;
+                        } else {
+                            break;
+                        }
+                    }
+                    if n_str.is_empty() {
+                        None
+                    } else {
+                        Some(n_str.parse::<usize>().unwrap_or(min_v))
+                    }
+                } else {
+                    Some(min_v)
+                };
+                if self.peek() == Some('}') {
+                    self.pos += 1;
+                    (min_v, max_v)
+                } else {
+                    self.pos = save;
+                    return Ok(base);
+                }
+            }
+            _ => return Ok(base),
+        };
+        let lazy = if self.peek() == Some('?') {
+            self.pos += 1;
+            true
+        } else {
+            false
+        };
+        Ok(ReNode::Repeat {
+            inner: Box::new(base),
+            min,
+            max,
+            lazy,
+        })
+    }
 }
 
-fn atom_matches(atom: &ReAtom, ch: char, re: &JsRegExp) -> bool {
+fn is_word_char(ch: char) -> bool {
+    ch.is_ascii_alphanumeric() || ch == '_'
+}
+
+fn re_atom_matches(atom: &ReAtom, ch: char, re: &JsRegExp) -> bool {
     let eq_ch = |a: char, b: char| {
         if re.ignore_case {
-            a.to_ascii_lowercase() == b.to_ascii_lowercase()
+            a.to_lowercase().eq(b.to_lowercase())
         } else {
             a == b
         }
     };
     match atom {
         ReAtom::Lit(target) => eq_ch(ch, *target),
-        ReAtom::Any => re.dot_all || ch != '\n',
-        ReAtom::Digit => ch.is_ascii_digit(),
-        ReAtom::Word => ch.is_ascii_alphanumeric() || ch == '_',
-        ReAtom::Space => ch.is_whitespace(),
-        ReAtom::Class { neg, chars } => {
-            let hit = chars.iter().any(|&(lo, hi)| {
+        ReAtom::Any => re.dot_all || (ch != '\n' && ch != '\r'),
+        ReAtom::Digit(neg) => {
+            let hit = ch.is_ascii_digit();
+            if *neg { !hit } else { hit }
+        }
+        ReAtom::Word(neg) => {
+            let hit = is_word_char(ch);
+            if *neg { !hit } else { hit }
+        }
+        ReAtom::Space(neg) => {
+            let hit = ch.is_whitespace();
+            if *neg { !hit } else { hit }
+        }
+        ReAtom::Class { neg, ranges } => {
+            let hit = ranges.iter().any(|&(lo, hi)| {
                 if re.ignore_case {
                     let lc = ch.to_ascii_lowercase();
                     lc >= lo.to_ascii_lowercase() && lc <= hi.to_ascii_lowercase()
@@ -469,34 +637,587 @@ fn atom_matches(atom: &ReAtom, ch: char, re: &JsRegExp) -> bool {
     }
 }
 
-fn match_atoms(
-    tokens: &[ReToken],
-    ti: usize,
+fn match_re_node<'a>(
+    node: &'a ReNode,
+    cont: &mut Vec<&'a ReNode>,
     text: &[char],
-    si: usize,
+    pos: usize,
+    caps: &mut Vec<Option<(usize, usize)>>,
     re: &JsRegExp,
+    steps: &mut usize,
 ) -> Option<usize> {
-    if ti >= tokens.len() {
-        return Some(si);
-    }
-    let tok = &tokens[ti];
-    let max_reps = match tok.max {
-        Some(m) => m.min(text.len().saturating_sub(si)),
-        None => text.len().saturating_sub(si),
-    };
-    let mut matched = 0usize;
-    while matched < max_reps && atom_matches(&tok.atom, text[si + matched], re) {
-        matched += 1;
-    }
-    if matched < tok.min {
+    *steps += 1;
+    if *steps > 200_000 {
         return None;
     }
-    for reps in (tok.min..=matched).rev() {
-        if let Some(end) = match_atoms(tokens, ti + 1, text, si + reps, re) {
-            return Some(end);
+    match node {
+        ReNode::Seq(items) => {
+            let saved_len = cont.len();
+            for item in items.iter().rev() {
+                cont.push(item);
+            }
+            let res = if let Some(next_node) = cont.pop() {
+                match_re_node(next_node, cont, text, pos, caps, re, steps)
+            } else {
+                Some(pos)
+            };
+            cont.truncate(saved_len);
+            res
+        }
+        ReNode::Alt(branches) => {
+            for br in branches {
+                let saved_caps = caps.clone();
+                let mut branch_cont = cont.clone();
+                if let Some(end) = match_re_node(br, &mut branch_cont, text, pos, caps, re, steps) {
+                    return Some(end);
+                }
+                *caps = saved_caps;
+            }
+            None
+        }
+        ReNode::Atom(atom) => {
+            if pos < text.len() && re_atom_matches(atom, text[pos], re) {
+                let mut next_cont = cont.clone();
+                if let Some(next_node) = next_cont.pop() {
+                    match_re_node(next_node, &mut next_cont, text, pos + 1, caps, re, steps)
+                } else {
+                    Some(pos + 1)
+                }
+            } else {
+                None
+            }
+        }
+        ReNode::AnchorStart => {
+            let ok = pos == 0 || (re.multiline && text.get(pos - 1) == Some(&'\n'));
+            if !ok {
+                return None;
+            }
+            let mut next_cont = cont.clone();
+            if let Some(next_node) = next_cont.pop() {
+                match_re_node(next_node, &mut next_cont, text, pos, caps, re, steps)
+            } else {
+                Some(pos)
+            }
+        }
+        ReNode::AnchorEnd => {
+            let ok = pos == text.len() || (re.multiline && text.get(pos) == Some(&'\n'));
+            if !ok {
+                return None;
+            }
+            let mut next_cont = cont.clone();
+            if let Some(next_node) = next_cont.pop() {
+                match_re_node(next_node, &mut next_cont, text, pos, caps, re, steps)
+            } else {
+                Some(pos)
+            }
+        }
+        ReNode::WordBoundary(neg) => {
+            let left = pos > 0 && is_word_char(text[pos - 1]);
+            let right = pos < text.len() && is_word_char(text[pos]);
+            let boundary = left != right;
+            if *neg == boundary {
+                return None;
+            }
+            let mut next_cont = cont.clone();
+            if let Some(next_node) = next_cont.pop() {
+                match_re_node(next_node, &mut next_cont, text, pos, caps, re, steps)
+            } else {
+                Some(pos)
+            }
+        }
+        ReNode::BackRef(idx) => {
+            if *idx == 0 || *idx > caps.len() {
+                return None;
+            }
+            let Some((cs, ce)) = caps[*idx - 1] else {
+                let mut next_cont = cont.clone();
+                return if let Some(next_node) = next_cont.pop() {
+                    match_re_node(next_node, &mut next_cont, text, pos, caps, re, steps)
+                } else {
+                    Some(pos)
+                };
+            };
+            let len = ce - cs;
+            if pos + len > text.len() {
+                return None;
+            }
+            for k in 0..len {
+                let a = text[cs + k];
+                let b = text[pos + k];
+                let eq = if re.ignore_case {
+                    a.to_ascii_lowercase() == b.to_ascii_lowercase()
+                } else {
+                    a == b
+                };
+                if !eq {
+                    return None;
+                }
+            }
+            let mut next_cont = cont.clone();
+            if let Some(next_node) = next_cont.pop() {
+                match_re_node(next_node, &mut next_cont, text, pos + len, caps, re, steps)
+            } else {
+                Some(pos + len)
+            }
+        }
+        ReNode::Group { index, inner } => {
+            let start = pos;
+            let mut inner_caps = caps.clone();
+            // Collect end positions by using a local continuation marker via recursion helper.
+            fn run_group<'b>(
+                inner: &'b ReNode,
+                outer_cont: &[&'b ReNode],
+                text: &[char],
+                pos: usize,
+                start: usize,
+                index: usize,
+                caps: &mut Vec<Option<(usize, usize)>>,
+                re: &JsRegExp,
+                steps: &mut usize,
+            ) -> Option<usize> {
+                match inner {
+                    ReNode::Alt(branches) => {
+                        for br in branches {
+                            let saved = caps.clone();
+                            if let Some(end) = run_group(br, outer_cont, text, pos, start, index, caps, re, steps) {
+                                return Some(end);
+                            }
+                            *caps = saved;
+                        }
+                        None
+                    }
+                    _ => {
+                        let mut c = Vec::new();
+                        let inner_end = match_re_node(inner, &mut c, text, pos, caps, re, steps)?;
+                        if index >= 1 && index <= caps.len() {
+                            caps[index - 1] = Some((start, inner_end));
+                        }
+                        let mut next_cont = outer_cont.to_vec();
+                        if let Some(next_node) = next_cont.pop() {
+                            match_re_node(next_node, &mut next_cont, text, inner_end, caps, re, steps)
+                        } else {
+                            Some(inner_end)
+                        }
+                    }
+                }
+            }
+            if let Some(end) = run_group(inner, cont, text, pos, start, *index, &mut inner_caps, re, steps) {
+                *caps = inner_caps;
+                Some(end)
+            } else {
+                None
+            }
+        }
+        ReNode::Lookahead { positive, inner } => {
+            let mut local_caps = caps.clone();
+            let mut local_cont = Vec::new();
+            let hit = match_re_node(inner, &mut local_cont, text, pos, &mut local_caps, re, steps).is_some();
+            if hit != *positive {
+                return None;
+            }
+            if *positive {
+                *caps = local_caps;
+            }
+            let mut next_cont = cont.clone();
+            if let Some(next_node) = next_cont.pop() {
+                match_re_node(next_node, &mut next_cont, text, pos, caps, re, steps)
+            } else {
+                Some(pos)
+            }
+        }
+        ReNode::Repeat {
+            inner,
+            min,
+            max,
+            lazy,
+        } => {
+            let max_limit = max.unwrap_or(text.len().saturating_sub(pos) + 1);
+            // Collect reachable end positions for `0..=max_limit` repetitions (bounded).
+            let mut positions = vec![(pos, caps.clone())];
+            let mut cur_pos = pos;
+            let mut cur_caps = caps.clone();
+            let mut count = 0usize;
+            while count < max_limit {
+                let mut local_cont = Vec::new();
+                if let Some(next_pos) =
+                    match_re_node(inner, &mut local_cont, text, cur_pos, &mut cur_caps, re, steps)
+                {
+                    if next_pos == cur_pos && count >= *min {
+                        break;
+                    }
+                    count += 1;
+                    cur_pos = next_pos;
+                    positions.push((cur_pos, cur_caps.clone()));
+                } else {
+                    break;
+                }
+            }
+            if positions.len() <= *min {
+                return None;
+            }
+            let iter_indices: Vec<usize> = if *lazy {
+                (*min..positions.len()).collect()
+            } else {
+                (*min..positions.len()).rev().collect()
+            };
+            for idx in iter_indices {
+                let (p, ref c) = positions[idx];
+                let mut try_caps = c.clone();
+                let mut next_cont = cont.clone();
+                let res = if let Some(next_node) = next_cont.pop() {
+                    match_re_node(next_node, &mut next_cont, text, p, &mut try_caps, re, steps)
+                } else {
+                    Some(p)
+                };
+                if let Some(end) = res {
+                    *caps = try_caps;
+                    return Some(end);
+                }
+            }
+            None
         }
     }
-    None
+}
+
+impl JsRegExp {
+    pub fn compile(pattern: &str, flags: &str) -> Result<Self, String> {
+        let mut parser = ReParser::new(pattern);
+        let ast = parser.parse_alt()?;
+        if parser.pos != parser.chars.len() {
+            return Err("SyntaxError: unexpected ')' in RegExp".to_string());
+        }
+        let num_groups = parser.group_names.len();
+        Ok(Self {
+            pattern: pattern.to_string(),
+            flags: flags.to_string(),
+            ignore_case: flags.contains('i'),
+            global: flags.contains('g'),
+            multiline: flags.contains('m'),
+            dot_all: flags.contains('s'),
+            sticky: flags.contains('y'),
+            last_index: 0,
+            ast,
+            group_names: parser.group_names,
+            num_groups,
+        })
+    }
+
+    pub fn test(&self, text: &str) -> bool {
+        self.find(text).is_some()
+    }
+
+    pub fn find(&self, text: &str) -> Option<(usize, usize)> {
+        self.exec_full(text).map(|m| (m.start, m.end))
+    }
+
+    /// Execute regex returning full match, capture groups, and named groups.
+    pub fn exec_full(&self, text: &str) -> Option<ReMatch> {
+        let tchars: Vec<char> = text.chars().collect();
+        let start_from = if self.global || self.sticky {
+            self.last_index.min(tchars.len())
+        } else {
+            0
+        };
+        let end_limit = if self.sticky { start_from } else { tchars.len() };
+        for s in start_from..=end_limit {
+            let mut caps = vec![None; self.num_groups];
+            let mut cont = Vec::new();
+            let mut steps = 0usize;
+            if let Some(end) = match_re_node(&self.ast, &mut cont, &tchars, s, &mut caps, self, &mut steps) {
+                let mut captures = Vec::with_capacity(self.num_groups);
+                let mut named = Vec::new();
+                for (i, cap) in caps.iter().enumerate() {
+                    let val = cap.map(|(cs, ce)| tchars[cs..ce].iter().collect::<String>());
+                    if let Some(Some(gname)) = self.group_names.get(i) {
+                        named.push((gname.clone(), val.clone()));
+                    }
+                    captures.push(val);
+                }
+                return Some(ReMatch {
+                    start: s,
+                    end,
+                    captures,
+                    named,
+                });
+            }
+        }
+        None
+    }
+
+    /// Replace first (or all when `global`) occurrences of `self` in `text`.
+    pub fn replace_str(&self, text: &str, replacement: &str, replace_all: bool) -> String {
+        let tchars: Vec<char> = text.chars().collect();
+        let mut out = String::new();
+        let mut cursor = 0usize;
+        let all = replace_all || self.global;
+        let mut cloned = self.clone();
+        cloned.last_index = 0;
+        cloned.global = true;
+        while cursor <= tchars.len() {
+            cloned.last_index = cursor;
+            let Some(m) = cloned.exec_full(text) else {
+                break;
+            };
+            for &ch in &tchars[cursor..m.start] {
+                out.push(ch);
+            }
+            // Support `$&`, `$1..$9` substitution tokens.
+            let rchars: Vec<char> = replacement.chars().collect();
+            let mut ri = 0;
+            while ri < rchars.len() {
+                if rchars[ri] == '$' && ri + 1 < rchars.len() {
+                    match rchars[ri + 1] {
+                        '&' => {
+                            for &ch in &tchars[m.start..m.end] {
+                                out.push(ch);
+                            }
+                            ri += 2;
+                            continue;
+                        }
+                        d @ '1'..='9' => {
+                            let idx = (d as u8 - b'1') as usize;
+                            if let Some(Some(g)) = m.captures.get(idx) {
+                                out.push_str(g);
+                            }
+                            ri += 2;
+                            continue;
+                        }
+                        '$' => {
+                            out.push('$');
+                            ri += 2;
+                            continue;
+                        }
+                        _ => {}
+                    }
+                }
+                out.push(rchars[ri]);
+                ri += 1;
+            }
+            cursor = if m.end == m.start {
+                if m.start < tchars.len() {
+                    out.push(tchars[m.start]);
+                }
+                m.end + 1
+            } else {
+                m.end
+            };
+            if !all {
+                break;
+            }
+        }
+        if cursor < tchars.len() {
+            for &ch in &tchars[cursor..] {
+                out.push(ch);
+            }
+        }
+        out
+    }
+}
+
+/// RFC 8259 recursive-descent `JSON.parse` allocating values directly onto `heap`.
+pub fn json_parse(heap: &mut PolyHeap, input: &str) -> Result<PolyValue, String> {
+    struct Parser<'a> {
+        bytes: &'a [u8],
+        pos: usize,
+    }
+    impl<'a> Parser<'a> {
+        fn skip_ws(&mut self) {
+            while self.pos < self.bytes.len() {
+                match self.bytes[self.pos] {
+                    b' ' | b'\t' | b'\r' | b'\n' => self.pos += 1,
+                    _ => break,
+                }
+            }
+        }
+        fn peek(&self) -> Option<u8> {
+            self.bytes.get(self.pos).copied()
+        }
+        fn next(&mut self) -> Option<u8> {
+            let b = self.peek()?;
+            self.pos += 1;
+            Some(b)
+        }
+        fn parse_value(&mut self, heap: &mut PolyHeap, depth: usize) -> Result<PolyValue, String> {
+            if depth > 512 {
+                return Err("SyntaxError: JSON nesting too deep".to_string());
+            }
+            self.skip_ws();
+            match self.peek() {
+                Some(b'n') => self.expect_kw(b"null", PolyValue::Imm(ImmKind::JsNull, 0)),
+                Some(b't') => self.expect_kw(b"true", PolyValue::Bool(true)),
+                Some(b'f') => self.expect_kw(b"false", PolyValue::Bool(false)),
+                Some(b'"') => Ok(PolyValue::Str(PolyString::flat(self.parse_string()?))),
+                Some(b'[') => self.parse_array(heap, depth + 1),
+                Some(b'{') => self.parse_object(heap, depth + 1),
+                Some(b'-') | Some(b'0'..=b'9') => self.parse_number(),
+                other => Err(format!("SyntaxError: unexpected token {other:?} in JSON at {}", self.pos)),
+            }
+        }
+        fn expect_kw(&mut self, kw: &[u8], val: PolyValue) -> Result<PolyValue, String> {
+            if self.bytes.get(self.pos..self.pos + kw.len()) == Some(kw) {
+                self.pos += kw.len();
+                Ok(val)
+            } else {
+                Err(format!("SyntaxError: invalid JSON literal at {}", self.pos))
+            }
+        }
+        fn parse_string(&mut self) -> Result<String, String> {
+            if self.next() != Some(b'"') {
+                return Err("SyntaxError: expected '\"'".to_string());
+            }
+            let mut out = String::new();
+            while let Some(b) = self.next() {
+                match b {
+                    b'"' => return Ok(out),
+                    b'\\' => {
+                        let esc = self.next().ok_or_else(|| "SyntaxError: unterminated escape".to_string())?;
+                        match esc {
+                            b'"' => out.push('"'),
+                            b'\\' => out.push('\\'),
+                            b'/' => out.push('/'),
+                            b'b' => out.push('\x08'),
+                            b'f' => out.push('\x0C'),
+                            b'n' => out.push('\n'),
+                            b'r' => out.push('\r'),
+                            b't' => out.push('\t'),
+                            b'u' => {
+                                let code = self.parse_hex4()?;
+                                if (0xD800..=0xDBFF).contains(&code)
+                                    && self.bytes.get(self.pos..self.pos + 2) == Some(b"\\u")
+                                {
+                                    self.pos += 2;
+                                    let low = self.parse_hex4()?;
+                                    let scalar = 0x10000
+                                        + (((code - 0xD800) as u32) << 10)
+                                        + ((low - 0xDC00) as u32);
+                                    out.push(char::from_u32(scalar).unwrap_or('\u{FFFD}'));
+                                } else {
+                                    out.push(char::from_u32(code as u32).unwrap_or('\u{FFFD}'));
+                                }
+                            }
+                            _ => return Err(format!("SyntaxError: invalid JSON escape at {}", self.pos)),
+                        }
+                    }
+                    0x00..=0x1F => return Err("SyntaxError: unescaped control char in JSON string".to_string()),
+                    _ => {
+                        let start = self.pos - 1;
+                        if b < 0x80 {
+                            out.push(b as char);
+                        } else {
+                            let rest = std::str::from_utf8(&self.bytes[start..])
+                                .map_err(|_| "SyntaxError: invalid UTF-8 in JSON".to_string())?;
+                            let ch = rest.chars().next().unwrap();
+                            out.push(ch);
+                            self.pos = start + ch.len_utf8();
+                        }
+                    }
+                }
+            }
+            Err("SyntaxError: unterminated JSON string".to_string())
+        }
+        fn parse_hex4(&mut self) -> Result<u16, String> {
+            let slice = self
+                .bytes
+                .get(self.pos..self.pos + 4)
+                .ok_or_else(|| "SyntaxError: truncated \\u escape".to_string())?;
+            let s = std::str::from_utf8(slice)
+                .map_err(|_| "SyntaxError: invalid \\u escape".to_string())?;
+            self.pos += 4;
+            u16::from_str_radix(s, 16)
+                .map_err(|_| "SyntaxError: invalid \\u hex digits".to_string())
+        }
+        fn parse_number(&mut self) -> Result<PolyValue, String> {
+            let start = self.pos;
+            if self.peek() == Some(b'-') {
+                self.pos += 1;
+            }
+            while matches!(self.peek(), Some(b'0'..=b'9')) {
+                self.pos += 1;
+            }
+            let mut is_float = false;
+            if self.peek() == Some(b'.') {
+                is_float = true;
+                self.pos += 1;
+                while matches!(self.peek(), Some(b'0'..=b'9')) {
+                    self.pos += 1;
+                }
+            }
+            if matches!(self.peek(), Some(b'e' | b'E')) {
+                is_float = true;
+                self.pos += 1;
+                if matches!(self.peek(), Some(b'+' | b'-')) {
+                    self.pos += 1;
+                }
+                while matches!(self.peek(), Some(b'0'..=b'9')) {
+                    self.pos += 1;
+                }
+            }
+            let raw = std::str::from_utf8(&self.bytes[start..self.pos])
+                .map_err(|_| "SyntaxError: invalid JSON number".to_string())?;
+            if !is_float {
+                if let Ok(n) = raw.parse::<i64>() {
+                    return Ok(PolyValue::Int(n));
+                }
+            }
+            let f = raw
+                .parse::<f64>()
+                .map_err(|_| format!("SyntaxError: invalid JSON number `{raw}`"))?;
+            Ok(PolyValue::Float(f))
+        }
+        fn parse_array(&mut self, heap: &mut PolyHeap, depth: usize) -> Result<PolyValue, String> {
+            self.pos += 1;
+            self.skip_ws();
+            let mut items = Vec::new();
+            if self.peek() == Some(b']') {
+                self.pos += 1;
+                return Ok(PolyValue::Array(heap.alloc_array(items)));
+            }
+            loop {
+                items.push(self.parse_value(heap, depth)?);
+                self.skip_ws();
+                match self.next() {
+                    Some(b',') => continue,
+                    Some(b']') => return Ok(PolyValue::Array(heap.alloc_array(items))),
+                    _ => return Err("SyntaxError: expected ',' or ']' in JSON array".to_string()),
+                }
+            }
+        }
+        fn parse_object(&mut self, heap: &mut PolyHeap, depth: usize) -> Result<PolyValue, String> {
+            self.pos += 1;
+            self.skip_ws();
+            let oid = heap.alloc_object(None);
+            if self.peek() == Some(b'}') {
+                self.pos += 1;
+                return Ok(PolyValue::Object(oid));
+            }
+            loop {
+                self.skip_ws();
+                let key = self.parse_string()?;
+                self.skip_ws();
+                if self.next() != Some(b':') {
+                    return Err("SyntaxError: expected ':' in JSON object".to_string());
+                }
+                let val = self.parse_value(heap, depth)?;
+                let _ = heap.set_prop(&PolyValue::Object(oid), &key, val);
+                self.skip_ws();
+                match self.next() {
+                    Some(b',') => continue,
+                    Some(b'}') => return Ok(PolyValue::Object(oid)),
+                    _ => return Err("SyntaxError: expected ',' or '}' in JSON object".to_string()),
+                }
+            }
+        }
+    }
+    let mut parser = Parser {
+        bytes: input.as_bytes(),
+        pos: 0,
+    };
+    let val = parser.parse_value(heap, 0)?;
+    parser.skip_ws();
+    if parser.pos != parser.bytes.len() {
+        return Err(format!("SyntaxError: trailing characters in JSON at {}", parser.pos));
+    }
+    Ok(val)
 }
 
 /// Serialize a [`PolyValue`] into a compact JSON string (`JSON.stringify` subset).
@@ -596,6 +1317,17 @@ pub fn call_builtin(heap: &mut PolyHeap, name: &str, args: &[PolyValue]) -> Resu
                 .fold(f64::INFINITY, f64::min);
             Ok(PolyValue::Float(m))
         }
+        "JSON.parse" => {
+            let text = args.first().map_or("", |v| match v {
+                PolyValue::Str(s) => s.as_flat_str().unwrap_or(""),
+                _ => "",
+            });
+            if text.is_empty() {
+                let owned = args.first().map_or_else(String::new, |v| v.to_display_string());
+                return json_parse(heap, &owned);
+            }
+            json_parse(heap, text)
+        }
         "JSON.stringify" => {
             let v = args.first().cloned().unwrap_or(PolyValue::Nil);
             Ok(PolyValue::Str(PolyString::flat(json_stringify(heap, &v))))
@@ -615,6 +1347,112 @@ pub fn call_builtin(heap: &mut PolyHeap, name: &str, args: &[PolyValue]) -> Resu
                 .collect();
             Ok(PolyValue::Array(heap.alloc_array(vals)))
         }
+        "Object.values" => {
+            let mut vals = Vec::new();
+            if let Some(PolyValue::Object(id)) = args.first() {
+                if let Some(obj) = heap.objects.get(id) {
+                    let keys = obj.own_keys(&heap.shapes);
+                    for k in keys {
+                        vals.push(
+                            obj.get(&heap.shapes, &k)
+                                .cloned()
+                                .unwrap_or(PolyValue::Imm(ImmKind::JsUndefined, 0)),
+                        );
+                    }
+                }
+            }
+            Ok(PolyValue::Array(heap.alloc_array(vals)))
+        }
+        "Object.entries" => {
+            let mut pairs = Vec::new();
+            if let Some(PolyValue::Object(id)) = args.first() {
+                if let Some(obj) = heap.objects.get(id) {
+                    let keys = obj.own_keys(&heap.shapes);
+                    for k in keys {
+                        let v = obj
+                            .get(&heap.shapes, &k)
+                            .cloned()
+                            .unwrap_or(PolyValue::Imm(ImmKind::JsUndefined, 0));
+                        pairs.push((k, v));
+                    }
+                }
+            }
+            let out: Vec<PolyValue> = pairs
+                .into_iter()
+                .map(|(k, v)| PolyValue::Array(heap.alloc_array(vec![PolyValue::Str(PolyString::flat(k)), v])))
+                .collect();
+            Ok(PolyValue::Array(heap.alloc_array(out)))
+        }
+        "Object.fromEntries" => {
+            let oid = heap.alloc_object(None);
+            if let Some(PolyValue::Array(aid)) = args.first() {
+                let rows = heap.arrays.get(aid).map(|a| a.to_vec()).unwrap_or_default();
+                for row in rows {
+                    if let PolyValue::Array(rid) = row {
+                        let pair = heap.arrays.get(&rid).map(|a| a.to_vec()).unwrap_or_default();
+                        if let Some(k) = pair.first() {
+                            let v = pair.get(1).cloned().unwrap_or(PolyValue::Imm(ImmKind::JsUndefined, 0));
+                            let _ = heap.set_prop(&PolyValue::Object(oid), &k.to_display_string(), v);
+                        }
+                    }
+                }
+            }
+            Ok(PolyValue::Object(oid))
+        }
+        "Object.assign" => {
+            let target_id = match args.first() {
+                Some(PolyValue::Object(id)) => *id,
+                _ => heap.alloc_object(None),
+            };
+            for src in args.iter().skip(1) {
+                if let PolyValue::Object(sid) = src {
+                    let kvs: Vec<(String, PolyValue)> = heap
+                        .objects
+                        .get(sid)
+                        .map(|o| {
+                            o.own_keys(&heap.shapes)
+                                .into_iter()
+                                .filter_map(|k| o.get(&heap.shapes, &k).cloned().map(|v| (k, v)))
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    for (k, v) in kvs {
+                        let _ = heap.set_prop(&PolyValue::Object(target_id), &k, v);
+                    }
+                }
+            }
+            Ok(PolyValue::Object(target_id))
+        }
+        "Object.hasOwn" => {
+            let key = args.get(1).map_or_else(String::new, |v| v.to_display_string());
+            let hit = match args.first() {
+                Some(PolyValue::Object(id)) => heap
+                    .objects
+                    .get(id)
+                    .is_some_and(|o| o.get(&heap.shapes, &key).is_some()),
+                _ => false,
+            };
+            Ok(PolyValue::Bool(hit))
+        }
+        "Object.is" => {
+            let a = args.first().cloned().unwrap_or(PolyValue::Imm(ImmKind::JsUndefined, 0));
+            let b = args.get(1).cloned().unwrap_or(PolyValue::Imm(ImmKind::JsUndefined, 0));
+            let same = match (&a, &b) {
+                (PolyValue::Float(x), PolyValue::Float(y)) if x.is_nan() && y.is_nan() => true,
+                (PolyValue::Float(x), PolyValue::Float(y)) if *x == 0.0 && *y == 0.0 => {
+                    x.to_bits() == y.to_bits()
+                }
+                _ => a.strict_eq(&b),
+            };
+            Ok(PolyValue::Bool(same))
+        }
+        "Object.isFrozen" => {
+            let frozen = match args.first() {
+                Some(PolyValue::Object(id)) => heap.objects.get(id).is_some_and(|o| o.frozen),
+                _ => true,
+            };
+            Ok(PolyValue::Bool(frozen))
+        }
         "Object.freeze" => {
             if let Some(PolyValue::Object(id)) = args.first() {
                 if let Some(obj) = heap.objects.get_mut(id) {
@@ -626,10 +1464,118 @@ pub fn call_builtin(heap: &mut PolyHeap, name: &str, args: &[PolyValue]) -> Resu
             }
             Ok(args.first().cloned().unwrap_or(PolyValue::Nil))
         }
+        "Object.create" => {
+            let proto = match args.first() {
+                Some(PolyValue::Object(proto_id)) => Some(*proto_id),
+                _ => None,
+            };
+            let oid = heap.alloc_object(proto);
+            if let Some(pid) = proto {
+                let _ = heap.set_prop(&PolyValue::Object(oid), "__proto__", PolyValue::Object(pid));
+            }
+            Ok(PolyValue::Object(oid))
+        }
+        "Object.getPrototypeOf" => {
+            if let Some(PolyValue::Object(id)) = args.first() {
+                let p = heap
+                    .objects
+                    .get(id)
+                    .and_then(|o| o.get(&heap.shapes, "__proto__").cloned())
+                    .unwrap_or(PolyValue::Imm(ImmKind::JsNull, 0));
+                return Ok(p);
+            }
+            Ok(PolyValue::Imm(ImmKind::JsNull, 0))
+        }
+        "Object.setPrototypeOf" => {
+            if let Some(PolyValue::Object(id)) = args.first() {
+                let proto = args.get(1).cloned().unwrap_or(PolyValue::Imm(ImmKind::JsNull, 0));
+                let _ = heap.set_prop(&PolyValue::Object(*id), "__proto__", proto);
+                return Ok(PolyValue::Object(*id));
+            }
+            Ok(args.first().cloned().unwrap_or(PolyValue::Nil))
+        }
+        "Math.round" => Ok(PolyValue::Int(
+            args.first().map_or(0, |a| a.to_f64().round() as i64),
+        )),
+        "Math.trunc" => Ok(PolyValue::Int(
+            args.first().map_or(0, |a| a.to_f64().trunc() as i64),
+        )),
+        "Math.pow" => {
+            let b = args.first().map_or(f64::NAN, |a| a.to_f64());
+            let e = args.get(1).map_or(f64::NAN, |a| a.to_f64());
+            Ok(PolyValue::Float(b.powf(e)))
+        }
+        "Math.sign" => {
+            let x = args.first().map_or(f64::NAN, |a| a.to_f64());
+            let s = if x.is_nan() || x == 0.0 {
+                x
+            } else if x > 0.0 {
+                1.0
+            } else {
+                -1.0
+            };
+            Ok(PolyValue::Float(s))
+        }
+        "Math.sin" => Ok(PolyValue::Float(args.first().map_or(f64::NAN, |a| a.to_f64().sin()))),
+        "Math.cos" => Ok(PolyValue::Float(args.first().map_or(f64::NAN, |a| a.to_f64().cos()))),
+        "Math.log" => Ok(PolyValue::Float(args.first().map_or(f64::NAN, |a| a.to_f64().ln()))),
+        "Math.exp" => Ok(PolyValue::Float(args.first().map_or(f64::NAN, |a| a.to_f64().exp()))),
+        "Number.isNaN" => Ok(PolyValue::Bool(matches!(
+            args.first(),
+            Some(PolyValue::Float(f)) if f.is_nan()
+        ))),
+        "Number.isFinite" => Ok(PolyValue::Bool(match args.first() {
+            Some(PolyValue::Int(_)) => true,
+            Some(PolyValue::Float(f)) => f.is_finite(),
+            _ => false,
+        })),
+        "parseInt" => {
+            let s = args.first().map_or_else(String::new, |v| v.to_display_string());
+            let radix = args.get(1).map_or(10u32, |v| (v.to_f64() as i64).clamp(2, 36) as u32);
+            let trimmed = s.trim();
+            match i64::from_str_radix(trimmed, radix) {
+                Ok(n) => Ok(PolyValue::Int(n)),
+                Err(_) => Ok(PolyValue::Float(f64::NAN)),
+            }
+        }
+        "parseFloat" => {
+            let s = args.first().map_or_else(String::new, |v| v.to_display_string());
+            Ok(PolyValue::Float(s.trim().parse::<f64>().unwrap_or(f64::NAN)))
+        }
+        "BigInt" => {
+            let raw = args.first().map_or_else(|| "0".to_string(), |v| v.to_display_string());
+            let trimmed = raw.trim().trim_end_matches('n');
+            let n = trimmed.parse::<i64>().unwrap_or(0);
+            Ok(PolyValue::Int(n))
+        }
         "Array.isArray" => Ok(PolyValue::Bool(matches!(
             args.first(),
             Some(PolyValue::Array(_))
         ))),
+        "Array.of" => Ok(PolyValue::Array(heap.alloc_array(args.to_vec()))),
+        "Symbol" => {
+            let desc = args.first().map_or_else(String::new, |v| v.to_display_string());
+            Ok(PolyValue::Symbol(format!("Symbol({desc})")))
+        }
+        "Symbol.for" => {
+            let desc = args.first().map_or_else(String::new, |v| v.to_display_string());
+            Ok(PolyValue::Symbol(format!("Symbol.for({desc})")))
+        }
+        "String.fromCharCode" => {
+            let units: Vec<u16> = args.iter().map(|a| (a.to_f64() as i64) as u16).collect();
+            Ok(PolyValue::Str(PolyString::from_utf16_units(units)))
+        }
+        "String.fromCodePoint" => {
+            let mut units = Vec::new();
+            for a in args {
+                let cp = a.to_f64() as u32;
+                let ch = char::from_u32(cp)
+                    .ok_or_else(|| format!("RangeError: Invalid code point {cp}"))?;
+                let mut buf = [0u16; 2];
+                units.extend_from_slice(ch.encode_utf16(&mut buf));
+            }
+            Ok(PolyValue::Str(PolyString::from_utf16_units(units)))
+        }
         "Number.isInteger" => Ok(PolyValue::Bool(match args.first() {
             Some(PolyValue::Int(_)) => true,
             Some(PolyValue::Float(f)) => f.is_finite() && f.fract() == 0.0,
@@ -750,6 +1696,115 @@ pub fn call_method(
                 .get_mut(id)
                 .and_then(|a| a.pop())
                 .unwrap_or(PolyValue::Imm(ImmKind::JsUndefined, 0))),
+            "shift" => {
+                let mut items = heap.arrays.get(id).map(|a| a.to_vec()).unwrap_or_default();
+                if items.is_empty() {
+                    return Ok(PolyValue::Imm(ImmKind::JsUndefined, 0));
+                }
+                let first = items.remove(0);
+                heap.arrays.insert(*id, JsArrayData::from_values(items));
+                Ok(first)
+            }
+            "unshift" => {
+                let mut items = heap.arrays.get(id).map(|a| a.to_vec()).unwrap_or_default();
+                let mut next = args.to_vec();
+                next.append(&mut items);
+                let len = next.len();
+                heap.arrays.insert(*id, JsArrayData::from_values(next));
+                Ok(PolyValue::Int(len as i64))
+            }
+            "at" => {
+                let items = heap.arrays.get(id).map(|a| a.to_vec()).unwrap_or_default();
+                let idx = args.first().map_or(0, |v| v.to_f64() as isize);
+                let norm = if idx < 0 { items.len() as isize + idx } else { idx };
+                if norm >= 0 && (norm as usize) < items.len() {
+                    Ok(items[norm as usize].clone())
+                } else {
+                    Ok(PolyValue::Imm(ImmKind::JsUndefined, 0))
+                }
+            }
+            "slice" => {
+                let items = heap.arrays.get(id).map(|a| a.to_vec()).unwrap_or_default();
+                let len = items.len() as isize;
+                let norm = |idx: isize| {
+                    if idx < 0 { (len + idx).max(0) as usize } else { idx.min(len) as usize }
+                };
+                let start = norm(args.first().map_or(0, |v| v.to_f64() as isize));
+                let end = norm(args.get(1).map_or(len, |v| v.to_f64() as isize));
+                let sliced = if start < end { items[start..end].to_vec() } else { Vec::new() };
+                Ok(PolyValue::Array(heap.alloc_array(sliced)))
+            }
+            "concat" => {
+                let mut items = heap.arrays.get(id).map(|a| a.to_vec()).unwrap_or_default();
+                for a in args {
+                    if let PolyValue::Array(oid) = a {
+                        if let Some(other) = heap.arrays.get(oid) {
+                            items.extend(other.to_vec());
+                            continue;
+                        }
+                    }
+                    items.push(a.clone());
+                }
+                Ok(PolyValue::Array(heap.alloc_array(items)))
+            }
+            "reverse" => {
+                let mut items = heap.arrays.get(id).map(|a| a.to_vec()).unwrap_or_default();
+                items.reverse();
+                heap.arrays.insert(*id, JsArrayData::from_values(items));
+                Ok(PolyValue::Array(*id))
+            }
+            "toReversed" => {
+                let mut items = heap.arrays.get(id).map(|a| a.to_vec()).unwrap_or_default();
+                items.reverse();
+                Ok(PolyValue::Array(heap.alloc_array(items)))
+            }
+            "toSorted" => {
+                let mut items = heap.arrays.get(id).map(|a| a.to_vec()).unwrap_or_default();
+                items.sort_by(|a, b| a.to_display_string().cmp(&b.to_display_string()));
+                Ok(PolyValue::Array(heap.alloc_array(items)))
+            }
+            "with" => {
+                let mut items = heap.arrays.get(id).map(|a| a.to_vec()).unwrap_or_default();
+                let idx = args.first().map_or(0, |v| v.to_f64() as isize);
+                let norm = if idx < 0 { items.len() as isize + idx } else { idx };
+                if norm < 0 || (norm as usize) >= items.len() {
+                    return Err("RangeError: invalid index in Array.prototype.with".to_string());
+                }
+                items[norm as usize] = args.get(1).cloned().unwrap_or(PolyValue::Imm(ImmKind::JsUndefined, 0));
+                Ok(PolyValue::Array(heap.alloc_array(items)))
+            }
+            "flat" => {
+                let items = heap.arrays.get(id).map(|a| a.to_vec()).unwrap_or_default();
+                let mut out = Vec::new();
+                for item in items {
+                    if let PolyValue::Array(sub) = item {
+                        if let Some(sub_a) = heap.arrays.get(&sub) {
+                            out.extend(sub_a.to_vec());
+                            continue;
+                        }
+                    }
+                    out.push(item);
+                }
+                Ok(PolyValue::Array(heap.alloc_array(out)))
+            }
+            "indexOf" => {
+                let needle = args.first().cloned().unwrap_or(PolyValue::Imm(ImmKind::JsUndefined, 0));
+                let pos = heap
+                    .arrays
+                    .get(id)
+                    .and_then(|a| a.to_vec().iter().position(|x| x.strict_eq(&needle)))
+                    .map_or(-1i64, |i| i as i64);
+                Ok(PolyValue::Int(pos))
+            }
+            "lastIndexOf" => {
+                let needle = args.first().cloned().unwrap_or(PolyValue::Imm(ImmKind::JsUndefined, 0));
+                let pos = heap
+                    .arrays
+                    .get(id)
+                    .and_then(|a| a.to_vec().iter().rposition(|x| x.strict_eq(&needle)))
+                    .map_or(-1i64, |i| i as i64);
+                Ok(PolyValue::Int(pos))
+            }
             "join" => {
                 let sep = args
                     .first()
@@ -773,54 +1828,160 @@ pub fn call_method(
             other => Err(format!("TypeError: Array.prototype.{other} is not a function")),
         },
         PolyValue::Str(s) => {
-            let text = s.to_owned_string();
             match method {
-                "toUpperCase" => Ok(PolyValue::Str(PolyString::flat(text.to_uppercase()))),
-                "toLowerCase" => Ok(PolyValue::Str(PolyString::flat(text.to_lowercase()))),
-                "trim" => Ok(PolyValue::Str(PolyString::flat(text.trim()))),
+                "toUpperCase" => Ok(PolyValue::Str(s.to_uppercase())),
+                "toLowerCase" => Ok(PolyValue::Str(s.to_lowercase())),
+                "trim" => Ok(PolyValue::Str(s.trim())),
+                "trimStart" | "trimLeft" => Ok(PolyValue::Str(s.trim_start())),
+                "trimEnd" | "trimRight" => Ok(PolyValue::Str(s.trim_end())),
+                "repeat" => {
+                    let n = args.first().map_or(0, |v| v.to_f64().max(0.0) as usize);
+                    Ok(PolyValue::Str(s.repeat_n(n)))
+                }
+                "padStart" => {
+                    let target = args.first().map_or(0, |v| v.to_f64().max(0.0) as usize);
+                    let pad = args
+                        .get(1)
+                        .map_or_else(|| PolyString::flat(" "), |v| PolyString::flat(v.to_display_string()));
+                    Ok(PolyValue::Str(s.pad_start(target, &pad)))
+                }
+                "padEnd" => {
+                    let target = args.first().map_or(0, |v| v.to_f64().max(0.0) as usize);
+                    let pad = args
+                        .get(1)
+                        .map_or_else(|| PolyString::flat(" "), |v| PolyString::flat(v.to_display_string()));
+                    Ok(PolyValue::Str(s.pad_end(target, &pad)))
+                }
+                "charCodeAt" => {
+                    let idx = args.first().map_or(0, |v| v.to_f64() as usize);
+                    match s.char_code_at(idx) {
+                        Some(u) => Ok(PolyValue::Int(u as i64)),
+                        None => Ok(PolyValue::Float(f64::NAN)),
+                    }
+                }
+                "codePointAt" => {
+                    let idx = args.first().map_or(0, |v| v.to_f64() as usize);
+                    match s.code_point_at(idx) {
+                        Some(cp) => Ok(PolyValue::Int(cp as i64)),
+                        None => Ok(PolyValue::Imm(ImmKind::JsUndefined, 0)),
+                    }
+                }
+                "charAt" => {
+                    let idx = args.first().map_or(0, |v| v.to_f64() as usize);
+                    match s.char_code_at(idx) {
+                        Some(u) => Ok(PolyValue::Str(PolyString::from_code_unit(u))),
+                        None => Ok(PolyValue::Str(PolyString::flat(""))),
+                    }
+                }
+                "indexOf" => {
+                    let ndl = PolyString::flat(args.first().map_or_else(String::new, |v| v.to_display_string()));
+                    let from = args.get(1).map_or(0, |v| v.to_f64().max(0.0) as usize);
+                    Ok(PolyValue::Int(s.index_of(&ndl, from).map_or(-1, |i| i as i64)))
+                }
+                "lastIndexOf" => {
+                    let ndl = PolyString::flat(args.first().map_or_else(String::new, |v| v.to_display_string()));
+                    let from = args.get(1).map(|v| v.to_f64().max(0.0) as usize);
+                    Ok(PolyValue::Int(s.last_index_of(&ndl, from).map_or(-1, |i| i as i64)))
+                }
                 "includes" => {
-                    let sub = args.first().map_or_else(String::new, |v| v.to_display_string());
-                    Ok(PolyValue::Bool(text.contains(&sub)))
+                    let ndl = PolyString::flat(args.first().map_or_else(String::new, |v| v.to_display_string()));
+                    Ok(PolyValue::Bool(s.index_of(&ndl, 0).is_some()))
                 }
                 "startsWith" => {
+                    let text = s.to_owned_string();
                     let sub = args.first().map_or_else(String::new, |v| v.to_display_string());
                     Ok(PolyValue::Bool(text.starts_with(&sub)))
                 }
                 "endsWith" => {
+                    let text = s.to_owned_string();
                     let sub = args.first().map_or_else(String::new, |v| v.to_display_string());
                     Ok(PolyValue::Bool(text.ends_with(&sub)))
                 }
-                "slice" => {
-                    let chars: Vec<char> = text.chars().collect();
-                    let len = chars.len() as i64;
-                    let norm = |idx: i64| {
-                        if idx < 0 {
-                            (len + idx).max(0) as usize
-                        } else {
-                            idx.min(len) as usize
-                        }
-                    };
-                    let start = norm(args.first().map_or(0, |v| v.to_f64() as i64));
-                    let end = norm(args.get(1).map_or(len, |v| v.to_f64() as i64));
-                    let slice: String = if start < end {
-                        chars[start..end].iter().collect()
-                    } else {
-                        String::new()
-                    };
-                    Ok(PolyValue::Str(PolyString::flat(slice)))
+                "slice" | "substring" => {
+                    let start = args.first().map_or(0, |v| v.to_f64() as isize);
+                    let end = args.get(1).map(|v| v.to_f64() as isize);
+                    Ok(PolyValue::Str(s.utf16_slice(start, end)))
                 }
                 "split" => {
-                    let sep = args.first().map_or_else(String::new, |v| v.to_display_string());
-                    let parts: Vec<PolyValue> = if sep.is_empty() {
-                        text.chars()
-                            .map(|c| PolyValue::Str(PolyString::flat(c.to_string())))
-                            .collect()
-                    } else {
-                        text.split(&sep)
-                            .map(|p| PolyValue::Str(PolyString::flat(p)))
-                            .collect()
-                    };
+                    let sep = PolyString::flat(args.first().map_or_else(String::new, |v| v.to_display_string()));
+                    let limit = args.get(1).map(|v| v.to_f64().max(0.0) as usize);
+                    let parts: Vec<PolyValue> = s
+                        .split_by(&sep, limit)
+                        .into_iter()
+                        .map(PolyValue::Str)
+                        .collect();
                     Ok(PolyValue::Array(heap.alloc_array(parts)))
+                }
+                "replace" | "replaceAll" => {
+                    let text = s.to_owned_string();
+                    let repl = args.get(1).map_or_else(String::new, |v| v.to_display_string());
+                    let all = method == "replaceAll";
+                    if let Some(PolyValue::RegExp(rid)) = args.first() {
+                        let out = heap
+                            .regexps
+                            .get(rid)
+                            .map(|re| re.replace_str(&text, &repl, all))
+                            .unwrap_or(text);
+                        return Ok(PolyValue::Str(PolyString::flat(out)));
+                    }
+                    let needle = args.first().map_or_else(String::new, |v| v.to_display_string());
+                    let out = if all {
+                        text.replace(&needle, &repl)
+                    } else {
+                        text.replacen(&needle, &repl, 1)
+                    };
+                    Ok(PolyValue::Str(PolyString::flat(out)))
+                }
+                "match" => {
+                    let text = s.to_owned_string();
+                    let re = match args.first() {
+                        Some(PolyValue::RegExp(rid)) => heap.regexps.get(rid).cloned(),
+                        Some(v) => JsRegExp::compile(&v.to_display_string(), "").ok(),
+                        None => return Ok(PolyValue::Imm(ImmKind::JsNull, 0)),
+                    };
+                    let Some(re) = re else {
+                        return Ok(PolyValue::Imm(ImmKind::JsNull, 0));
+                    };
+                    let tchars: Vec<char> = text.chars().collect();
+                    if re.global {
+                        let mut matches = Vec::new();
+                        let mut cur = re.clone();
+                        cur.last_index = 0;
+                        while cur.last_index <= tchars.len() {
+                            let Some(m) = cur.exec_full(&text) else { break };
+                            matches.push(PolyValue::Str(PolyString::flat(
+                                tchars[m.start..m.end].iter().collect::<String>(),
+                            )));
+                            cur.last_index = if m.end == m.start { m.end + 1 } else { m.end };
+                        }
+                        if matches.is_empty() {
+                            Ok(PolyValue::Imm(ImmKind::JsNull, 0))
+                        } else {
+                            Ok(PolyValue::Array(heap.alloc_array(matches)))
+                        }
+                    } else if let Some(m) = re.exec_full(&text) {
+                        let mut arr = vec![PolyValue::Str(PolyString::flat(
+                            tchars[m.start..m.end].iter().collect::<String>(),
+                        ))];
+                        for cap in m.captures {
+                            arr.push(cap.map_or(PolyValue::Imm(ImmKind::JsUndefined, 0), |c| {
+                                PolyValue::Str(PolyString::flat(c))
+                            }));
+                        }
+                        Ok(PolyValue::Array(heap.alloc_array(arr)))
+                    } else {
+                        Ok(PolyValue::Imm(ImmKind::JsNull, 0))
+                    }
+                }
+                "search" => {
+                    let text = s.to_owned_string();
+                    let re = match args.first() {
+                        Some(PolyValue::RegExp(rid)) => heap.regexps.get(rid).cloned(),
+                        Some(v) => JsRegExp::compile(&v.to_display_string(), "").ok(),
+                        None => None,
+                    };
+                    let idx = re.and_then(|r| r.find(&text)).map_or(-1i64, |(st, _)| st as i64);
+                    Ok(PolyValue::Int(idx))
                 }
                 other => Err(format!("TypeError: String.prototype.{other} is not a function")),
             }
@@ -828,19 +1989,41 @@ pub fn call_method(
         PolyValue::RegExp(id) => match method {
             "test" => {
                 let text = args.first().map_or_else(String::new, |v| v.to_display_string());
-                let matched = heap.regexps.get(id).is_some_and(|re| re.test(&text));
-                Ok(PolyValue::Bool(matched))
+                let res = heap.regexps.get_mut(id).and_then(|re| {
+                    let m = re.exec_full(&text)?;
+                    if re.global || re.sticky {
+                        re.last_index = if m.end == m.start { m.end + 1 } else { m.end };
+                    }
+                    Some(m)
+                });
+                Ok(PolyValue::Bool(res.is_some()))
             }
             "exec" => {
                 let text = args.first().map_or_else(String::new, |v| v.to_display_string());
-                let hit = heap.regexps.get(id).and_then(|re| re.find(&text));
-                if let Some((s, e)) = hit {
+                let m = heap.regexps.get_mut(id).and_then(|re| {
+                    let m = re.exec_full(&text)?;
+                    if re.global || re.sticky {
+                        re.last_index = if m.end == m.start { m.end + 1 } else { m.end };
+                    }
+                    Some(m)
+                });
+                if let Some(m) = m {
                     let chars: Vec<char> = text.chars().collect();
-                    let sub: String = chars[s..e].iter().collect();
-                    Ok(PolyValue::Array(
-                        heap.alloc_array(vec![PolyValue::Str(PolyString::flat(sub))]),
-                    ))
+                    let mut out = vec![PolyValue::Str(PolyString::flat(
+                        chars[m.start..m.end].iter().collect::<String>(),
+                    ))];
+                    for cap in m.captures {
+                        out.push(cap.map_or(PolyValue::Imm(ImmKind::JsUndefined, 0), |c| {
+                            PolyValue::Str(PolyString::flat(c))
+                        }));
+                    }
+                    Ok(PolyValue::Array(heap.alloc_array(out)))
                 } else {
+                    if let Some(re) = heap.regexps.get_mut(id) {
+                        if re.global || re.sticky {
+                            re.last_index = 0;
+                        }
+                    }
                     Ok(PolyValue::Imm(ImmKind::JsNull, 0))
                 }
             }

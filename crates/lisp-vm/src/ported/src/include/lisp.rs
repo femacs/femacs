@@ -2447,6 +2447,7 @@ pub fn flush_stack_barrier () {
 pub fn set_symbol_function (sym: Lisp_Object, function: Lisp_Object) {
     crate::jit::bump_function_def_epoch ();
     let raw_sym = XSYMBOL (sym);
+    crate::poly::watchpoint::notify_symbol_fn_ptr (raw_sym as usize);
     crate::gc_engine::write_barrier_slot (make_lisp_symbol (raw_sym), function);
     /* SAFETY: VM GC heap, tagged `Lisp_Object` layout, or conservative stack/alloca boundary; executed on the owning Lisp thread under the VM global lock with valid object/block pointers. */ unsafe { (*raw_sym).u.s.function = function }
 }

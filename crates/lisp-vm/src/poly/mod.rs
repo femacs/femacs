@@ -394,6 +394,97 @@ pub fn compile_ts_source(id: u64, name: &str, source: &str) -> Result<BytecodePr
     }
 }
 
+/// Process-wide default platform bridge installed by `crates/lisp` so every
+/// isolate (including isolates created before or on other threads) resolves
+/// `node:*`, `wintercg`, and `module_loader` consistently.
+fn default_platform_bridge_slot()
+-> &'static std::sync::RwLock<Option<Arc<dyn interp::PolyPlatformBridge>>> {
+    static SLOT: std::sync::OnceLock<
+        std::sync::RwLock<Option<Arc<dyn interp::PolyPlatformBridge>>>,
+    > = std::sync::OnceLock::new();
+    SLOT.get_or_init(|| std::sync::RwLock::new(None))
+}
+
+/// Return the currently registered default platform bridge, if any.
+pub fn default_platform_bridge() -> Option<Arc<dyn interp::PolyPlatformBridge>> {
+    default_platform_bridge_slot()
+        .read()
+        .ok()
+        .and_then(|g| g.clone())
+}
+
+/// Install a safe platform bridge (`crates/lisp`: `module_loader`, `wintercg`, `node:*`)
+/// onto the active isolate's [`PolyHeap`] and as the default for all isolates.
+pub fn install_platform_bridge(bridge: Arc<dyn interp::PolyPlatformBridge>) {
+    if let Ok(mut g) = default_platform_bridge_slot().write() {
+        *g = Some(Arc::clone(&bridge));
+    }
+    with_poly_state(|s| {
+        s.heap.platform_bridge = Some(bridge);
+    });
+}
+
+/// Install a safe VM host bridge (`femacs.*` SDK) onto the active isolate's [`PolyHeap`].
+pub fn install_vm_bridge(bridge: Arc<dyn interp::PolyVmBridge>) {
+    with_poly_state(|s| {
+        s.heap.vm_bridge = Some(bridge);
+    });
+}
+
+/// Evaluate JavaScript source on the active isolate's polyglot engine.
+pub fn eval_js_active(name: &str, source: &str) -> Result<PolyValue, String> {
+    with_poly_state(|s| {
+        let id = s.heap.alloc_id();
+        let proto = compile_js_source(id, name, source)?;
+        engine_switch::dispatch_proto(
+            s.engine_mode,
+            &mut s.heap,
+            &mut s.sparkplug,
+            &mut s.maglev,
+            &mut s.stats,
+            Arc::new(proto),
+            &[],
+            &[],
+        )
+    })
+}
+
+/// Evaluate TypeScript source (parse-time type erasure) on the active isolate's polyglot engine.
+pub fn eval_ts_active(name: &str, source: &str) -> Result<PolyValue, String> {
+    with_poly_state(|s| {
+        let id = s.heap.alloc_id();
+        let proto = compile_ts_source(id, name, source)?;
+        engine_switch::dispatch_proto(
+            s.engine_mode,
+            &mut s.heap,
+            &mut s.sparkplug,
+            &mut s.maglev,
+            &mut s.stats,
+            Arc::new(proto),
+            &[],
+            &[],
+        )
+    })
+}
+
+/// Evaluate an Eliscript native IR S-expression bundle on the active isolate's polyglot engine.
+pub fn eval_eli_ir_active(name: &str, bundle: &str) -> Result<PolyValue, String> {
+    with_poly_state(|s| {
+        let id = s.heap.alloc_id();
+        let proto = eli_compile::compile_eli_sexpr(id, name, bundle)?;
+        engine_switch::dispatch_proto(
+            s.engine_mode,
+            &mut s.heap,
+            &mut s.sparkplug,
+            &mut s.maglev,
+            &mut s.stats,
+            Arc::new(proto),
+            &[],
+            &[],
+        )
+    })
+}
+
 /// Bridge a [`PolyValue`] into a tagged `Lisp_Object` (primitives & persistent handles).
 ///
 /// # Safety
@@ -452,6 +543,12 @@ pub unsafe fn poly_value_to_lisp(val: &PolyValue) -> Lisp_Object {
             }
             PolyValue::WeakRef(_) => {
                 allocate_poly_pvec(pvec_type::PVEC_WEAK_REF, val.clone(), Qnil())
+            }
+            PolyValue::PSet(_) => {
+                allocate_poly_pvec(pvec_type::PVEC_PERSISTENT_HAMT, val.clone(), Qnil())
+            }
+            PolyValue::Cell(_) | PolyValue::Generator(_) | PolyValue::Iterator(_) => {
+                allocate_poly_pvec(pvec_type::PVEC_POLY_OBJECT, val.clone(), Qnil())
             }
             PolyValue::Cons(pair) => {
                 let car = poly_value_to_lisp(&pair.0);

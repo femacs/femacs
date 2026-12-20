@@ -327,7 +327,41 @@ impl Engine {
         register_concurrency_builtins(&mut engine, &hub)?;
         #[cfg(feature = "std")]
         register_std_batteries(&mut engine, &std_runtime)?;
+        let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+        lisp_vm::poly::install_platform_bridge(Arc::new(
+            crate::platform_bridge::LispPlatformBridge::new(cwd),
+        ));
         Ok(engine)
+    }
+
+    /// Evaluate JavaScript source on this engine's unified polyglot VM.
+    pub fn eval_js(&mut self, source: &str) -> Result<String, Error> {
+        let escaped = source.replace('\\', "\\\\").replace('"', "\\\"");
+        self.eval_printed(&format!("(poly-eval-js \"{escaped}\")"))
+    }
+
+    /// Evaluate TypeScript source (parse-time type erasure) on this engine's unified polyglot VM.
+    pub fn eval_ts(&mut self, source: &str) -> Result<String, Error> {
+        let escaped = source.replace('\\', "\\\\").replace('"', "\\\"");
+        self.eval_printed(&format!("(poly-eval-ts \"{escaped}\")"))
+    }
+
+    /// Evaluate an Eliscript native IR S-expression bundle on this engine's unified polyglot VM.
+    pub fn eval_eli_ir(&mut self, bundle: &str) -> Result<String, Error> {
+        let escaped = bundle.replace('\\', "\\\\").replace('"', "\\\"");
+        self.eval_printed(&format!("(poly-eval-eli-ir \"{escaped}\")"))
+    }
+
+    /// Run a `.js`/`.mjs`/`.cjs`/`.ts`/`.mts`/`.eli`/`.el` file on this engine.
+    pub fn run_poly_file(&mut self, path: &Path) -> Result<String, Error> {
+        let src = std::fs::read_to_string(path)
+            .map_err(|e| Error::InitFailed(format!("failed to read {}: {e}", path.display())))?;
+        match path.extension().and_then(|e| e.to_str()).unwrap_or("") {
+            "ts" | "mts" | "cts" => self.eval_ts(&src),
+            "js" | "mjs" | "cjs" => self.eval_js(&src),
+            "eli" => self.eval_eli_ir(&src),
+            _ => self.eval_printed(&src),
+        }
     }
 
     /// Return the concurrency mode active on this engine (`NoGil` or `Gil`).

@@ -53,6 +53,26 @@ pub enum JsStmt {
         step: Option<JsExpr>,
         body: Box<JsStmt>,
     },
+    /// `for (const/let/var x of iterable) body`
+    ForOf {
+        binding: String,
+        iterable: JsExpr,
+        body: Box<JsStmt>,
+    },
+    /// `for (const/let/var k in obj) body`
+    ForIn {
+        binding: String,
+        object: JsExpr,
+        body: Box<JsStmt>,
+    },
+    DoWhile {
+        body: Box<JsStmt>,
+        cond: JsExpr,
+    },
+    Switch {
+        discriminant: JsExpr,
+        cases: Vec<(Option<JsExpr>, Vec<JsStmt>)>,
+    },
     Block(Vec<JsStmt>),
     Try {
         try_block: Vec<JsStmt>,
@@ -66,6 +86,9 @@ pub enum JsStmt {
     Export(Box<JsStmt>),
     Import {
         specifier: String,
+        default_binding: Option<String>,
+        namespace_binding: Option<String>,
+        named_bindings: Vec<(String, String)>,
     },
     Expr(JsExpr),
     Empty,
@@ -133,6 +156,12 @@ pub enum JsExpr {
         body: Vec<JsStmt>,
     },
     Await(Box<JsExpr>),
+    DynamicImport(Box<JsExpr>),
+    This,
+    Template {
+        parts: Vec<String>,
+        exprs: Vec<JsExpr>,
+    },
     RegExp {
         pattern: String,
         flags: String,
@@ -143,6 +172,7 @@ pub enum JsExpr {
 pub enum UnaryOp {
     Neg,
     Not,
+    BitNot,
     TypeOf,
     Void,
 }
@@ -154,6 +184,7 @@ pub enum BinaryOp {
     Mul,
     Div,
     Mod,
+    Pow,
     Eq,
     StrictEq,
     Neq,
@@ -170,6 +201,9 @@ pub enum BinaryOp {
     BitXor,
     Shl,
     Shr,
+    UShr,
+    In,
+    InstanceOf,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -178,6 +212,7 @@ enum Tok {
     Int(i64),
     Float(f64),
     Str(String),
+    Template(String),
     LParen,
     RParen,
     LBrace,
@@ -205,8 +240,10 @@ enum Tok {
     Plus,
     Minus,
     Star,
+    StarStar,
     Slash,
     Percent,
+    Tilde,
     PlusEq,
     MinusEq,
     StarEq,
@@ -220,6 +257,7 @@ enum Tok {
     Caret,
     Shl,
     Shr,
+    UShr,
     Spread,
     Eof,
 }
@@ -255,6 +293,7 @@ fn tokenize(source: &str) -> Result<Vec<Tok>, String> {
             b',' => { toks.push(Tok::Comma); i += 1; }
             b':' => { toks.push(Tok::Colon); i += 1; }
             b'%' => { toks.push(Tok::Percent); i += 1; }
+            b'~' => { toks.push(Tok::Tilde); i += 1; }
             b'^' => { toks.push(Tok::Caret); i += 1; }
             b'.' => {
                 if i + 2 < bytes.len() && bytes[i + 1] == b'.' && bytes[i + 2] == b'.' {
@@ -317,7 +356,10 @@ fn tokenize(source: &str) -> Result<Vec<Tok>, String> {
                 }
             }
             b'>' => {
-                if i + 1 < bytes.len() && bytes[i + 1] == b'>' {
+                if i + 2 < bytes.len() && bytes[i + 1] == b'>' && bytes[i + 2] == b'>' {
+                    toks.push(Tok::UShr);
+                    i += 3;
+                } else if i + 1 < bytes.len() && bytes[i + 1] == b'>' {
                     toks.push(Tok::Shr);
                     i += 2;
                 } else if i + 1 < bytes.len() && bytes[i + 1] == b'=' {
@@ -353,7 +395,10 @@ fn tokenize(source: &str) -> Result<Vec<Tok>, String> {
                 }
             }
             b'*' => {
-                if i + 1 < bytes.len() && bytes[i + 1] == b'=' {
+                if i + 1 < bytes.len() && bytes[i + 1] == b'*' {
+                    toks.push(Tok::StarStar);
+                    i += 2;
+                } else if i + 1 < bytes.len() && bytes[i + 1] == b'=' {
                     toks.push(Tok::StarEq);
                     i += 2;
                 } else {
@@ -416,7 +461,11 @@ fn tokenize(source: &str) -> Result<Vec<Tok>, String> {
                     return Err("SyntaxError: unterminated string literal".to_string());
                 }
                 i += 1;
-                toks.push(Tok::Str(s));
+                if quote == b'`' && s.contains("${") {
+                    toks.push(Tok::Template(s));
+                } else {
+                    toks.push(Tok::Str(s));
+                }
             }
             b'0'..=b'9' => {
                 let start = i;
@@ -668,6 +717,12 @@ impl Parser {
         }
 
         if self.eat_ident("import") {
+            if self.peek() == &Tok::LParen {
+                let mut args = self.parse_arg_list()?;
+                self.skip_semi();
+                let spec = args.pop().unwrap_or(JsExpr::Str(String::new()));
+                return Ok(JsStmt::Expr(JsExpr::DynamicImport(Box::new(spec))));
+            }
             if self.is_ts && self.eat_ident("type") {
                 while !matches!(self.peek(), Tok::Semi | Tok::Eof) {
                     self.bump();
@@ -675,14 +730,63 @@ impl Parser {
                 self.skip_semi();
                 return Ok(JsStmt::Empty);
             }
+            let mut default_binding = None;
+            let mut namespace_binding = None;
+            let mut named_bindings = Vec::new();
             let mut spec = String::new();
-            while !matches!(self.peek(), Tok::Semi | Tok::Eof) {
-                if let Tok::Str(s) = self.bump() {
-                    spec = s;
+            if let Tok::Str(s) = self.peek().clone() {
+                spec = s;
+                self.bump();
+                self.skip_semi();
+                return Ok(JsStmt::Import {
+                    specifier: spec,
+                    default_binding,
+                    namespace_binding,
+                    named_bindings,
+                });
+            }
+            if let Tok::Ident(def_name) = self.peek().clone() {
+                default_binding = Some(def_name);
+                self.bump();
+                let _ = self.eat(&Tok::Comma);
+            }
+            if self.eat(&Tok::Star) {
+                let _ = self.eat_ident("as");
+                if let Tok::Ident(ns) = self.bump() {
+                    namespace_binding = Some(ns);
                 }
+            } else if self.eat(&Tok::LBrace) {
+                while self.peek() != &Tok::RBrace && self.peek() != &Tok::Eof {
+                    let imported = match self.bump() {
+                        Tok::Ident(n) => n,
+                        _ => break,
+                    };
+                    let local = if self.eat_ident("as") {
+                        match self.bump() {
+                            Tok::Ident(n) => n,
+                            _ => imported.clone(),
+                        }
+                    } else {
+                        imported.clone()
+                    };
+                    named_bindings.push((imported, local));
+                    if !self.eat(&Tok::Comma) {
+                        break;
+                    }
+                }
+                let _ = self.eat(&Tok::RBrace);
+            }
+            let _ = self.eat_ident("from");
+            if let Tok::Str(s) = self.bump() {
+                spec = s;
             }
             self.skip_semi();
-            return Ok(JsStmt::Import { specifier: spec });
+            return Ok(JsStmt::Import {
+                specifier: spec,
+                default_binding,
+                namespace_binding,
+                named_bindings,
+            });
         }
 
         if self.eat_ident("let") {
@@ -745,6 +849,27 @@ impl Parser {
         }
         if self.eat_ident("for") {
             self.expect(&Tok::LParen)?;
+            // Detect `for (const/let/var x of|in expr)`
+            let save = self.pos;
+            if matches!(self.peek(), Tok::Ident(s) if s == "let" || s == "const" || s == "var") {
+                self.bump();
+                if let Tok::Ident(binding) = self.peek().clone() {
+                    self.bump();
+                    if self.eat_ident("of") {
+                        let iterable = self.parse_expr()?;
+                        self.expect(&Tok::RParen)?;
+                        let body = Box::new(self.parse_stmt()?);
+                        return Ok(JsStmt::ForOf { binding, iterable, body });
+                    }
+                    if self.eat_ident("in") {
+                        let object = self.parse_expr()?;
+                        self.expect(&Tok::RParen)?;
+                        let body = Box::new(self.parse_stmt()?);
+                        return Ok(JsStmt::ForIn { binding, object, body });
+                    }
+                }
+            }
+            self.pos = save;
             let init = if self.eat(&Tok::Semi) {
                 None
             } else if self.eat_ident("let") {
@@ -779,6 +904,43 @@ impl Parser {
                 step,
                 body,
             });
+        }
+        if self.eat_ident("do") {
+            let body = Box::new(self.parse_stmt()?);
+            let _ = self.eat_ident("while");
+            self.expect(&Tok::LParen)?;
+            let cond = self.parse_expr()?;
+            self.expect(&Tok::RParen)?;
+            self.skip_semi();
+            return Ok(JsStmt::DoWhile { body, cond });
+        }
+        if self.eat_ident("switch") {
+            self.expect(&Tok::LParen)?;
+            let discriminant = self.parse_expr()?;
+            self.expect(&Tok::RParen)?;
+            self.expect(&Tok::LBrace)?;
+            let mut cases = Vec::new();
+            while self.peek() != &Tok::RBrace && self.peek() != &Tok::Eof {
+                let test = if self.eat_ident("case") {
+                    let e = self.parse_expr()?;
+                    self.expect(&Tok::Colon)?;
+                    Some(e)
+                } else if self.eat_ident("default") {
+                    self.expect(&Tok::Colon)?;
+                    None
+                } else {
+                    return Err(format!("SyntaxError: expected case/default in switch, got {:?}", self.peek()));
+                };
+                let mut stmts = Vec::new();
+                while !matches!(self.peek(), Tok::RBrace | Tok::Eof)
+                    && !matches!(self.peek(), Tok::Ident(s) if s == "case" || s == "default")
+                {
+                    stmts.push(self.parse_stmt()?);
+                }
+                cases.push((test, stmts));
+            }
+            self.expect(&Tok::RBrace)?;
+            return Ok(JsStmt::Switch { discriminant, cases });
         }
         if self.eat_ident("try") {
             let try_block = self.parse_block_stmts()?;
@@ -1069,11 +1231,15 @@ impl Parser {
             Tok::Ge => Some((9, BinaryOp::Ge)),
             Tok::Shl => Some((10, BinaryOp::Shl)),
             Tok::Shr => Some((10, BinaryOp::Shr)),
+            Tok::UShr => Some((10, BinaryOp::UShr)),
+            Tok::Ident(s) if s == "in" => Some((9, BinaryOp::In)),
+            Tok::Ident(s) if s == "instanceof" => Some((9, BinaryOp::InstanceOf)),
             Tok::Plus => Some((11, BinaryOp::Add)),
             Tok::Minus => Some((11, BinaryOp::Sub)),
             Tok::Star => Some((12, BinaryOp::Mul)),
             Tok::Slash => Some((12, BinaryOp::Div)),
             Tok::Percent => Some((12, BinaryOp::Mod)),
+            Tok::StarStar => Some((13, BinaryOp::Pow)),
             _ => None,
         }
     }
@@ -1115,6 +1281,13 @@ impl Parser {
                 self.bump();
                 Ok(JsExpr::Unary {
                     op: UnaryOp::Not,
+                    expr: Box::new(self.parse_unary()?),
+                })
+            }
+            Tok::Tilde => {
+                self.bump();
+                Ok(JsExpr::Unary {
+                    op: UnaryOp::BitNot,
                     expr: Box::new(self.parse_unary()?),
                 })
             }
@@ -1242,11 +1415,49 @@ impl Parser {
             Tok::Int(n) => Ok(JsExpr::Int(n)),
             Tok::Float(f) => Ok(JsExpr::Float(f)),
             Tok::Str(s) => Ok(JsExpr::Str(s)),
+            Tok::Template(raw) => {
+                let mut parts = Vec::new();
+                let mut exprs = Vec::new();
+                let mut rest = raw.as_str();
+                while let Some(idx) = rest.find("${") {
+                    parts.push(rest[..idx].to_string());
+                    let after = &rest[idx + 2..];
+                    let mut depth = 1i32;
+                    let mut end = after.len();
+                    for (bi, b) in after.bytes().enumerate() {
+                        if b == b'{' {
+                            depth += 1;
+                        } else if b == b'}' {
+                            depth -= 1;
+                            if depth == 0 {
+                                end = bi;
+                                break;
+                            }
+                        }
+                    }
+                    let sub_src = &after[..end];
+                    let sub_prog = parse_js(sub_src)?;
+                    let sub_expr = match sub_prog.body.into_iter().next() {
+                        Some(JsStmt::Expr(e)) => e,
+                        _ => JsExpr::Str(String::new()),
+                    };
+                    exprs.push(sub_expr);
+                    rest = if end < after.len() { &after[end + 1..] } else { "" };
+                }
+                parts.push(rest.to_string());
+                Ok(JsExpr::Template { parts, exprs })
+            }
             Tok::Ident(s) => match s.as_str() {
                 "null" => Ok(JsExpr::Null),
                 "undefined" => Ok(JsExpr::Undefined),
                 "true" => Ok(JsExpr::Bool(true)),
                 "false" => Ok(JsExpr::Bool(false)),
+                "this" => Ok(JsExpr::This),
+                "import" if self.peek() == &Tok::LParen => {
+                    let mut args = self.parse_arg_list()?;
+                    let spec = args.pop().unwrap_or(JsExpr::Str(String::new()));
+                    Ok(JsExpr::DynamicImport(Box::new(spec)))
+                }
                 "function" => {
                     let name = if let Tok::Ident(n) = self.peek() {
                         let n = n.clone();

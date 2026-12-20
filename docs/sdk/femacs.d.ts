@@ -6,6 +6,17 @@ export interface BufferHandle {
   readonly name: string;
 }
 
+export interface MarkerHandle {
+  readonly id: number;
+  readonly pos: number;
+}
+
+export interface OverlayHandle {
+  readonly id: number;
+  readonly start: number;
+  readonly end: number;
+}
+
 export interface Disposable {
   dispose(): void;
 }
@@ -19,14 +30,34 @@ export declare namespace femacs {
   export function evalEliscript(source: string): unknown;
   /** Evaluate JavaScript or type-stripped TypeScript source code. */
   export function evalJs(source: string): unknown;
+  /** Invoke a live Elisp function by symbol name on the shared heap. */
+  export function callElisp(name: string, ...args: unknown[]): unknown;
 
   export namespace buffer {
     /** Return a handle to the active buffer. */
     export function current(): BufferHandle;
+    /** Get or create a buffer by name. */
+    export function create(name: string): BufferHandle;
+    /** Make the named buffer current. */
+    export function switchTo(name: string): BufferHandle;
     /** Insert text at point in the active buffer. */
     export function insert(text: string): void;
     /** Read the contents of the given or active buffer. */
     export function text(buffer?: BufferHandle): string;
+    /** Return a substring from the active buffer between 1-based positions. */
+    export function substring(start: number, end: number): string;
+    /** Delete text between 1-based positions in the active buffer. */
+    export function deleteRegion(start: number, end: number): void;
+    /** Return the current point position in the active buffer. */
+    export function point(): number;
+    /** Return the minimum accessible position in the active buffer. */
+    export function pointMin(): number;
+    /** Return the maximum accessible position in the active buffer. */
+    export function pointMax(): number;
+    /** Move point to `pos` in the active buffer. */
+    export function gotoChar(pos: number): number;
+    /** Return the name of the active buffer. */
+    export function name(): string;
   }
 
   export namespace command {
@@ -34,6 +65,25 @@ export declare namespace femacs {
     export function register(name: string, handler: (...args: unknown[]) => unknown): void;
     /** Invoke a registered command by name. */
     export function invoke(name: string, ...args: unknown[]): unknown;
+  }
+
+  export namespace hooks {
+    /** Attach a listener to an editor hook. */
+    export function add(hookName: string, handler: (...args: unknown[]) => unknown): void;
+    /** Detach a listener from an editor hook. */
+    export function remove(hookName: string, handler: (...args: unknown[]) => unknown): void;
+    /** Execute all listeners attached to an editor hook. */
+    export function run(hookName: string, ...args: unknown[]): void;
+  }
+
+  export namespace markers {
+    /** Create a buffer marker at `pos` or point. */
+    export function create(pos?: number): MarkerHandle;
+  }
+
+  export namespace overlays {
+    /** Create an overlay spanning `[start, end)`. */
+    export function create(start: number, end: number): OverlayHandle;
   }
 
   export namespace events {

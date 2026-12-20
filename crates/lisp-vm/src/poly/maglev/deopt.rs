@@ -1,10 +1,15 @@
 #![forbid(unsafe_code)]
-//! Exact deoptimization metadata and Tier 2 → Tier 0 frame reconstruction.
+//! Exact deoptimization metadata, Tier 2 → Tier 0 frame reconstruction,
+//! and deopt-storm circuit breaker.
 
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use super::super::bytecode::BytecodeProto;
 use super::super::interp::{InterpFrame, PolyHeap, PolyValue, resume_frame};
+
+/// After this many deopts on a single prototype, pin it to Sparkplug (avoid recompiling storm).
+pub const DEOPT_STORM_THRESHOLD: u32 = 5;
 
 /// Cause of a speculative Tier 2 deoptimization exit.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -14,6 +19,42 @@ pub enum DeoptReason {
     ShapeGuardFailed,
     Overflow,
     ExplicitBailout(String),
+}
+
+/// Circuit breaker preventing repeated Tier 2 recompilation on oscillating functions.
+#[derive(Clone, Debug, Default)]
+pub struct DeoptCircuitBreaker {
+    counts: HashMap<u64, u32>,
+    pinned_sparkplug: HashSet<u64>,
+    pub total_deopts: u64,
+}
+
+impl DeoptCircuitBreaker {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Record a deopt for `proto_id`. Returns `true` when the breaker trips.
+    pub fn record_deopt(&mut self, proto_id: u64) -> bool {
+        self.total_deopts = self.total_deopts.saturating_add(1);
+        let c = self.counts.entry(proto_id).or_insert(0);
+        *c = c.saturating_add(1);
+        if *c >= DEOPT_STORM_THRESHOLD {
+            self.pinned_sparkplug.insert(proto_id);
+            return true;
+        }
+        false
+    }
+
+    /// True if `proto_id` has tripped the deopt-storm circuit breaker.
+    #[inline]
+    pub fn is_pinned_sparkplug(&self, proto_id: u64) -> bool {
+        self.pinned_sparkplug.contains(&proto_id)
+    }
+
+    pub fn deopt_count(&self, proto_id: u64) -> u32 {
+        self.counts.get(&proto_id).copied().unwrap_or(0)
+    }
 }
 
 /// Captured interpreter state sufficient to resume accurately in Tier 0.

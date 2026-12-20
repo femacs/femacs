@@ -86,14 +86,18 @@ pub fn dispatch_proto(
 
     let invocations = heap.feedback_for(&proto).invocations;
 
-    // Tier 2: Maglev + Cranelift when hot and enabled.
-    if mode == EngineMode::PolyFull && invocations >= MAGLEV_THRESHOLD {
+    // Tier 2: Maglev + Cranelift when hot, enabled, and not pinned by deopt-storm breaker.
+    if mode == EngineMode::PolyFull
+        && invocations >= MAGLEV_THRESHOLD
+        && !maglev.circuit_breaker.is_pinned_sparkplug(proto.id)
+    {
         // Check watchpoint validity before entering Tier 2.
         let wp_broken = watchpoints
             .iter()
             .any(|&wp| heap.watchpoints.get(wp).is_some_and(|s| !s.is_valid()));
         if wp_broken {
             maglev.invalidate(proto.id);
+            maglev.circuit_breaker.record_deopt(proto.id);
             stats.deopts += 1;
             let deopt = DeoptFrameState {
                 proto: Arc::clone(&proto),

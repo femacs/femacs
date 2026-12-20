@@ -197,4 +197,49 @@ fn live_vm_poly_subrs_and_gc_hooks() {
         Value::String(s) => assert!(s.contains("\"mode\":\"poly_full\"")),
         other => panic!("expected stats json string, got {other:?}"),
     }
+
+    // Live FEmacs SDK bridge: insert/read buffer text & propagate Elisp errors across languages.
+    let _ = engine.eval("(poly-install-vm-bridge)").expect("install vm bridge");
+    let sdk_res = engine
+        .eval("(let ((b (get-buffer-create \" *sdk-test*\"))) (set-buffer b) (setq buffer-undo-list t) (poly-sdk-call \"femacs.buffer.insert\" \"hello-poly\") (poly-sdk-call \"femacs.buffer.text\"))")
+        .expect("live SDK buffer roundtrip");
+    assert_eq!(sdk_res, Value::String("hello-poly".to_string()));
+    let eval_elisp = engine
+        .eval("(poly-sdk-call \"femacs.evalElisp\" \"(+ 20 22)\")")
+        .expect("live SDK evalElisp");
+    assert_eq!(eval_elisp, Value::Int(42));
+}
+
+#[cfg(feature = "vm")]
+#[test]
+fn round2_loopback_http_fetch_zlib_and_js_node_imports() {
+    use lisp::platform_bridge::LispPlatformBridge;
+
+    // End-to-end offline loopback HTTP server <-> pure-Rust fetch() roundtrip.
+    let (url, handle) =
+        LispPlatformBridge::spawn_loopback_http_server("{\"ok\":true}".to_string(), "application/json".to_string())
+            .expect("spawn loopback");
+    let (status, headers, body) =
+        LispPlatformBridge::http_fetch_local(&url, "GET", "").expect("fetch loopback");
+    handle.join().unwrap().unwrap();
+    assert_eq!(status, 200);
+    assert_eq!(headers.get("content-type"), Some("application/json"));
+    assert_eq!(body, "{\"ok\":true}");
+
+    // Pure-Rust flate2 gzip/gunzip roundtrip (`node:zlib`).
+    let payload = b"femacs-polyglot-zlib-payload-0123456789";
+    let gz = LispPlatformBridge::gzip_bytes(payload).expect("gzip");
+    let raw = LispPlatformBridge::gunzip_bytes(&gz).expect("gunzip");
+    assert_eq!(raw.as_slice(), payload);
+
+    // Live `import ... from "node:path"` and `node:crypto` inside JS executed on Engine::minimal().
+    let mut engine = lisp::Engine::minimal().expect("boot minimal VM");
+    let path_out = engine
+        .eval_js("import { basename } from 'node:path'; basename('/a/b/c.ts');")
+        .expect("js import node:path");
+    assert_eq!(path_out, "\"c.ts\"");
+    let sha_out = engine
+        .eval_js("import { createHash } from 'node:crypto'; createHash('abc');")
+        .expect("js import node:crypto");
+    assert!(sha_out.contains("ba7816bf8f01cfea"));
 }

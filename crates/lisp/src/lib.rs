@@ -11,6 +11,8 @@ pub mod exec;
 pub mod module_loader;
 pub mod node_compat;
 mod os_ffi;
+#[cfg(feature = "vm")]
+pub mod platform_bridge;
 #[cfg(feature = "pkg")]
 pub mod pkg;
 pub mod rpc;

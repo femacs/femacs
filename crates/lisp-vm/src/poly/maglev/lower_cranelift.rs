@@ -10,6 +10,7 @@ use std::time::Instant;
 use crate::jit::mem::JitCodeSlab;
 
 use super::super::interp::PolyValue;
+use super::deopt::DeoptCircuitBreaker;
 use super::ir::{MaglevGraph, MaglevOp, NodeId};
 
 /// Native entry signature for compiled integer-fast-path Maglev functions.
@@ -33,6 +34,7 @@ pub struct MaglevCache {
     entries: HashMap<u64, CompiledMaglev>,
     pub total_compiles: u64,
     pub total_compile_nanos: u64,
+    pub circuit_breaker: DeoptCircuitBreaker,
 }
 
 impl Default for MaglevCache {
@@ -48,6 +50,7 @@ impl MaglevCache {
             entries: HashMap::new(),
             total_compiles: 0,
             total_compile_nanos: 0,
+            circuit_breaker: DeoptCircuitBreaker::new(),
         }
     }
 
@@ -119,20 +122,34 @@ impl MaglevCache {
         let mut fb_ctx = FunctionBuilderContext::new();
         {
             let mut fb = FunctionBuilder::new(&mut ctx.func, &mut fb_ctx);
-            let entry = fb.create_block();
+            let mut cl_blocks: HashMap<u32, cranelift_codegen::ir::Block> = HashMap::new();
+            for b in &graph.blocks {
+                cl_blocks.insert(b.id, fb.create_block());
+            }
+            let entry_id = graph.blocks.first().map(|b| b.id).unwrap_or(0);
+            let entry = *cl_blocks.get(&entry_id)?;
             fb.append_block_params_for_function_params(entry);
             fb.switch_to_block(entry);
-            fb.seal_block(entry);
-
             let params_ptr = fb.block_params(entry)[0];
             let mut vals: HashMap<NodeId, cranelift_codegen::ir::Value> = HashMap::new();
-            let mut returned = false;
 
-            for block in &graph.blocks {
+            for (bi, block) in graph.blocks.iter().enumerate() {
+                let cur_cl = *cl_blocks.get(&block.id)?;
+                if bi > 0 {
+                    fb.switch_to_block(cur_cl);
+                }
+                let mut terminated = false;
                 for node in &block.nodes {
+                    if terminated {
+                        break;
+                    }
                     match &node.op {
                         MaglevOp::ConstInt(n) => {
                             let v = fb.ins().iconst(types::I64, *n);
+                            vals.insert(node.id, v);
+                        }
+                        MaglevOp::ConstFloat(f) => {
+                            let v = fb.ins().iconst(types::I64, f.to_bits() as i64);
                             vals.insert(node.id, v);
                         }
                         MaglevOp::ConstBool(b) => {
@@ -158,6 +175,24 @@ impl MaglevCache {
                             let a = *vals.get(l)?;
                             let b = *vals.get(r)?;
                             vals.insert(node.id, fb.ins().imul(a, b));
+                        }
+                        MaglevOp::AddFloat(l, r) => {
+                            let a = fb.ins().bitcast(types::F64, MemFlags::new(), *vals.get(l)?);
+                            let b = fb.ins().bitcast(types::F64, MemFlags::new(), *vals.get(r)?);
+                            let s = fb.ins().fadd(a, b);
+                            vals.insert(node.id, fb.ins().bitcast(types::I64, MemFlags::new(), s));
+                        }
+                        MaglevOp::SubFloat(l, r) => {
+                            let a = fb.ins().bitcast(types::F64, MemFlags::new(), *vals.get(l)?);
+                            let b = fb.ins().bitcast(types::F64, MemFlags::new(), *vals.get(r)?);
+                            let s = fb.ins().fsub(a, b);
+                            vals.insert(node.id, fb.ins().bitcast(types::I64, MemFlags::new(), s));
+                        }
+                        MaglevOp::MulFloat(l, r) => {
+                            let a = fb.ins().bitcast(types::F64, MemFlags::new(), *vals.get(l)?);
+                            let b = fb.ins().bitcast(types::F64, MemFlags::new(), *vals.get(r)?);
+                            let s = fb.ins().fmul(a, b);
+                            vals.insert(node.id, fb.ins().bitcast(types::I64, MemFlags::new(), s));
                         }
                         MaglevOp::NegInt(s) => {
                             let a = *vals.get(s)?;
@@ -193,20 +228,38 @@ impl MaglevCache {
                             let c = fb.ins().icmp(IntCC::SignedGreaterThanOrEqual, a, b);
                             vals.insert(node.id, fb.ins().uextend(types::I64, c));
                         }
+                        MaglevOp::Jump(tgt) => {
+                            let tb = *cl_blocks.get(tgt)?;
+                            fb.ins().jump(tb, &[]);
+                            terminated = true;
+                        }
+                        MaglevOp::Branch { cond, then_bb, else_bb } => {
+                            let c = *vals.get(cond)?;
+                            let tb = *cl_blocks.get(then_bb)?;
+                            let eb = *cl_blocks.get(else_bb)?;
+                            fb.ins().brif(c, tb, &[], eb, &[]);
+                            terminated = true;
+                        }
                         MaglevOp::Return(src) => {
                             let v = *vals.get(src)?;
                             fb.ins().return_(&[v]);
-                            returned = true;
+                            terminated = true;
                         }
-                        MaglevOp::CheckSmi(_) | MaglevOp::GuardWatchpoint(_) | MaglevOp::Nop => {}
+                        MaglevOp::CheckSmi(_)
+                        | MaglevOp::CheckShape { .. }
+                        | MaglevOp::GuardWatchpoint(_)
+                        | MaglevOp::AllocObject { .. }
+                        | MaglevOp::StoreField { .. }
+                        | MaglevOp::Nop => {}
                         _ => return None,
                     }
                 }
+                if !terminated {
+                    let zero = fb.ins().iconst(types::I64, 0);
+                    fb.ins().return_(&[zero]);
+                }
             }
-            if !returned {
-                let zero = fb.ins().iconst(types::I64, 0);
-                fb.ins().return_(&[zero]);
-            }
+            fb.seal_all_blocks();
             fb.finalize();
         }
 

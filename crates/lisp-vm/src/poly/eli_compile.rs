@@ -953,7 +953,39 @@ impl CompilerState {
                 Ok(dst)
             }
             "raw-javascript" => {
-                // Keep raw-javascript strictly non-executing outside explicit poly_js compilation.
+                if let Some(EliLiteral::Str(src)) = node.value.as_ref() {
+                    #[cfg(feature = "poly_js")]
+                    {
+                        let inner_id = self.alloc_proto_id();
+                        let inner = super::js_compile::compile_js_source(
+                            inner_id,
+                            "<eli-raw-js>",
+                            src,
+                        )
+                        .map_err(|e| format!("raw-javascript compile error: {e}"))?;
+                        let proto_idx = self.builder.add_const(Constant::Proto(Arc::new(inner)));
+                        let callee = self.builder.alloc_reg();
+                        self.builder.emit(Op::MakeClosure {
+                            dst: callee,
+                            proto_idx,
+                            upvalues: Vec::new(),
+                        });
+                        let dst = self.builder.alloc_reg();
+                        let ic = self.builder.alloc_ic();
+                        self.builder.emit(Op::Call {
+                            dst,
+                            callee,
+                            arg_base: 0,
+                            argc: 0,
+                            ic,
+                        });
+                        return Ok(dst);
+                    }
+                    #[cfg(not(feature = "poly_js"))]
+                    {
+                        return Ok(self.compile_lit(Some(&EliLiteral::Str(src.clone()))));
+                    }
+                }
                 Ok(self.compile_lit(node.value.as_ref()))
             }
             unknown => Err(format!("unknown Eliscript IR node kind: {unknown}")),

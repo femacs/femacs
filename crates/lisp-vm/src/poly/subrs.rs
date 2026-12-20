@@ -315,6 +315,107 @@ DEFUN! ("poly-sdk-dts", Fpoly_sdk_dts, Spoly_sdk_dts, 0, 0, 0,
   rust_str_to_lisp (&dts)
 });
 
+struct LiveVmHostBridge;
+
+impl super::interp::PolyVmBridge for LiveVmHostBridge {
+    fn call_elisp(
+        &self,
+        _heap: &mut super::interp::PolyHeap,
+        name: &str,
+        args: &[PolyValue],
+    ) -> Result<PolyValue, String> {
+        // SAFETY: Called synchronously on the owning Lisp thread under the active VM lock.
+        unsafe {
+            let outcome = crate::nonlocal::catch_vm_nonlocal(|| {
+                let mut call_args = Vec::with_capacity(args.len() + 1);
+                call_args.push(intern_utf8_bytes(name.as_bytes()));
+                for a in args {
+                    call_args.push(poly_value_to_lisp(a));
+                }
+                Ffuncall(call_args.len() as ptrdiff_t, call_args.as_mut_ptr())
+            });
+            match outcome {
+                Ok(obj) => Ok(lisp_to_poly_simple(obj)),
+                Err(nonlocal) => Err(format!("ElispError: {nonlocal:?}")),
+            }
+        }
+    }
+
+    fn eval_elisp(
+        &self,
+        _heap: &mut super::interp::PolyHeap,
+        code: &str,
+    ) -> Result<PolyValue, String> {
+        // SAFETY: Called synchronously on the owning Lisp thread under the active VM lock.
+        unsafe {
+            let outcome = crate::nonlocal::catch_vm_nonlocal(|| {
+                let lstr = rust_str_to_lisp(code);
+                let parsed = crate::lread::Fread_from_string(lstr, Qnil(), Qnil());
+                let form = XCAR(parsed);
+                crate::eval::Feval(form, Qnil())
+            });
+            match outcome {
+                Ok(obj) => Ok(lisp_to_poly_simple(obj)),
+                Err(nonlocal) => Err(format!("ElispError: {nonlocal:?}")),
+            }
+        }
+    }
+}
+
+DEFUN! ("poly-install-vm-bridge", Fpoly_install_vm_bridge, Spoly_install_vm_bridge, 0, 0, 0,
+       doc: "Install the live VM host bridge backing `femacs.*` SDK calls on this isolate.",
+       (),
+       {
+  super::install_vm_bridge (Arc::new (LiveVmHostBridge));
+  Qt ()
+});
+
+DEFUN! ("poly-sdk-call", Fpoly_sdk_call, Spoly_sdk_call, 1, 2, 0,
+       doc: "Call a live `femacs.*` SDK endpoint (METHOD, optional SOURCE/ARG).",
+       (method: Lisp_Object, arg: Lisp_Object),
+       {
+  let name = match lisp_str_to_rust (method) {
+    Ok (s) => s,
+    Err (e) => signal_poly_error (e),
+  };
+  let arg_str = if STRINGP (arg) {
+    lisp_str_to_rust (arg).unwrap_or_default ()
+  } else {
+    String::new ()
+  };
+  let bridge = LiveVmHostBridge;
+  let res = match name.as_str () {
+    "femacs.version" => Ok (PolyValue::Str (PolyString::flat (super::femacs_sdk::sdk_version ()))),
+    "femacs.evalElisp" => with_poly_state (|s| super::interp::PolyVmBridge::eval_elisp (&bridge, &mut s.heap, &arg_str)),
+    "femacs.evalJs" => super::eval_js_active ("<sdk-eval-js>", &arg_str),
+    "femacs.evalEliscript" => super::eval_eli_ir_active ("<sdk-eval-eli>", &arg_str),
+    "femacs.buffer.insert" => with_poly_state (|s| {
+      super::interp::PolyVmBridge::call_elisp (&bridge, &mut s.heap, "insert", &[PolyValue::Str (PolyString::flat (arg_str.as_str ()))])
+    }),
+    "femacs.buffer.text" => with_poly_state (|s| {
+      super::interp::PolyVmBridge::call_elisp (&bridge, &mut s.heap, "buffer-string", &[])
+    }),
+    "femacs.buffer.point" => with_poly_state (|s| {
+      super::interp::PolyVmBridge::call_elisp (&bridge, &mut s.heap, "point", &[])
+    }),
+    "femacs.buffer.name" => with_poly_state (|s| {
+      super::interp::PolyVmBridge::call_elisp (&bridge, &mut s.heap, "buffer-name", &[])
+    }),
+    other => with_poly_state (|s| {
+      let args = if arg_str.is_empty () {
+        Vec::new ()
+      } else {
+        vec![PolyValue::Str (PolyString::flat (arg_str.as_str ()))]
+      };
+      super::interp::PolyVmBridge::call_elisp (&bridge, &mut s.heap, other, &args)
+    }),
+  };
+  match res {
+    Ok (v) => poly_value_to_lisp (&v),
+    Err (e) => signal_poly_error (&e),
+  }
+});
+
 /// Register all `poly-*` subrs inside `syms_of_vm_all()`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C-unwind" fn syms_of_poly() {
@@ -335,5 +436,7 @@ pub unsafe extern "C-unwind" fn syms_of_poly() {
         defsubr(Spoly_stats.as_mut_ptr());
         defsubr(Spoly_gc_collect.as_mut_ptr());
         defsubr(Spoly_sdk_dts.as_mut_ptr());
+        defsubr(Spoly_install_vm_bridge.as_mut_ptr());
+        defsubr(Spoly_sdk_call.as_mut_ptr());
     }
 }

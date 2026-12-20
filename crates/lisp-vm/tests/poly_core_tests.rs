@@ -142,7 +142,7 @@ fn poly_string_rope_slice_and_intern() {
     let s1 = interner.intern("shared-key");
     let s2 = interner.intern("shared-key");
     assert_eq!(s1, s2);
-    assert_eq!(s1.hash_u64(), s2.hash_u64());
+    assert_eq!(interner.hash_of(s1), interner.hash_of(s2));
     assert_eq!(interner.len(), 1);
 }
 
@@ -371,4 +371,249 @@ fn maglev_optimize_cranelift_deopt_and_engine_switch() {
     }
     assert!(stats.tier0_runs >= 1);
     assert!(stats.sparkplug_runs >= 1 || stats.maglev_runs >= 1);
+}
+
+#[test]
+fn round2_multirep_string_parity_and_lone_surrogates() {
+    use lisp_vm::poly::string::PolyString;
+    let ascii = PolyString::flat("hello world");
+    assert_eq!(ascii.repr_kind(), "ascii-1b");
+    assert_eq!(ascii.utf16_len(), 11);
+    assert_eq!(ascii.char_len(), 11);
+
+    let utf8 = PolyString::flat("你好🌍");
+    assert_eq!(utf8.utf16_len(), 4);
+    assert_eq!(utf8.char_len(), 3);
+    assert_eq!(utf8.code_point_at(2), Some(0x1F30D));
+
+    let lone = PolyString::from_utf16_units(vec![b'a' as u16, 0xD800, 0x0000, b'z' as u16]);
+    assert_eq!(lone.repr_kind(), "utf16");
+    assert!(lone.has_lone_surrogates());
+    assert_eq!(lone.utf16_len(), 4);
+    assert_eq!(lone.char_code_at(1), Some(0xD800));
+    assert_eq!(lone.char_code_at(2), Some(0x0000));
+
+    let big_l = PolyString::flat("abcdefghijklmnopqrstuvwxyz");
+    let big_r = PolyString::flat("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ");
+    let rope = PolyString::concat(&big_l, &big_r);
+    let flat_expected = PolyString::flat("abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ");
+    assert_eq!(rope, flat_expected);
+    assert_eq!(rope.stable_hash(), flat_expected.stable_hash());
+    let sliced = rope.utf16_slice(26, Some(36));
+    assert_eq!(sliced, PolyString::flat("0123456789"));
+    assert_eq!(sliced.stable_hash(), PolyString::flat("0123456789").stable_hash());
+    assert_eq!(PolyString::flat("a-b-c").split_by(&PolyString::flat("-"), None).len(), 3);
+    assert_eq!(PolyString::flat("7").pad_start(4, &PolyString::flat("0")), PolyString::flat("0007"));
+}
+
+#[test]
+fn round2_persistent_set_avl_subvec_record_protocol() {
+    use lisp_vm::poly::collections::{
+        AvlOrderedMap, AvlOrderedSet, PersistentSet, PersistentSubVec, PersistentVec, PolyRecord,
+        ProtocolRegistry,
+    };
+    let base = PersistentVec::from_iter_items(0..1000i64);
+    let sub = PersistentSubVec::new(base.clone(), 200, 350).unwrap();
+    assert_eq!(sub.len(), 150);
+    assert_eq!(sub.get(0), Some(&200));
+    let sub2 = sub.subvec(10, 20).unwrap();
+    assert_eq!(sub2.len(), 10);
+    assert_eq!(sub2.get(0), Some(&210));
+    assert_eq!(base.len(), 1000);
+
+    let a = PersistentSet::from_iter_items(vec!["x", "y", "z"]);
+    let b = PersistentSet::from_iter_items(vec!["y", "z", "w"]);
+    assert_eq!(a.union(&b).len(), 4);
+    assert_eq!(a.intersection(&b).len(), 2);
+    assert_eq!(a.difference(&b).to_vec(), vec!["x"]);
+    assert!(!a.is_subset(&b));
+
+    let mut m = AvlOrderedMap::new();
+    for i in 0..5000i64 {
+        m = m.insert(i, i * 10);
+    }
+    assert_eq!(m.len(), 5000);
+    assert!(m.height() <= 18);
+    assert_eq!(m.min(), Some((&0, &0)));
+    assert_eq!(m.max(), Some((&4999, &49990)));
+    assert_eq!(m.range(&100, &109).len(), 10);
+    let m2 = m.remove(&100);
+    assert_eq!(m2.len(), 4999);
+    assert_eq!(m.len(), 5000);
+
+    let os = (0..100i64).rev().fold(AvlOrderedSet::new(), |acc, x| acc.insert(x));
+    assert_eq!(os.min(), Some(&0));
+    assert_eq!(os.max(), Some(&99));
+
+    let r = PolyRecord::new("Point", vec!["x".into(), "y".into()], vec![10i64, 20]);
+    let r2 = r.assoc("x", 99).assoc("z", 7);
+    assert_eq!(r.get("x"), Some(&10));
+    assert_eq!(r2.get("x"), Some(&99));
+    assert_eq!(r2.get("z"), Some(&7));
+    let mut reg = ProtocolRegistry::new();
+    reg.define_protocol("Show", vec!["show".into()]);
+    reg.extend_type("Show", "Point", "show", "point-show");
+    assert_eq!(reg.resolve("Show", "show", "Point"), Some(&"point-show"));
+}
+
+#[test]
+fn round2_elc_watched_transpilation_and_watchpoint_hub() {
+    use lisp_vm::poly::elc_transpile::{elc_op, transpile_elc_watched};
+    use lisp_vm::poly::watchpoint::{
+        bytecode_version, notify_bytecode_mutation, notify_symbol_fn_ptr, symbol_fn_version,
+        watch_symbol_fn_ptr,
+    };
+
+    let code = [
+        elc_op::CONSTANT,
+        elc_op::CONSTANT + 1,
+        elc_op::CONS,
+        elc_op::CAR,
+        elc_op::ADD1,
+        elc_op::RETURN,
+    ];
+    let consts = [Constant::Int(41), Constant::Nil];
+    let t = transpile_elc_watched(777, "watched_elc", 0, &code, &consts).unwrap();
+    let mut heap = PolyHeap::new();
+    let out = execute_proto(&mut heap, Arc::new(t.proto), &[]).unwrap();
+    assert!(out.strict_eq(&PolyValue::Int(42)));
+
+    notify_bytecode_mutation(777);
+    assert!(bytecode_version(777) > t.initial_mutation_version);
+
+    let fake_sym_ptr = 0xDEAF_BEEFusize;
+    let v0 = watch_symbol_fn_ptr(fake_sym_ptr);
+    notify_symbol_fn_ptr(fake_sym_ptr);
+    assert!(symbol_fn_version(fake_sym_ptr) > v0);
+}
+
+#[test]
+fn round2_sparkplug_polyglot_assisted_and_compile_latency() {
+    let mut b = BytecodeBuilder::new(888, "poly_loop", FrontendLang::JavaScript, 1);
+    let sum = b.alloc_reg();
+    let zero = b.add_const(Constant::Int(0));
+    b.emit(Op::LoadConst { dst: sum, idx: zero });
+    let loop_pc = b.emit(Op::LoopHeader { backedge_ic: 0 });
+    let one = b.alloc_reg();
+    let one_c = b.add_const(Constant::Int(1));
+    b.emit(Op::LoadConst { dst: one, idx: one_c });
+    b.emit(Op::Add { dst: sum, lhs: sum, rhs: one, ic: 0 });
+    b.emit(Op::Sub { dst: 0, lhs: 0, rhs: one, ic: 1 });
+    let cond = b.alloc_reg();
+    let z2 = b.alloc_reg();
+    b.emit(Op::LoadConst { dst: z2, idx: zero });
+    b.emit(Op::Gt { dst: cond, lhs: 0, rhs: z2 });
+    b.emit(Op::JumpIfTrue { cond, target: loop_pc });
+    b.emit(Op::Return { src: sum });
+    let proto = Arc::new(b.finish());
+
+    let mut cache = SparkplugCache::new();
+    let compiled = cache.compile(&proto).expect("sparkplug compile");
+    let compile_us = compiled.compile_nanos as f64 / 1000.0;
+    println!("SPARKPLUG_COMPILE_US={compile_us:.2}");
+    let mut heap = PolyHeap::new();
+    let res = cache
+        .execute_polyglot(&mut heap, Arc::clone(&proto), &[PolyValue::Int(100)], None)
+        .unwrap();
+    assert!(res.strict_eq(&PolyValue::Int(100)));
+}
+
+#[test]
+fn round2_contiguous_nursery_evacuation_and_p99_gc_stats() {
+    use lisp_vm::poly::gc::scavenger::{CELL_HEADER_SIZE, NurseryArena};
+    let mut arena = NurseryArena::new(4096);
+    let off0 = arena.bump_alloc(36, 0, 0, b"alpha").unwrap();
+    assert_eq!(off0, 0);
+    let off1 = arena.bump_alloc(36, 0, 0, b"beta-payload").unwrap();
+    assert!(off1 >= CELL_HEADER_SIZE + 8);
+    assert!(off1 % 8 == 0);
+
+    let mut free_ptr = 0usize;
+    let new0 = arena.evacuate_cell(off0, &mut free_ptr).unwrap();
+    assert_eq!(new0, 0);
+    assert_eq!(arena.forwarding_target(off0), Some(new0));
+    assert_eq!(arena.evacuate_cell(off0, &mut free_ptr), Some(new0));
+    arena.flip(free_ptr);
+
+    let mut gc = PolyGcState::new();
+    gc.nursery_limit = 256;
+    let scope = gc.handles.enter_scope();
+    let root = gc.alloc(36, Vec::new(), b"persistent".to_vec());
+    let rh = gc.handles.create_local(root);
+    for i in 0..4000u32 {
+        let _ = gc.alloc(36, Vec::new(), i.to_le_bytes().to_vec());
+    }
+    gc.full_major_gc();
+    let survived = gc.handles.read_local(rh).unwrap();
+    assert!(gc.objects.contains_key(&survived.0));
+    let minor_p99 = gc.stats.p99_minor_us();
+    let major_p99 = gc.stats.p99_major_slice_us();
+    println!("GC_MINOR_P99_US={minor_p99} GC_MAJOR_SLICE_P99_US={major_p99} MINOR_CYCLES={}", gc.stats.minor_collections);
+    assert!(gc.stats.minor_collections >= 8);
+    assert!(minor_p99 < 50_000);
+    let _ = scope;
+    gc.handles.exit_scope();
+}
+
+#[test]
+fn round2_million_slot_pvec_and_4core_nogil_zero_copy() {
+    use lisp_vm::poly::collections::PersistentVec;
+    let big = PersistentVec::from_iter_items(0..1_000_000i64);
+    assert_eq!(big.len(), 1_000_000);
+    assert_eq!(big.get(0), Some(&0));
+    assert_eq!(big.get(999_999), Some(&999_999));
+
+    let shared = Arc::new(SharedImmutableSpace::new());
+    shared.publish_i64_vec("big", big);
+    let mut handles = Vec::new();
+    for _ in 0..4 {
+        let s = Arc::clone(&shared);
+        handles.push(std::thread::spawn(move || {
+            let v = s.get_i64_vec("big").unwrap();
+            let mut sum = 0i64;
+            for i in (0..v.len()).step_by(100) {
+                sum += *v.get(i).unwrap();
+            }
+            sum
+        }));
+    }
+    let expected = handles.pop().unwrap().join().unwrap();
+    for h in handles {
+        assert_eq!(h.join().unwrap(), expected);
+    }
+    assert_eq!(shared.copy_bytes(), 0);
+    assert!(shared.zero_copy_hits() >= 4);
+    println!("NOGIL_4CORE_ZERO_COPY_BYTES={} HITS={}", shared.copy_bytes(), shared.zero_copy_hits());
+}
+
+#[test]
+fn round2_maglev_5pass_and_deopt_circuit_breaker() {
+    use lisp_vm::poly::maglev::deopt::{DEOPT_STORM_THRESHOLD, DeoptCircuitBreaker};
+    use lisp_vm::poly::maglev::ir::{MaglevGraph, MaglevOp};
+    use lisp_vm::poly::maglev::optimize::optimize_graph;
+    use lisp_vm::poly::watchpoint::WatchpointId;
+
+    let mut g = MaglevGraph::new(42, 1);
+    let wp = WatchpointId(3);
+    g.push_node(0, 0, MaglevOp::GuardWatchpoint(wp));
+    let obj = g.push_node(0, 1, MaglevOp::AllocObject { shape_id: ShapeId::EMPTY });
+    let c40 = g.push_node(0, 2, MaglevOp::ConstInt(40));
+    let c2 = g.push_node(0, 3, MaglevOp::ConstInt(2));
+    let sum = g.push_node(0, 4, MaglevOp::AddInt(c40, c2));
+    g.push_node(0, 5, MaglevOp::StoreField { obj, slot: 0, val: sum });
+    let loaded = g.push_node(0, 6, MaglevOp::LoadField { obj, slot: 0 });
+    g.push_node(0, 7, MaglevOp::Return(loaded));
+
+    let stats = optimize_graph(&mut g);
+    assert!(stats.folded_constants >= 1);
+    assert!(stats.elided_watchpoint_guards >= 1);
+    assert!(stats.scalar_replaced_allocs >= 1);
+    assert!(g.watchpoints.contains(&wp));
+
+    let mut cb = DeoptCircuitBreaker::new();
+    for i in 1..DEOPT_STORM_THRESHOLD {
+        assert!(!cb.record_deopt(42), "trip too early at {i}");
+    }
+    assert!(cb.record_deopt(42));
+    assert!(cb.is_pinned_sparkplug(42));
 }

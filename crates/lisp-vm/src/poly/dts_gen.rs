@@ -12,6 +12,15 @@ pub fn generate_femacs_dts() -> String {
     out.push_str("  readonly id: number;\n");
     out.push_str("  readonly name: string;\n");
     out.push_str("}\n\n");
+    out.push_str("export interface MarkerHandle {\n");
+    out.push_str("  readonly id: number;\n");
+    out.push_str("  readonly pos: number;\n");
+    out.push_str("}\n\n");
+    out.push_str("export interface OverlayHandle {\n");
+    out.push_str("  readonly id: number;\n");
+    out.push_str("  readonly start: number;\n");
+    out.push_str("  readonly end: number;\n");
+    out.push_str("}\n\n");
     out.push_str("export interface Disposable {\n");
     out.push_str("  dispose(): void;\n");
     out.push_str("}\n\n");
@@ -23,7 +32,7 @@ pub fn generate_femacs_dts() -> String {
             m.name, m.params_ts, m.return_ts
         ));
     }
-    for sub in ["buffer", "command", "events"] {
+    for sub in ["buffer", "command", "hooks", "markers", "overlays", "events"] {
         let full = format!("femacs.{sub}");
         out.push_str(&format!("\n  export namespace {sub} {{\n"));
         for m in SDK_METHODS.iter().filter(|m| m.namespace == full) {

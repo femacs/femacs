@@ -1070,3 +1070,678 @@ impl<V: Clone> ProtoTable<V> {
         self.version
     }
 }
+
+// ============================================================================
+// O(1) SubVec slice view & Metadata wrapper (IMeta / IWithMeta)
+// ============================================================================
+
+/// O(1) sliced view over a [`PersistentVec`], preserving structural sharing.
+#[derive(Clone, Debug)]
+pub struct PersistentSubVec<V> {
+    base: PersistentVec<V>,
+    start: usize,
+    end: usize,
+}
+
+impl<V: Clone> PersistentSubVec<V> {
+    pub fn new(base: PersistentVec<V>, start: usize, end: usize) -> Result<Self, &'static str> {
+        if start > end || end > base.len() {
+            return Err("subvec range out of bounds");
+        }
+        Ok(Self { base, start, end })
+    }
+
+    #[inline]
+    pub fn len(&self) -> usize {
+        self.end.saturating_sub(self.start)
+    }
+
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.start >= self.end
+    }
+
+    pub fn get(&self, index: usize) -> Option<&V> {
+        let abs = self.start.checked_add(index)?;
+        if abs >= self.end {
+            return None;
+        }
+        self.base.get(abs)
+    }
+
+    /// Further slice in O(1) without flattening.
+    pub fn subvec(&self, start: usize, end: usize) -> Result<Self, &'static str> {
+        let len = self.len();
+        if start > end || end > len {
+            return Err("subvec range out of bounds");
+        }
+        Ok(Self {
+            base: self.base.clone(),
+            start: self.start + start,
+            end: self.start + end,
+        })
+    }
+
+    pub fn to_vec(&self) -> Vec<V> {
+        let mut out = Vec::with_capacity(self.len());
+        for i in self.start..self.end {
+            if let Some(v) = self.base.get(i) {
+                out.push(v.clone());
+            }
+        }
+        out
+    }
+
+    pub fn materialize(&self) -> PersistentVec<V> {
+        PersistentVec::from_iter_items(self.to_vec())
+    }
+}
+
+/// Optional metadata attachment implementing Eliscript `IMeta` / `IWithMeta`.
+#[derive(Clone, Debug)]
+pub struct MetaCarrier<T, M> {
+    pub value: T,
+    pub meta: Option<Arc<M>>,
+}
+
+impl<T: Clone, M: Clone> MetaCarrier<T, M> {
+    pub fn new(value: T) -> Self {
+        Self { value, meta: None }
+    }
+
+    pub fn with_meta(&self, meta: M) -> Self {
+        Self {
+            value: self.value.clone(),
+            meta: Some(Arc::new(meta)),
+        }
+    }
+
+    pub fn meta(&self) -> Option<&M> {
+        self.meta.as_deref()
+    }
+}
+
+// ============================================================================
+// PersistentSet (HAMT-backed immutable set algebra)
+// ============================================================================
+
+/// Immutable structural-sharing hash set backed by [`PersistentHamt`].
+#[derive(Clone, Debug)]
+pub struct PersistentSet<K> {
+    inner: PersistentHamt<K, ()>,
+}
+
+impl<K: Clone + Eq + Hash> Default for PersistentSet<K> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<K: Clone + Eq + Hash> PersistentSet<K> {
+    pub fn new() -> Self {
+        Self {
+            inner: PersistentHamt::new(),
+        }
+    }
+
+    pub fn from_iter_items(iter: impl IntoIterator<Item = K>) -> Self {
+        let mut tr = TransientHamt::new();
+        for item in iter {
+            let _ = tr.insert(item, ());
+        }
+        Self {
+            inner: tr.persistent(),
+        }
+    }
+
+    #[inline]
+    pub fn len(&self) -> usize {
+        self.inner.len()
+    }
+
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.inner.is_empty()
+    }
+
+    pub fn contains(&self, key: &K) -> bool {
+        self.inner.get(key).is_some()
+    }
+
+    pub fn conj(&self, key: K) -> Self {
+        Self {
+            inner: self.inner.insert(key, ()),
+        }
+    }
+
+    pub fn disj(&self, key: &K) -> Self {
+        Self {
+            inner: self.inner.remove(key),
+        }
+    }
+
+    pub fn union(&self, other: &Self) -> Self {
+        let mut out = self.inner.clone();
+        for (k, _) in other.inner.entries() {
+            out = out.insert(k.clone(), ());
+        }
+        Self { inner: out }
+    }
+
+    pub fn intersection(&self, other: &Self) -> Self {
+        let mut tr = TransientHamt::new();
+        for (k, _) in self.inner.entries() {
+            if other.contains(&k) {
+                let _ = tr.insert(k, ());
+            }
+        }
+        Self {
+            inner: tr.persistent(),
+        }
+    }
+
+    pub fn difference(&self, other: &Self) -> Self {
+        let mut tr = TransientHamt::new();
+        for (k, _) in self.inner.entries() {
+            if !other.contains(&k) {
+                let _ = tr.insert(k, ());
+            }
+        }
+        Self {
+            inner: tr.persistent(),
+        }
+    }
+
+    pub fn is_subset(&self, other: &Self) -> bool {
+        self.inner.entries().iter().all(|(k, _)| other.contains(k))
+    }
+
+    pub fn to_vec(&self) -> Vec<K> {
+        self.inner.entries().into_iter().map(|(k, _)| k).collect()
+    }
+}
+
+impl<K: Clone + Eq + Hash> PartialEq for PersistentSet<K> {
+    fn eq(&self, other: &Self) -> bool {
+        self.len() == other.len() && self.is_subset(other)
+    }
+}
+
+impl<K: Clone + Eq + Hash> Eq for PersistentSet<K> {}
+
+// ============================================================================
+// Persistent Path-Copying Self-Balancing AVL OrderedMap & OrderedSet
+// ============================================================================
+
+#[derive(Clone, Debug)]
+struct AvlNode<K, V> {
+    key: K,
+    value: V,
+    height: i32,
+    left: Option<Arc<AvlNode<K, V>>>,
+    right: Option<Arc<AvlNode<K, V>>>,
+}
+
+impl<K: Clone + Ord, V: Clone> AvlNode<K, V> {
+    fn height_of(node: &Option<Arc<Self>>) -> i32 {
+        node.as_ref().map(|n| n.height).unwrap_or(0)
+    }
+
+    fn make(
+        key: K,
+        value: V,
+        left: Option<Arc<Self>>,
+        right: Option<Arc<Self>>,
+    ) -> Arc<Self> {
+        let height = 1 + Self::height_of(&left).max(Self::height_of(&right));
+        Arc::new(Self {
+            key,
+            value,
+            height,
+            left,
+            right,
+        })
+    }
+
+    fn balance_factor(&self) -> i32 {
+        Self::height_of(&self.left) - Self::height_of(&self.right)
+    }
+
+    fn rotate_right(y: Arc<Self>) -> Arc<Self> {
+        let x = y.left.as_ref().expect("rotate_right requires left child").clone();
+        let t2 = x.right.clone();
+        let new_y = Self::make(y.key.clone(), y.value.clone(), t2, y.right.clone());
+        Self::make(x.key.clone(), x.value.clone(), x.left.clone(), Some(new_y))
+    }
+
+    fn rotate_left(x: Arc<Self>) -> Arc<Self> {
+        let y = x.right.as_ref().expect("rotate_left requires right child").clone();
+        let t2 = y.left.clone();
+        let new_x = Self::make(x.key.clone(), x.value.clone(), x.left.clone(), t2);
+        Self::make(y.key.clone(), y.value.clone(), Some(new_x), y.right.clone())
+    }
+
+    fn rebalance(node: Arc<Self>) -> Arc<Self> {
+        let bf = node.balance_factor();
+        if bf > 1 {
+            let left = node.left.as_ref().unwrap().clone();
+            if left.balance_factor() < 0 {
+                let rot_left = Self::rotate_left(left);
+                let rebuilt = Self::make(
+                    node.key.clone(),
+                    node.value.clone(),
+                    Some(rot_left),
+                    node.right.clone(),
+                );
+                return Self::rotate_right(rebuilt);
+            }
+            return Self::rotate_right(node);
+        }
+        if bf < -1 {
+            let right = node.right.as_ref().unwrap().clone();
+            if right.balance_factor() > 0 {
+                let rot_right = Self::rotate_right(right);
+                let rebuilt = Self::make(
+                    node.key.clone(),
+                    node.value.clone(),
+                    node.left.clone(),
+                    Some(rot_right),
+                );
+                return Self::rotate_left(rebuilt);
+            }
+            return Self::rotate_left(node);
+        }
+        node
+    }
+
+    fn insert_node(node: &Option<Arc<Self>>, key: K, value: V) -> (Arc<Self>, bool) {
+        match node {
+            None => (Self::make(key, value, None, None), true),
+            Some(cur) => match key.cmp(&cur.key) {
+                std::cmp::Ordering::Less => {
+                    let (new_left, inserted) = Self::insert_node(&cur.left, key, value);
+                    let rebuilt = Self::make(
+                        cur.key.clone(),
+                        cur.value.clone(),
+                        Some(new_left),
+                        cur.right.clone(),
+                    );
+                    (Self::rebalance(rebuilt), inserted)
+                }
+                std::cmp::Ordering::Greater => {
+                    let (new_right, inserted) = Self::insert_node(&cur.right, key, value);
+                    let rebuilt = Self::make(
+                        cur.key.clone(),
+                        cur.value.clone(),
+                        cur.left.clone(),
+                        Some(new_right),
+                    );
+                    (Self::rebalance(rebuilt), inserted)
+                }
+                std::cmp::Ordering::Equal => (
+                    Self::make(key, value, cur.left.clone(), cur.right.clone()),
+                    false,
+                ),
+            },
+        }
+    }
+
+    fn min_entry(node: &Arc<Self>) -> (&K, &V) {
+        let mut cur = node;
+        while let Some(ref left) = cur.left {
+            cur = left;
+        }
+        (&cur.key, &cur.value)
+    }
+
+    fn max_entry(node: &Arc<Self>) -> (&K, &V) {
+        let mut cur = node;
+        while let Some(ref right) = cur.right {
+            cur = right;
+        }
+        (&cur.key, &cur.value)
+    }
+
+    fn remove_node(node: &Option<Arc<Self>>, key: &K) -> (Option<Arc<Self>>, bool) {
+        let Some(cur) = node else {
+            return (None, false);
+        };
+        match key.cmp(&cur.key) {
+            std::cmp::Ordering::Less => {
+                let (new_left, removed) = Self::remove_node(&cur.left, key);
+                if !removed {
+                    return (Some(Arc::clone(cur)), false);
+                }
+                let rebuilt = Self::make(
+                    cur.key.clone(),
+                    cur.value.clone(),
+                    new_left,
+                    cur.right.clone(),
+                );
+                (Some(Self::rebalance(rebuilt)), true)
+            }
+            std::cmp::Ordering::Greater => {
+                let (new_right, removed) = Self::remove_node(&cur.right, key);
+                if !removed {
+                    return (Some(Arc::clone(cur)), false);
+                }
+                let rebuilt = Self::make(
+                    cur.key.clone(),
+                    cur.value.clone(),
+                    cur.left.clone(),
+                    new_right,
+                );
+                (Some(Self::rebalance(rebuilt)), true)
+            }
+            std::cmp::Ordering::Equal => match (&cur.left, &cur.right) {
+                (None, None) => (None, true),
+                (Some(l), None) => (Some(Arc::clone(l)), true),
+                (None, Some(r)) => (Some(Arc::clone(r)), true),
+                (Some(l), Some(r)) => {
+                    let (succ_k, succ_v) = Self::min_entry(r);
+                    let succ_k = succ_k.clone();
+                    let succ_v = succ_v.clone();
+                    let (new_right, _) = Self::remove_node(&Some(Arc::clone(r)), &succ_k);
+                    let rebuilt = Self::make(succ_k, succ_v, Some(Arc::clone(l)), new_right);
+                    (Some(Self::rebalance(rebuilt)), true)
+                }
+            },
+        }
+    }
+
+    fn collect_inorder(node: &Option<Arc<Self>>, out: &mut Vec<(K, V)>) {
+        if let Some(n) = node {
+            Self::collect_inorder(&n.left, out);
+            out.push((n.key.clone(), n.value.clone()));
+            Self::collect_inorder(&n.right, out);
+        }
+    }
+
+    fn collect_range(node: &Option<Arc<Self>>, lo: &K, hi: &K, out: &mut Vec<(K, V)>) {
+        if let Some(n) = node {
+            if &n.key > lo {
+                Self::collect_range(&n.left, lo, hi, out);
+            }
+            if &n.key >= lo && &n.key <= hi {
+                out.push((n.key.clone(), n.value.clone()));
+            }
+            if &n.key < hi {
+                Self::collect_range(&n.right, lo, hi, out);
+            }
+        }
+    }
+}
+
+/// Persistent self-balancing AVL ordered map with O(log n) updates and range queries.
+#[derive(Clone, Debug)]
+pub struct AvlOrderedMap<K, V> {
+    root: Option<Arc<AvlNode<K, V>>>,
+    len: usize,
+}
+
+impl<K: Clone + Ord, V: Clone> Default for AvlOrderedMap<K, V> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<K: Clone + Ord, V: Clone> AvlOrderedMap<K, V> {
+    pub fn new() -> Self {
+        Self { root: None, len: 0 }
+    }
+
+    #[inline]
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    pub fn height(&self) -> i32 {
+        AvlNode::height_of(&self.root)
+    }
+
+    pub fn get(&self, key: &K) -> Option<&V> {
+        let mut cur = self.root.as_ref();
+        while let Some(node) = cur {
+            match key.cmp(&node.key) {
+                std::cmp::Ordering::Less => cur = node.left.as_ref(),
+                std::cmp::Ordering::Greater => cur = node.right.as_ref(),
+                std::cmp::Ordering::Equal => return Some(&node.value),
+            }
+        }
+        None
+    }
+
+    pub fn contains_key(&self, key: &K) -> bool {
+        self.get(key).is_some()
+    }
+
+    pub fn insert(&self, key: K, value: V) -> Self {
+        let (new_root, inserted) = AvlNode::insert_node(&self.root, key, value);
+        Self {
+            root: Some(new_root),
+            len: self.len + usize::from(inserted),
+        }
+    }
+
+    pub fn remove(&self, key: &K) -> Self {
+        let (new_root, removed) = AvlNode::remove_node(&self.root, key);
+        Self {
+            root: new_root,
+            len: self.len.saturating_sub(usize::from(removed)),
+        }
+    }
+
+    pub fn min(&self) -> Option<(&K, &V)> {
+        self.root.as_ref().map(AvlNode::min_entry)
+    }
+
+    pub fn max(&self) -> Option<(&K, &V)> {
+        self.root.as_ref().map(AvlNode::max_entry)
+    }
+
+    pub fn entries(&self) -> Vec<(K, V)> {
+        let mut out = Vec::with_capacity(self.len);
+        AvlNode::collect_inorder(&self.root, &mut out);
+        out
+    }
+
+    /// Return all entries with `lo <= key <= hi` in sorted order.
+    pub fn range(&self, lo: &K, hi: &K) -> Vec<(K, V)> {
+        let mut out = Vec::new();
+        if lo <= hi {
+            AvlNode::collect_range(&self.root, lo, hi, &mut out);
+        }
+        out
+    }
+}
+
+/// Persistent self-balancing AVL ordered set backed by [`AvlOrderedMap`].
+#[derive(Clone, Debug)]
+pub struct AvlOrderedSet<K> {
+    inner: AvlOrderedMap<K, ()>,
+}
+
+impl<K: Clone + Ord> Default for AvlOrderedSet<K> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<K: Clone + Ord> AvlOrderedSet<K> {
+    pub fn new() -> Self {
+        Self {
+            inner: AvlOrderedMap::new(),
+        }
+    }
+
+    #[inline]
+    pub fn len(&self) -> usize {
+        self.inner.len()
+    }
+
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.inner.is_empty()
+    }
+
+    pub fn contains(&self, key: &K) -> bool {
+        self.inner.contains_key(key)
+    }
+
+    pub fn insert(&self, key: K) -> Self {
+        Self {
+            inner: self.inner.insert(key, ()),
+        }
+    }
+
+    pub fn remove(&self, key: &K) -> Self {
+        Self {
+            inner: self.inner.remove(key),
+        }
+    }
+
+    pub fn min(&self) -> Option<&K> {
+        self.inner.min().map(|(k, _)| k)
+    }
+
+    pub fn max(&self) -> Option<&K> {
+        self.inner.max().map(|(k, _)| k)
+    }
+
+    pub fn to_vec(&self) -> Vec<K> {
+        self.inner.entries().into_iter().map(|(k, _)| k).collect()
+    }
+
+    pub fn range(&self, lo: &K, hi: &K) -> Vec<K> {
+        self.inner
+            .range(lo, hi)
+            .into_iter()
+            .map(|(k, _)| k)
+            .collect()
+    }
+}
+
+// ============================================================================
+// PolyRecord (defrecord / deftype) & ProtocolRegistry (defprotocol / extend-type)
+// ============================================================================
+
+/// Immutable record instance with O(1) indexed base fields, overflow map, and metadata.
+#[derive(Clone, Debug)]
+pub struct PolyRecord<V> {
+    pub type_name: Arc<str>,
+    pub field_names: Arc<[Arc<str>]>,
+    pub fields: Vec<V>,
+    pub extra: PersistentHamt<String, V>,
+    pub meta: Option<Arc<PersistentHamt<String, V>>>,
+}
+
+impl<V: Clone> PolyRecord<V> {
+    pub fn new(type_name: impl Into<Arc<str>>, field_names: Vec<String>, fields: Vec<V>) -> Self {
+        let names: Vec<Arc<str>> = field_names.into_iter().map(Arc::from).collect();
+        Self {
+            type_name: type_name.into(),
+            field_names: Arc::from(names),
+            fields,
+            extra: PersistentHamt::new(),
+            meta: None,
+        }
+    }
+
+    pub fn get(&self, key: &str) -> Option<&V> {
+        if let Some(idx) = self.field_names.iter().position(|n| n.as_ref() == key) {
+            return self.fields.get(idx);
+        }
+        self.extra.get(&key.to_string())
+    }
+
+    pub fn assoc(&self, key: impl Into<String>, val: V) -> Self {
+        let k = key.into();
+        if let Some(idx) = self.field_names.iter().position(|n| n.as_ref() == k.as_str()) {
+            let mut next_fields = self.fields.clone();
+            if idx < next_fields.len() {
+                next_fields[idx] = val;
+            }
+            return Self {
+                type_name: Arc::clone(&self.type_name),
+                field_names: Arc::clone(&self.field_names),
+                fields: next_fields,
+                extra: self.extra.clone(),
+                meta: self.meta.clone(),
+            };
+        }
+        Self {
+            type_name: Arc::clone(&self.type_name),
+            field_names: Arc::clone(&self.field_names),
+            fields: self.fields.clone(),
+            extra: self.extra.insert(k, val),
+            meta: self.meta.clone(),
+        }
+    }
+
+    pub fn with_meta(&self, meta: PersistentHamt<String, V>) -> Self {
+        Self {
+            type_name: Arc::clone(&self.type_name),
+            field_names: Arc::clone(&self.field_names),
+            fields: self.fields.clone(),
+            extra: self.extra.clone(),
+            meta: Some(Arc::new(meta)),
+        }
+    }
+}
+
+/// Polymorphic protocol registry (`defprotocol` / `extend-type` / `reify`).
+#[derive(Clone, Debug, Default)]
+pub struct ProtocolRegistry<V> {
+    protocols: HashMap<String, Vec<String>>,
+    /// `(protocol_name, method_name, type_name) -> implementation`
+    impls: HashMap<(String, String, String), V>,
+    version: u64,
+}
+
+impl<V: Clone> ProtocolRegistry<V> {
+    pub fn new() -> Self {
+        Self {
+            protocols: HashMap::new(),
+            impls: HashMap::new(),
+            version: 1,
+        }
+    }
+
+    pub fn define_protocol(&mut self, name: impl Into<String>, methods: Vec<String>) {
+        self.protocols.insert(name.into(), methods);
+        self.version = self.version.wrapping_add(1);
+    }
+
+    pub fn extend_type(
+        &mut self,
+        protocol: impl Into<String>,
+        type_name: impl Into<String>,
+        method: impl Into<String>,
+        implementation: V,
+    ) {
+        self.impls
+            .insert((protocol.into(), method.into(), type_name.into()), implementation);
+        self.version = self.version.wrapping_add(1);
+    }
+
+    pub fn resolve(&self, protocol: &str, method: &str, type_name: &str) -> Option<&V> {
+        self.impls
+            .get(&(protocol.to_string(), method.to_string(), type_name.to_string()))
+            .or_else(|| {
+                self.impls.get(&(
+                    protocol.to_string(),
+                    method.to_string(),
+                    "Object".to_string(),
+                ))
+            })
+    }
+
+    pub fn version(&self) -> u64 {
+        self.version
+    }
+}

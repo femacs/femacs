@@ -6,6 +6,7 @@
 //! end-to-end `node:http.createServer` ↔ `fetch()` tests run without network access
 //! or any new Cargo dependency (`Cargo.lock` remains 100% unchanged).
 
+use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
@@ -26,21 +27,146 @@ use crate::wintercg::{WebHeaders, WebUrl};
 /// Safe host implementation of [`PolyPlatformBridge`] owned by `crates/lisp`.
 pub struct LispPlatformBridge {
     base_dir: Mutex<PathBuf>,
+    dir_stack: Mutex<Vec<PathBuf>>,
+    http_servers: Mutex<HashMap<u16, PolyValue>>,
+    http_responses: Mutex<HashMap<u64, String>>,
+    next_port: Mutex<u16>,
+    next_resp_id: Mutex<u64>,
     loader: Mutex<ModuleLoader>,
 }
 
 impl LispPlatformBridge {
     pub fn new(base_dir: impl Into<PathBuf>) -> Self {
+        let root = base_dir.into();
         Self {
-            base_dir: Mutex::new(base_dir.into()),
+            base_dir: Mutex::new(root.clone()),
+            dir_stack: Mutex::new(vec![root]),
+            http_servers: Mutex::new(HashMap::new()),
+            http_responses: Mutex::new(HashMap::new()),
+            next_port: Mutex::new(41000),
+            next_resp_id: Mutex::new(1),
             loader: Mutex::new(ModuleLoader::new()),
         }
     }
 
     pub fn set_base_dir(&self, dir: impl Into<PathBuf>) {
+        let d = dir.into();
         if let Ok(mut g) = self.base_dir.lock() {
-            *g = dir.into();
+            *g = d.clone();
         }
+        if let Ok(mut s) = self.dir_stack.lock() {
+            s.clear();
+            s.push(d);
+        }
+    }
+
+    fn current_dir(&self) -> PathBuf {
+        self.dir_stack
+            .lock()
+            .ok()
+            .and_then(|s| s.last().cloned())
+            .or_else(|| self.base_dir.lock().ok().map(|g| g.clone()))
+            .unwrap_or_else(|| PathBuf::from("."))
+    }
+
+    fn ensure_node_globals(heap: &mut PolyHeap) {
+        if !heap.globals.contains_key("process") {
+            let pid = heap.alloc_object(None);
+            let env_id = heap.alloc_object(None);
+            for (k, v) in std::env::vars().take(64) {
+                let _ = heap.set_prop(
+                    &PolyValue::Object(env_id),
+                    &k,
+                    PolyValue::Str(PolyString::flat(v)),
+                );
+            }
+            let argv_id = heap.alloc_array(Vec::new());
+            let stdout_id = heap.alloc_object(None);
+            let _ = heap.set_prop(&PolyValue::Object(stdout_id), "isTTY", PolyValue::Bool(false));
+            let stderr_id = heap.alloc_object(None);
+            let _ = heap.set_prop(&PolyValue::Object(stderr_id), "isTTY", PolyValue::Bool(false));
+            let _ = heap.set_prop(&PolyValue::Object(pid), "env", PolyValue::Object(env_id));
+            let _ = heap.set_prop(&PolyValue::Object(pid), "argv", PolyValue::Array(argv_id));
+            let _ = heap.set_prop(&PolyValue::Object(pid), "stdout", PolyValue::Object(stdout_id));
+            let _ = heap.set_prop(&PolyValue::Object(pid), "stderr", PolyValue::Object(stderr_id));
+            let _ = heap.set_prop(
+                &PolyValue::Object(pid),
+                "platform",
+                PolyValue::Str(PolyString::flat(std::env::consts::OS)),
+            );
+            let _ = heap.set_prop(
+                &PolyValue::Object(pid),
+                "arch",
+                PolyValue::Str(PolyString::flat(std::env::consts::ARCH)),
+            );
+            let _ = heap.set_prop(
+                &PolyValue::Object(pid),
+                "pid",
+                PolyValue::Int(std::process::id() as i64),
+            );
+            let _ = heap.set_prop(
+                &PolyValue::Object(pid),
+                "version",
+                PolyValue::Str(PolyString::flat(format!(
+                    "v{}",
+                    lisp_vm::poly::femacs_sdk::sdk_version()
+                ))),
+            );
+            let _ = heap.set_prop(
+                &PolyValue::Object(pid),
+                "cwd",
+                PolyValue::Builtin("__node:process:cwd".to_string()),
+            );
+            heap.globals.insert("process".to_string(), PolyValue::Object(pid));
+        }
+        heap.globals
+            .entry("__femacs_cjs_require__".to_string())
+            .or_insert_with(|| PolyValue::Builtin("__femacs_cjs_require__".to_string()));
+    }
+
+    fn detect_nearest_pkg_esm(path: &Path) -> bool {
+        let mut cur = path.parent();
+        while let Some(dir) = cur {
+            let pkg = dir.join("package.json");
+            if pkg.is_file() {
+                if let Ok(raw) = std::fs::read_to_string(&pkg) {
+                    if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) {
+                        return val.get("type").and_then(|v| v.as_str()) == Some("module");
+                    }
+                }
+                return false;
+            }
+            cur = dir.parent();
+        }
+        false
+    }
+
+    fn make_response_object(&self, heap: &mut PolyHeap, status: u16, url: String, body: String) -> PolyValue {
+        let rid = {
+            let mut g = self.next_resp_id.lock().unwrap();
+            let id = *g;
+            *g = g.wrapping_add(1);
+            id
+        };
+        if let Ok(mut map) = self.http_responses.lock() {
+            map.insert(rid, body.clone());
+        }
+        let oid = heap.alloc_object(None);
+        let _ = heap.set_prop(&PolyValue::Object(oid), "status", PolyValue::Int(status as i64));
+        let _ = heap.set_prop(&PolyValue::Object(oid), "ok", PolyValue::Bool((200..300).contains(&status)));
+        let _ = heap.set_prop(&PolyValue::Object(oid), "body", PolyValue::Str(PolyString::flat(body)));
+        let _ = heap.set_prop(&PolyValue::Object(oid), "url", PolyValue::Str(PolyString::flat(url)));
+        let _ = heap.set_prop(
+            &PolyValue::Object(oid),
+            "text",
+            PolyValue::Builtin(format!("__http_resp_text__:{rid}")),
+        );
+        let _ = heap.set_prop(
+            &PolyValue::Object(oid),
+            "json",
+            PolyValue::Builtin(format!("__http_resp_json__:{rid}")),
+        );
+        PolyValue::Object(oid)
     }
 
     /// Perform a pure-Rust loopback/local HTTP/1.1 GET or POST request (offline-safe).
@@ -156,56 +282,166 @@ impl LispPlatformBridge {
     }
 
     fn load_file_module(&self, heap: &mut PolyHeap, resolved: &Path) -> Result<PolyValue, String> {
-        let src = std::fs::read_to_string(resolved)
-            .map_err(|e| format!("ERR_MODULE_NOT_FOUND: cannot read `{}`: {e}", resolved.display()))?;
-        let fmt = ModuleLoader::classify_format(resolved, false);
-        match fmt {
-            ModuleFormat::Json => lisp_vm::poly::js_builtins::json_parse(heap, &src),
-            ModuleFormat::TypeScript => {
-                let id = heap.alloc_id();
-                let proto = lisp_vm::poly::compile_ts_source(
-                    id,
-                    &resolved.to_string_lossy(),
-                    &src,
-                )?;
-                let _ = lisp_vm::poly::interp::execute_proto(heap, Arc::new(proto), &[])?;
-                let oid = heap.alloc_object(None);
-                for (k, v) in heap.module_exports.clone() {
-                    let _ = heap.set_prop(&PolyValue::Object(oid), &k, v);
-                }
-                Ok(PolyValue::Object(oid))
-            }
-            ModuleFormat::Esm | ModuleFormat::CommonJs => {
-                let id = heap.alloc_id();
-                let proto = lisp_vm::poly::compile_js_source(
-                    id,
-                    &resolved.to_string_lossy(),
-                    &src,
-                )?;
-                let _ = lisp_vm::poly::interp::execute_proto(heap, Arc::new(proto), &[])?;
-                let oid = heap.alloc_object(None);
-                for (k, v) in heap.module_exports.clone() {
-                    let _ = heap.set_prop(&PolyValue::Object(oid), &k, v);
-                }
-                Ok(PolyValue::Object(oid))
-            }
-            ModuleFormat::Eliscript => {
-                let id = heap.alloc_id();
-                let proto = lisp_vm::poly::eli_compile::compile_eli_sexpr(
-                    id,
-                    &resolved.to_string_lossy(),
-                    &src,
-                )?;
-                lisp_vm::poly::interp::execute_proto(heap, Arc::new(proto), &[])
-            }
-            ModuleFormat::Elisp => {
-                if let Some(vm) = heap.vm_bridge.clone() {
-                    vm.eval_elisp(heap, &src)
-                } else {
-                    Err("ERR_VM_BRIDGE_MISSING: cannot evaluate .el module without VM bridge".to_string())
-                }
+        Self::ensure_node_globals(heap);
+        let canon = resolved.canonicalize().unwrap_or_else(|_| resolved.to_path_buf());
+        let cache_key = format!("__mod_cache__:{}", canon.display());
+        if let Some(existing) = heap.globals.get(&cache_key).cloned() {
+            return Ok(existing);
+        }
+        // Store placeholder in GC-rooted `heap.globals` to break circular CommonJS `require()` cycles.
+        let placeholder_oid = heap.alloc_object(None);
+        let placeholder_exports = heap.alloc_object(None);
+        let _ = heap.set_prop(
+            &PolyValue::Object(placeholder_oid),
+            "default",
+            PolyValue::Object(placeholder_exports),
+        );
+        heap.globals
+            .insert(cache_key.clone(), PolyValue::Object(placeholder_oid));
+        let depth_ok = self.dir_stack.lock().map(|s| s.len() < 48).unwrap_or(false);
+        if !depth_ok {
+            return Ok(PolyValue::Object(placeholder_oid));
+        }
+        let src = std::fs::read_to_string(&canon)
+            .map_err(|e| format!("ERR_MODULE_NOT_FOUND: cannot read `{}`: {e}", canon.display()))?;
+        let pkg_is_esm = Self::detect_nearest_pkg_esm(&canon);
+        let fmt = ModuleLoader::classify_format(&canon, pkg_is_esm);
+
+        if let Some(parent) = canon.parent() {
+            if let Ok(mut s) = self.dir_stack.lock() {
+                s.push(parent.to_path_buf());
             }
         }
+        let saved_exports = std::mem::take(&mut heap.module_exports);
+        let result = (|| -> Result<PolyValue, String> {
+            match fmt {
+                ModuleFormat::Json => lisp_vm::poly::js_builtins::json_parse(heap, &src),
+                ModuleFormat::TypeScript => {
+                    let id = heap.alloc_id();
+                    let proto = lisp_vm::poly::compile_ts_source(
+                        id,
+                        &canon.to_string_lossy(),
+                        &src,
+                    )?;
+                    let _ = lisp_vm::poly::interp::execute_proto(heap, Arc::new(proto), &[])?;
+                    let oid = heap.alloc_object(None);
+                    for (k, v) in heap.module_exports.clone() {
+                        let _ = heap.set_prop(&PolyValue::Object(oid), &k, v);
+                    }
+                    Ok(PolyValue::Object(oid))
+                }
+                ModuleFormat::Esm => {
+                    let id = heap.alloc_id();
+                    let proto = lisp_vm::poly::compile_js_source(
+                        id,
+                        &canon.to_string_lossy(),
+                        &src,
+                    )?;
+                    let _ = lisp_vm::poly::interp::execute_proto(heap, Arc::new(proto), &[])?;
+                    let oid = heap.alloc_object(None);
+                    for (k, v) in heap.module_exports.clone() {
+                        let _ = heap.set_prop(&PolyValue::Object(oid), &k, v);
+                    }
+                    Ok(PolyValue::Object(oid))
+                }
+                ModuleFormat::CommonJs => {
+                    let filename_json = serde_json::to_string(&canon.to_string_lossy().into_owned())
+                        .unwrap_or_else(|_| "\"\"".to_string());
+                    let dirname_json = serde_json::to_string(
+                        &canon
+                            .parent()
+                            .map(|p| p.to_string_lossy().into_owned())
+                            .unwrap_or_default(),
+                    )
+                    .unwrap_or_else(|_| "\"\"".to_string());
+                    let dir_for_req = dirname_json.clone();
+                    let wrapped = format!(
+                        "export default (function(__m, __r) {{\n\
+                         (function(exports, require, module, __filename, __dirname) {{\n{src}\n}})(__m.exports, __r, __m, {filename_json}, {dirname_json});\n\
+                         return __m.exports;\n\
+                         }})({{ exports: {{}} }}, function(s) {{ return __femacs_cjs_require__({dir_for_req}, s); }});\n"
+                    );
+                    let id = heap.alloc_id();
+                    let proto = lisp_vm::poly::compile_js_source(
+                        id,
+                        &canon.to_string_lossy(),
+                        &wrapped,
+                    )?;
+                    let _ = lisp_vm::poly::interp::execute_proto(heap, Arc::new(proto), &[])?;
+                    let mod_exports = heap
+                        .module_exports
+                        .get("default")
+                        .cloned()
+                        .unwrap_or(PolyValue::Imm(ImmKind::JsUndefined, 0));
+                    let oid = heap.alloc_object(None);
+                    let _ = heap.set_prop(&PolyValue::Object(oid), "default", mod_exports.clone());
+                    if let PolyValue::Object(eid) = &mod_exports {
+                        let own: Vec<(String, PolyValue)> = heap
+                            .objects
+                            .get(eid)
+                            .map(|o| {
+                                o.own_keys(&heap.shapes)
+                                    .into_iter()
+                                    .filter_map(|k| o.get(&heap.shapes, &k).map(|v| (k, v.clone())))
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        for (k, v) in own {
+                            if k != "default" {
+                                let _ = heap.set_prop(&PolyValue::Object(oid), &k, v);
+                            }
+                        }
+                    } else if matches!(&mod_exports, PolyValue::Closure(_)) {
+                        if let PolyValue::Closure(cl) = &mod_exports {
+                            let fn_oid = heap.ensure_fn_props(cl);
+                            let own: Vec<(String, PolyValue)> = heap
+                                .objects
+                                .get(&fn_oid)
+                                .map(|o| {
+                                    o.own_keys(&heap.shapes)
+                                        .into_iter()
+                                        .filter(|k| k != "prototype" && k != "name" && k != "length" && k != "default")
+                                        .filter_map(|k| o.get(&heap.shapes, &k).map(|v| (k, v.clone())))
+                                        .collect()
+                                })
+                                .unwrap_or_default();
+                            for (k, v) in own {
+                                let _ = heap.set_prop(&PolyValue::Object(oid), &k, v);
+                            }
+                        }
+                    }
+                    Ok(PolyValue::Object(oid))
+                }
+                ModuleFormat::Eliscript => {
+                    let id = heap.alloc_id();
+                    let proto = lisp_vm::poly::eli_compile::compile_eli_sexpr(
+                        id,
+                        &canon.to_string_lossy(),
+                        &src,
+                    )?;
+                    lisp_vm::poly::interp::execute_proto(heap, Arc::new(proto), &[])
+                }
+                ModuleFormat::Elisp => {
+                    if let Some(vm) = heap.vm_bridge.clone() {
+                        vm.eval_elisp(heap, &src)
+                    } else {
+                        Err("ERR_VM_BRIDGE_MISSING: cannot evaluate .el module without VM bridge".to_string())
+                    }
+                }
+            }
+        })();
+        heap.module_exports = saved_exports;
+        if let Ok(mut s) = self.dir_stack.lock() {
+            if s.len() > 1 {
+                s.pop();
+            }
+        }
+        if let Ok(ref ns) = result {
+            heap.globals.insert(cache_key, ns.clone());
+        } else {
+            heap.globals.remove(&cache_key);
+        }
+        result
     }
 }
 
@@ -240,11 +476,7 @@ impl PolyPlatformBridge for LispPlatformBridge {
             );
             return Ok(PolyValue::Object(oid));
         }
-        let base_dir = self
-            .base_dir
-            .lock()
-            .map(|g| g.clone())
-            .unwrap_or_else(|_| PathBuf::from("."));
+        let base_dir = self.current_dir();
         let resolved = self
             .loader
             .lock()
@@ -260,21 +492,221 @@ impl PolyPlatformBridge for LispPlatformBridge {
         name: &str,
         args: &[PolyValue],
     ) -> Option<Result<PolyValue, String>> {
+        if let Some(rid_s) = name.strip_prefix("__http_resp_text__:") {
+            if let Ok(rid) = rid_s.parse::<u64>() {
+                let body = self
+                    .http_responses
+                    .lock()
+                    .ok()
+                    .and_then(|m| m.get(&rid).cloned())
+                    .unwrap_or_default();
+                let pid = heap.event_loop.resolved_promise(PolyValue::Str(PolyString::flat(body)));
+                return Some(Ok(PolyValue::Promise(pid)));
+            }
+        }
+        if let Some(rid_s) = name.strip_prefix("__http_resp_json__:") {
+            if let Ok(rid) = rid_s.parse::<u64>() {
+                let body = self
+                    .http_responses
+                    .lock()
+                    .ok()
+                    .and_then(|m| m.get(&rid).cloned())
+                    .unwrap_or_default();
+                return match lisp_vm::poly::js_builtins::json_parse(heap, &body) {
+                    Ok(v) => Some(Ok(PolyValue::Promise(heap.event_loop.resolved_promise(v)))),
+                    Err(e) => {
+                        let js_err = heap.make_js_error(&e);
+                        Some(Ok(PolyValue::Promise(
+                            heap.event_loop.rejected_promise(js_err),
+                        )))
+                    }
+                };
+            }
+        }
+        if let Some(port_s) = name.strip_prefix("__http_listen__:") {
+            if let Ok(sid) = port_s.parse::<u64>() {
+                let req_port = args.first().map_or(0, |v| v.to_f64().max(0.0) as u16);
+                let port = if req_port == 0 {
+                    let mut p = self.next_port.lock().unwrap();
+                    let out = *p;
+                    *p = p.wrapping_add(1).max(41000);
+                    out
+                } else {
+                    req_port
+                };
+                if let Some(handler) = heap.sdk_callbacks.get(&sid).cloned() {
+                    if let Ok(mut srvs) = self.http_servers.lock() {
+                        srvs.insert(port, handler);
+                    }
+                }
+                if let Ok(mut meta) = self.http_responses.lock() {
+                    meta.insert(u64::MAX - sid, port.to_string());
+                }
+                match args.iter().rev().find(|v| matches!(v, PolyValue::Closure(_) | PolyValue::Builtin(_))).cloned() {
+                    Some(PolyValue::Closure(cb)) => {
+                        let cf = lisp_vm::poly::interp::InterpFrame::new(
+                            Arc::clone(&cb.proto),
+                            cb.upvalues.clone(),
+                            &[],
+                        );
+                        if let Err(e) = lisp_vm::poly::interp::resume_frame(heap, cf) {
+                            return Some(Err(e));
+                        }
+                    }
+                    Some(PolyValue::Builtin(bname)) => {
+                        if let Err(e) = lisp_vm::poly::js_builtins::call_builtin(heap, &bname, &[]) {
+                            return Some(Err(e));
+                        }
+                    }
+                    _ => {}
+                }
+                return Some(Ok(PolyValue::Imm(ImmKind::JsUndefined, 0)));
+            }
+        }
+        if let Some(sid_s) = name.strip_prefix("__http_address__:") {
+            if let Ok(sid) = sid_s.parse::<u64>() {
+                let port: u16 = self
+                    .http_responses
+                    .lock()
+                    .ok()
+                    .and_then(|m| m.get(&(u64::MAX - sid)).cloned())
+                    .and_then(|s| s.parse().ok())
+                    .unwrap_or(0);
+                let oid = heap.alloc_object(None);
+                let _ = heap.set_prop(&PolyValue::Object(oid), "port", PolyValue::Int(port as i64));
+                let _ = heap.set_prop(&PolyValue::Object(oid), "address", PolyValue::Str(PolyString::flat("127.0.0.1")));
+                let _ = heap.set_prop(&PolyValue::Object(oid), "family", PolyValue::Str(PolyString::flat("IPv4")));
+                return Some(Ok(PolyValue::Object(oid)));
+            }
+        }
+        if let Some(sid_s) = name.strip_prefix("__http_close__:") {
+            if let Ok(sid) = sid_s.parse::<u64>() {
+                let port: Option<u16> = self
+                    .http_responses
+                    .lock()
+                    .ok()
+                    .and_then(|mut m| m.remove(&(u64::MAX - sid)))
+                    .and_then(|s| s.parse().ok());
+                if let Some(p) = port {
+                    if let Ok(mut srvs) = self.http_servers.lock() {
+                        srvs.remove(&p);
+                    }
+                }
+                return Some(Ok(PolyValue::Imm(ImmKind::JsUndefined, 0)));
+            }
+        }
+        if let Some(rid_s) = name.strip_prefix("__http_res_write_head__:") {
+            if let Ok(rid) = rid_s.parse::<u64>() {
+                let status = args.first().map_or(200, |v| v.to_f64() as u16);
+                if let Ok(mut m) = self.http_responses.lock() {
+                    m.insert(rid, status.to_string());
+                }
+                return Some(Ok(PolyValue::Imm(ImmKind::JsUndefined, 0)));
+            }
+        }
+        if let Some(rid_s) = name.strip_prefix("__http_res_end__:") {
+            if let Ok(rid) = rid_s.parse::<u64>() {
+                let body = args.first().map_or_else(String::new, |v| v.to_display_string());
+                if let Ok(mut m) = self.http_responses.lock() {
+                    m.insert(rid.wrapping_add(1), body);
+                }
+                return Some(Ok(PolyValue::Imm(ImmKind::JsUndefined, 0)));
+            }
+        }
         match name {
+            "__femacs_cjs_require__" => {
+                let referrer = args.first().map_or_else(String::new, |v| v.to_display_string());
+                let spec = args.get(1).map_or_else(String::new, |v| v.to_display_string());
+                let ref_path = PathBuf::from(referrer);
+                if let Ok(mut s) = self.dir_stack.lock() {
+                    s.push(ref_path);
+                }
+                let res = self.import_module(heap, &spec);
+                if let Ok(mut s) = self.dir_stack.lock() {
+                    if s.len() > 1 {
+                        s.pop();
+                    }
+                }
+                return Some(res.map(|ns| {
+                    let def = heap.get_prop(&ns, "default");
+                    if !matches!(def, PolyValue::Nil | PolyValue::Imm(ImmKind::JsUndefined, _)) {
+                        def
+                    } else {
+                        ns
+                    }
+                }));
+            }
             "fetch" => {
                 let url = args.first().map_or_else(String::new, |v| v.to_display_string());
+                if let Ok(parsed) = WebUrl::parse(&url) {
+                    let local_port = parsed
+                        .host
+                        .strip_prefix("127.0.0.1:")
+                        .or_else(|| parsed.host.strip_prefix("localhost:"))
+                        .and_then(|p| p.parse::<u16>().ok());
+                    if let Some(port) = local_port {
+                        let handler_opt = self.http_servers.lock().ok().and_then(|m| m.get(&port).cloned());
+                        if let Some(PolyValue::Closure(handler)) = handler_opt {
+                            let path_q = if parsed.search.is_empty() {
+                                parsed.pathname.clone()
+                            } else {
+                                format!("{}{}", parsed.pathname, parsed.search)
+                            };
+                            let req_id = heap.alloc_object(None);
+                            let _ = heap.set_prop(&PolyValue::Object(req_id), "url", PolyValue::Str(PolyString::flat(path_q)));
+                            let _ = heap.set_prop(&PolyValue::Object(req_id), "method", PolyValue::Str(PolyString::flat("GET")));
+                            let slot_id = {
+                                let mut g = self.next_resp_id.lock().unwrap();
+                                let id = *g;
+                                *g = g.wrapping_add(2);
+                                id
+                            };
+                            let res_id = heap.alloc_object(None);
+                            let _ = heap.set_prop(
+                                &PolyValue::Object(res_id),
+                                "writeHead",
+                                PolyValue::Builtin(format!("__http_res_write_head__:{slot_id}")),
+                            );
+                            let _ = heap.set_prop(
+                                &PolyValue::Object(res_id),
+                                "end",
+                                PolyValue::Builtin(format!("__http_res_end__:{slot_id}")),
+                            );
+                            let cf = lisp_vm::poly::interp::InterpFrame::new(
+                                Arc::clone(&handler.proto),
+                                handler.upvalues.clone(),
+                                &[PolyValue::Object(req_id), PolyValue::Object(res_id)],
+                            );
+                            if let Err(e) = lisp_vm::poly::interp::resume_frame(heap, cf) {
+                                let js_err = heap.make_js_error(&e);
+                                let pid = heap.event_loop.rejected_promise(js_err);
+                                return Some(Ok(PolyValue::Promise(pid)));
+                            }
+                            let (status, body) = self
+                                .http_responses
+                                .lock()
+                                .ok()
+                                .map(|mut m| {
+                                    let st: u16 = m.remove(&slot_id).and_then(|s| s.parse().ok()).unwrap_or(200);
+                                    let b = m.remove(&slot_id.wrapping_add(1)).unwrap_or_default();
+                                    (st, b)
+                                })
+                                .unwrap_or((200, String::new()));
+                            let resp_obj = self.make_response_object(heap, status, url, body);
+                            let pid = heap.event_loop.resolved_promise(resp_obj);
+                            return Some(Ok(PolyValue::Promise(pid)));
+                        }
+                    }
+                }
                 let pid = heap.event_loop.create_promise();
                 match Self::http_fetch_local(&url, "GET", "") {
                     Ok((status, _headers, body)) => {
-                        let oid = heap.alloc_object(None);
-                        let _ = heap.set_prop(&PolyValue::Object(oid), "status", PolyValue::Int(status as i64));
-                        let _ = heap.set_prop(&PolyValue::Object(oid), "ok", PolyValue::Bool((200..300).contains(&status)));
-                        let _ = heap.set_prop(&PolyValue::Object(oid), "body", PolyValue::Str(PolyString::flat(body)));
-                        let _ = heap.set_prop(&PolyValue::Object(oid), "url", PolyValue::Str(PolyString::flat(url)));
-                        heap.event_loop.resolve_promise(pid, PolyValue::Object(oid));
+                        let resp_obj = self.make_response_object(heap, status, url, body);
+                        heap.event_loop.resolve_promise(pid, resp_obj);
                     }
                     Err(err) => {
-                        heap.event_loop.reject_promise(pid, PolyValue::Str(PolyString::flat(err)));
+                        let js_err = heap.make_js_error(&err);
+                        heap.event_loop.reject_promise(pid, js_err);
                     }
                 }
                 Some(Ok(PolyValue::Promise(pid)))
@@ -528,12 +960,34 @@ impl PolyPlatformBridge for LispPlatformBridge {
                     Err(e) => Some(Err(e)),
                 }
             }
+            "__node:http:createServer" | "__node:https:createServer" => {
+                let sid = heap.next_callback_id;
+                heap.next_callback_id = heap.next_callback_id.wrapping_add(1);
+                if let Some(handler) = args.first().cloned() {
+                    heap.sdk_callbacks.insert(sid, handler);
+                }
+                let oid = heap.alloc_object(None);
+                let _ = heap.set_prop(
+                    &PolyValue::Object(oid),
+                    "listen",
+                    PolyValue::Builtin(format!("__http_listen__:{sid}")),
+                );
+                let _ = heap.set_prop(
+                    &PolyValue::Object(oid),
+                    "address",
+                    PolyValue::Builtin(format!("__http_address__:{sid}")),
+                );
+                let _ = heap.set_prop(
+                    &PolyValue::Object(oid),
+                    "close",
+                    PolyValue::Builtin(format!("__http_close__:{sid}")),
+                );
+                Some(Ok(PolyValue::Object(oid)))
+            }
             "__node:events:EventEmitter"
             | "__node:stream:Readable"
             | "__node:stream:Writable"
             | "__node:stream:Transform"
-            | "__node:http:createServer"
-            | "__node:https:createServer"
             | "__node:child_process:spawnSync"
             | "__node:child_process:execSync"
             | "__node:assert:throws" => {

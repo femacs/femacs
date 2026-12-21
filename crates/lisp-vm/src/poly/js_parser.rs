@@ -225,6 +225,7 @@ pub enum JsExpr {
         name: Option<String>,
         params: Vec<String>,
         is_async: bool,
+        is_arrow: bool,
         body: Vec<JsStmt>,
     },
     ClassExpr {
@@ -289,11 +290,14 @@ pub enum BinaryOp {
 
 struct Lowerer {
     next_tmp: u32,
+    depth: usize,
 }
+
+const MAX_AST_DEPTH: usize = 256;
 
 impl Lowerer {
     fn new() -> Self {
-        Self { next_tmp: 0 }
+        Self { next_tmp: 0, depth: 0 }
     }
 
     fn fresh_tmp(&mut self, prefix: &str) -> String {
@@ -321,6 +325,16 @@ impl Lowerer {
     }
 
     fn lower_stmt_into(&mut self, stmt: &Statement<'_>, out: &mut Vec<JsStmt>) -> Result<(), String> {
+        if self.depth >= MAX_AST_DEPTH {
+            return Err("RangeError: Maximum call stack size exceeded".to_string());
+        }
+        self.depth += 1;
+        let res = self.lower_stmt_into_inner(stmt, out);
+        self.depth -= 1;
+        res
+    }
+
+    fn lower_stmt_into_inner(&mut self, stmt: &Statement<'_>, out: &mut Vec<JsStmt>) -> Result<(), String> {
         match stmt {
             Statement::EmptyStatement(_) | Statement::DebuggerStatement(_) => Ok(()),
             Statement::BlockStatement(b) => {
@@ -1508,6 +1522,16 @@ impl Lowerer {
     }
 
     fn lower_expr(&mut self, expr: &Expression<'_>) -> Result<JsExpr, String> {
+        if self.depth >= MAX_AST_DEPTH {
+            return Err("RangeError: Maximum call stack size exceeded".to_string());
+        }
+        self.depth += 1;
+        let res = self.lower_expr_inner(expr);
+        self.depth -= 1;
+        res
+    }
+
+    fn lower_expr_inner(&mut self, expr: &Expression<'_>) -> Result<JsExpr, String> {
         match expr {
             Expression::NullLiteral(_) => Ok(JsExpr::Null),
             Expression::BooleanLiteral(b) => Ok(JsExpr::Bool(b.value)),
@@ -1552,7 +1576,7 @@ impl Lowerer {
             Expression::TaggedTemplateExpression(tt) => {
                 let tag = self.lower_expr(&tt.tag)?;
                 let mut args = Vec::with_capacity(1 + tt.quasi.expressions.len());
-                let strs = tt
+                let cooked: Vec<JsExpr> = tt
                     .quasi
                     .quasis
                     .iter()
@@ -1566,7 +1590,35 @@ impl Lowerer {
                         )
                     })
                     .collect();
-                args.push(JsExpr::Array(strs));
+                let raw: Vec<JsExpr> = tt
+                    .quasi
+                    .quasis
+                    .iter()
+                    .map(|q| JsExpr::Str(q.value.raw.to_string()))
+                    .collect();
+                let tpl_fn = JsExpr::FnExpr {
+                    name: None,
+                    params: vec!["__tpl_c".to_string(), "__tpl_r".to_string()],
+                    is_async: false,
+                    is_arrow: false,
+                    body: vec![
+                        JsStmt::Expr(JsExpr::Assign {
+                            target: Box::new(JsExpr::Member {
+                                object: Box::new(JsExpr::Ident("__tpl_c".to_string())),
+                                property: "raw".to_string(),
+                                optional: false,
+                            }),
+                            op: None,
+                            value: Box::new(JsExpr::Ident("__tpl_r".to_string())),
+                        }),
+                        JsStmt::Return(Some(JsExpr::Ident("__tpl_c".to_string()))),
+                    ],
+                };
+                args.push(JsExpr::Call {
+                    callee: Box::new(tpl_fn),
+                    args: vec![JsExpr::Array(cooked), JsExpr::Array(raw)],
+                    optional: false,
+                });
                 for e in &tt.quasi.expressions {
                     args.push(self.lower_expr(e)?);
                 }
@@ -1615,6 +1667,7 @@ impl Lowerer {
                                 name: None,
                                 params,
                                 is_async: mp.value.r#async,
+                                is_arrow: false,
                                 body,
                             };
                             match self.lower_property_key(&mp.key)? {
@@ -1764,6 +1817,7 @@ impl Lowerer {
                             name: None,
                             params: Vec::new(),
                             is_async: false,
+                            is_arrow: false,
                             body: stmts,
                         }),
                         args: Vec::new(),
@@ -1840,6 +1894,7 @@ impl Lowerer {
                     name,
                     params,
                     is_async: f.r#async,
+                    is_arrow: false,
                     body,
                 })
             }
@@ -1858,6 +1913,7 @@ impl Lowerer {
                     name: None,
                     params,
                     is_async: a.r#async,
+                    is_arrow: true,
                     body: preamble,
                 })
             }

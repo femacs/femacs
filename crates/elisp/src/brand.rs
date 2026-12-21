@@ -1,12 +1,12 @@
 #![forbid(unsafe_code)]
-//! Centralized CLI branding & language detection (`OD-3` placeholder).
+//! Centralized CLI branding & language detection (`OD-3` finalized as `elisp`).
 //!
-//! Keeps `elisp` and `eliscript` compatible aliases during evolution until the
-//! standalone polyglot CLI name is finalized before Phase 7 release.
+//! Uses `elisp` as the primary unified polyglot CLI command name while keeping
+//! `eliscript` as a compatible alias.
 
 use std::path::Path;
 
-/// Provisional primary unified CLI command name (`OD-3`).
+/// Primary unified CLI command name (`OD-3` finalized).
 pub const PRIMARY_CLI_NAME: &str = "elisp";
 /// Supported compatible CLI alias names.
 pub const CLI_ALIASES: &[&str] = &["elisp", "eliscript"];

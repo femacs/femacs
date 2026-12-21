@@ -346,3 +346,119 @@ fn round3_multifile_esm_package_exports_and_node_modules() {
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
+
+#[cfg(feature = "vm")]
+#[test]
+fn round4_closures_arrows_accessors_cjs_and_http_loopback() {
+    use std::sync::Arc;
+    use lisp::platform_bridge::LispPlatformBridge;
+    use lisp_vm::poly::interp::{PolyHeap, drain_microtasks_exec, execute_proto};
+    use lisp_vm::poly::{compile_js_source, install_platform_bridge};
+
+    let tmp_dir = std::env::temp_dir().join(format!("femacs-round4-poly-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    let sub_dir = tmp_dir.join("sub");
+    std::fs::create_dir_all(&sub_dir).unwrap();
+
+    // Nested CommonJS module loaded across directories with circular-safe cache.
+    std::fs::write(
+        sub_dir.join("leaf.cjs"),
+        "module.exports = function(n) { return n * 2; };\n",
+    )
+    .unwrap();
+    std::fs::write(
+        tmp_dir.join("entry.cjs"),
+        "const dbl = require('./sub/leaf.cjs');\nmodule.exports = { answer: dbl(21) };\n",
+    )
+    .unwrap();
+
+    install_platform_bridge(Arc::new(LispPlatformBridge::new(&tmp_dir)));
+    let mut heap = PolyHeap::new();
+    let src = r#"
+import entry from "./entry.cjs";
+
+// 1. 3-level transitive closure capture + hoisted function declarations
+function outer() {
+  function isNum(x) { return true; }
+  return function inner(a) {
+    function setKey(k) { return k; }
+    function setArg(k, v) { return isNum(v) ? setKey(k) : v; }
+    return setArg(a, "8080");
+  };
+}
+
+// 2. Lexical `this` across nested arrow functions
+class Multiplier {
+  m(x) { return x * 3; }
+  run() { return [1, 2].map(x => (() => this.m(x))()); }
+}
+
+// 3. Static & instance class getters
+class RuleBox {
+  static get rules() { return { ok: 7 }; }
+  get val() { return 9; }
+}
+
+// 4. Optional chaining calls, String.raw, Buffer + crypto.getRandomValues
+const optObj = null;
+const optVal = optObj?.missing?.() ?? "none";
+const rawStr = String.raw`a\nb`;
+const rnd = Buffer.allocUnsafe(8);
+crypto.getRandomValues(rnd);
+
+// 5. RegExp character-class escapes & shorthands
+const m = "--port=8080".match(/^--([^=]+)=([\s\S]*)$/);
+const hexRe = /[\x00-\x08]/;
+
+// 6. In-isolate node:http.createServer + fetch().json()
+import http from "node:http";
+const srv = http.createServer((req, res) => {
+  res.writeHead(200, { "content-type": "application/json" });
+  res.end(JSON.stringify({ ok: true, url: req.url }));
+});
+let httpResult = null;
+await new Promise((resolve) => srv.listen(0, "127.0.0.1", resolve));
+const addr = srv.address();
+const resp = await fetch(`http://127.0.0.1:${addr.port}/health`);
+httpResult = await resp.json();
+srv.close();
+
+JSON.stringify({
+  cjs: entry.answer,
+  closure: outer()("port"),
+  arrow: new Multiplier().run(),
+  sget: RuleBox.rules.ok,
+  iget: new RuleBox().val,
+  opt: optVal,
+  rawLen: rawStr.length,
+  rndLen: rnd.length,
+  matchKey: m[1],
+  matchVal: m[2],
+  nonPrintable: hexRe.test("abc"),
+  httpOk: httpResult.ok,
+  httpUrl: httpResult.url,
+});
+"#;
+    let id = heap.alloc_id();
+    let proto = compile_js_source(id, "round4_test.mjs", src).expect("compile round4 test");
+    let out = execute_proto(&mut heap, Arc::new(proto), &[]).expect("execute round4 test");
+    drain_microtasks_exec(&mut heap, 64);
+    let json_text = out.to_display_string();
+    let v: serde_json::Value = serde_json::from_str(&json_text)
+        .unwrap_or_else(|e| panic!("invalid JSON `{json_text}`: {e}"));
+    assert_eq!(v["cjs"], 42);
+    assert_eq!(v["closure"], "port");
+    assert_eq!(v["arrow"], serde_json::json!([3, 6]));
+    assert_eq!(v["sget"], 7);
+    assert_eq!(v["iget"], 9);
+    assert_eq!(v["opt"], "none");
+    assert_eq!(v["rawLen"], 4);
+    assert_eq!(v["rndLen"], 8);
+    assert_eq!(v["matchKey"], "port");
+    assert_eq!(v["matchVal"], "8080");
+    assert_eq!(v["nonPrintable"], false);
+    assert_eq!(v["httpOk"], true);
+    assert_eq!(v["httpUrl"], "/health");
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}

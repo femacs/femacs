@@ -6512,7 +6512,7 @@ pub enum dump_section
 fn pre_register_pdump_emacs_relocs (header: *const dump_header, dump_base: uintptr_t)
 {
   // SAFETY: Pre-allocates per-isolate copies of every `emacs_reloc` target BEFORE
-  // `EARLY_RELOCS` resolves pointers into Emacs static globals.
+  // `EARLY_RELOCS` resolves pointers into the reference static globals.
   unsafe {
     let nr_entries: dump_off = (*header).emacs_relocs.nr_entries;
     let r: *const emacs_reloc = dump_ptr (dump_base, (*header).emacs_relocs.offset)

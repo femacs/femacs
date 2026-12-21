@@ -138,20 +138,70 @@ impl JsArrayData {
 /// Element kind for `PVEC_TYPED_ARRAY` views over an `ArrayBuffer`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TypedArrayKind {
+    Int8,
     Uint8,
+    Uint8Clamped,
+    Int16,
+    Uint16,
     Int32,
+    Uint32,
+    Float32,
     Float64,
+    BigInt64,
+    BigUint64,
 }
 
 impl TypedArrayKind {
     #[inline]
     pub const fn elem_bytes(self) -> usize {
         match self {
-            Self::Uint8 => 1,
-            Self::Int32 => 4,
-            Self::Float64 => 8,
+            Self::Int8 | Self::Uint8 | Self::Uint8Clamped => 1,
+            Self::Int16 | Self::Uint16 => 2,
+            Self::Int32 | Self::Uint32 | Self::Float32 => 4,
+            Self::Float64 | Self::BigInt64 | Self::BigUint64 => 8,
         }
     }
+
+    pub fn from_ctor_name(name: &str) -> Option<Self> {
+        match name {
+            "Int8Array" => Some(Self::Int8),
+            "Uint8Array" => Some(Self::Uint8),
+            "Uint8ClampedArray" => Some(Self::Uint8Clamped),
+            "Int16Array" => Some(Self::Int16),
+            "Uint16Array" => Some(Self::Uint16),
+            "Int32Array" => Some(Self::Int32),
+            "Uint32Array" => Some(Self::Uint32),
+            "Float32Array" => Some(Self::Float32),
+            "Float64Array" => Some(Self::Float64),
+            "BigInt64Array" => Some(Self::BigInt64),
+            "BigUint64Array" => Some(Self::BigUint64),
+            _ => None,
+        }
+    }
+
+    pub const fn tag_name(self) -> &'static str {
+        match self {
+            Self::Int8 => "Int8Array",
+            Self::Uint8 => "Uint8Array",
+            Self::Uint8Clamped => "Uint8ClampedArray",
+            Self::Int16 => "Int16Array",
+            Self::Uint16 => "Uint16Array",
+            Self::Int32 => "Int32Array",
+            Self::Uint32 => "Uint32Array",
+            Self::Float32 => "Float32Array",
+            Self::Float64 => "Float64Array",
+            Self::BigInt64 => "BigInt64Array",
+            Self::BigUint64 => "BigUint64Array",
+        }
+    }
+}
+
+/// View over a backing `ArrayBuffer` for `DataView`.
+#[derive(Clone, Debug)]
+pub struct DataViewData {
+    pub buffer_id: u64,
+    pub byte_offset: usize,
+    pub byte_length: usize,
 }
 
 /// View over a backing `ArrayBuffer` id inside [`PolyHeap::buffers`].
@@ -178,17 +228,47 @@ pub fn typed_array_get(heap: &PolyHeap, id: u64, idx: usize) -> Option<PolyValue
     let buf = heap.buffers.get(&ta.buffer_id)?;
     let off = ta.byte_offset + idx * ta.kind.elem_bytes();
     match ta.kind {
-        TypedArrayKind::Uint8 => buf.get(off).map(|&b| PolyValue::Int(b as i64)),
+        TypedArrayKind::Int8 => buf.get(off).map(|&b| PolyValue::Int((b as i8) as i64)),
+        TypedArrayKind::Uint8 | TypedArrayKind::Uint8Clamped => {
+            buf.get(off).map(|&b| PolyValue::Int(b as i64))
+        }
+        TypedArrayKind::Int16 => {
+            let s = buf.get(off..off + 2)?;
+            Some(PolyValue::Int(i16::from_le_bytes([s[0], s[1]]) as i64))
+        }
+        TypedArrayKind::Uint16 => {
+            let s = buf.get(off..off + 2)?;
+            Some(PolyValue::Int(u16::from_le_bytes([s[0], s[1]]) as i64))
+        }
         TypedArrayKind::Int32 => {
-            let slice = buf.get(off..off + 4)?;
-            let val = i32::from_le_bytes([slice[0], slice[1], slice[2], slice[3]]);
-            Some(PolyValue::Int(val as i64))
+            let s = buf.get(off..off + 4)?;
+            Some(PolyValue::Int(i32::from_le_bytes([s[0], s[1], s[2], s[3]]) as i64))
+        }
+        TypedArrayKind::Uint32 => {
+            let s = buf.get(off..off + 4)?;
+            Some(PolyValue::Int(u32::from_le_bytes([s[0], s[1], s[2], s[3]]) as i64))
+        }
+        TypedArrayKind::Float32 => {
+            let s = buf.get(off..off + 4)?;
+            Some(PolyValue::Float(f32::from_le_bytes([s[0], s[1], s[2], s[3]]) as f64))
         }
         TypedArrayKind::Float64 => {
-            let slice = buf.get(off..off + 8)?;
+            let s = buf.get(off..off + 8)?;
             let mut arr = [0u8; 8];
-            arr.copy_from_slice(slice);
+            arr.copy_from_slice(s);
             Some(PolyValue::Float(f64::from_le_bytes(arr)))
+        }
+        TypedArrayKind::BigInt64 => {
+            let s = buf.get(off..off + 8)?;
+            let mut arr = [0u8; 8];
+            arr.copy_from_slice(s);
+            Some(PolyValue::Int(i64::from_le_bytes(arr)))
+        }
+        TypedArrayKind::BigUint64 => {
+            let s = buf.get(off..off + 8)?;
+            let mut arr = [0u8; 8];
+            arr.copy_from_slice(s);
+            Some(PolyValue::Int(u64::from_le_bytes(arr) as i64))
         }
     }
 }
@@ -204,15 +284,42 @@ pub fn typed_array_set(heap: &mut PolyHeap, id: u64, idx: usize, val: PolyValue)
         return;
     };
     let off = ta.byte_offset + idx * ta.kind.elem_bytes();
+    let f = val.to_f64();
     match ta.kind {
-        TypedArrayKind::Uint8 if off < buf.len() => buf[off] = (val.to_f64() as i64) as u8,
+        TypedArrayKind::Int8 if off < buf.len() => buf[off] = (f as i64 as i8) as u8,
+        TypedArrayKind::Uint8 if off < buf.len() => buf[off] = (f as i64) as u8,
+        TypedArrayKind::Uint8Clamped if off < buf.len() => {
+            buf[off] = if f.is_nan() || f <= 0.0 {
+                0
+            } else if f >= 255.0 {
+                255
+            } else {
+                f.round() as u8
+            };
+        }
+        TypedArrayKind::Int16 if off + 2 <= buf.len() => {
+            buf[off..off + 2].copy_from_slice(&(f as i64 as i16).to_le_bytes());
+        }
+        TypedArrayKind::Uint16 if off + 2 <= buf.len() => {
+            buf[off..off + 2].copy_from_slice(&(f as i64 as u16).to_le_bytes());
+        }
         TypedArrayKind::Int32 if off + 4 <= buf.len() => {
-            let bytes = ((val.to_f64() as i64) as i32).to_le_bytes();
-            buf[off..off + 4].copy_from_slice(&bytes);
+            buf[off..off + 4].copy_from_slice(&(f as i64 as i32).to_le_bytes());
+        }
+        TypedArrayKind::Uint32 if off + 4 <= buf.len() => {
+            buf[off..off + 4].copy_from_slice(&(f as i64 as u32).to_le_bytes());
+        }
+        TypedArrayKind::Float32 if off + 4 <= buf.len() => {
+            buf[off..off + 4].copy_from_slice(&(f as f32).to_le_bytes());
         }
         TypedArrayKind::Float64 if off + 8 <= buf.len() => {
-            let bytes = val.to_f64().to_le_bytes();
-            buf[off..off + 8].copy_from_slice(&bytes);
+            buf[off..off + 8].copy_from_slice(&f.to_le_bytes());
+        }
+        TypedArrayKind::BigInt64 if off + 8 <= buf.len() => {
+            buf[off..off + 8].copy_from_slice(&(f as i64).to_le_bytes());
+        }
+        TypedArrayKind::BigUint64 if off + 8 <= buf.len() => {
+            buf[off..off + 8].copy_from_slice(&(f as i64 as u64).to_le_bytes());
         }
         _ => {}
     }
@@ -279,7 +386,7 @@ enum ReAtom {
     Digit(bool),
     Word(bool),
     Space(bool),
-    Class { neg: bool, ranges: Vec<(char, char)> },
+    Class { neg: bool, ranges: Vec<(char, char)>, shorthands: Vec<u8> },
 }
 
 struct ReParser {
@@ -343,6 +450,7 @@ impl ReParser {
             '[' => self.parse_class(),
             '(' => self.parse_group(),
             ')' => Err("SyntaxError: unmatched ')' in RegExp".to_string()),
+            '*' | '+' | '?' => Err("SyntaxError: Nothing to repeat".to_string()),
             other => Ok(ReNode::Atom(ReAtom::Lit(other))),
         }
     }
@@ -396,6 +504,49 @@ impl ReParser {
         }
     }
 
+    fn parse_class_escape(&mut self) -> Result<Option<char>, String> {
+        match self.next() {
+            Some('d') | Some('w') | Some('s') | Some('D') | Some('W') | Some('S') => Ok(None),
+            Some('n') => Ok(Some('\n')),
+            Some('r') => Ok(Some('\r')),
+            Some('t') => Ok(Some('\t')),
+            Some('f') => Ok(Some('\x0C')),
+            Some('v') => Ok(Some('\x0B')),
+            Some('b') => Ok(Some('\x08')),
+            Some('0') => Ok(Some('\0')),
+            Some('x') => {
+                let mut val = 0u32;
+                for _ in 0..2 {
+                    let h = self.next().ok_or_else(|| "SyntaxError: invalid \\x escape".to_string())?;
+                    val = (val << 4) | h.to_digit(16).ok_or_else(|| "SyntaxError: invalid \\x hex".to_string())?;
+                }
+                Ok(Some(char::from_u32(val).unwrap_or('\u{FFFD}')))
+            }
+            Some('u') => {
+                if self.peek() == Some('{') {
+                    self.pos += 1;
+                    let mut val = 0u32;
+                    while let Some(c) = self.next() {
+                        if c == '}' {
+                            break;
+                        }
+                        val = (val << 4) | c.to_digit(16).ok_or_else(|| "SyntaxError: invalid \\u{} escape".to_string())?;
+                    }
+                    Ok(Some(char::from_u32(val).unwrap_or('\u{FFFD}')))
+                } else {
+                    let mut val = 0u32;
+                    for _ in 0..4 {
+                        let h = self.next().ok_or_else(|| "SyntaxError: invalid \\u escape".to_string())?;
+                        val = (val << 4) | h.to_digit(16).ok_or_else(|| "SyntaxError: invalid \\u hex".to_string())?;
+                    }
+                    Ok(Some(char::from_u32(val).unwrap_or('\u{FFFD}')))
+                }
+            }
+            Some(c) => Ok(Some(c)),
+            None => Err("SyntaxError: unterminated character class".to_string()),
+        }
+    }
+
     fn parse_class(&mut self) -> Result<ReNode, String> {
         let neg = if self.peek() == Some('^') {
             self.pos += 1;
@@ -404,34 +555,22 @@ impl ReParser {
             false
         };
         let mut ranges = Vec::new();
+        let mut shorthands = Vec::new();
         while let Some(ch) = self.next() {
             if ch == ']' {
-                return Ok(ReNode::Atom(ReAtom::Class { neg, ranges }));
+                return Ok(ReNode::Atom(ReAtom::Class { neg, ranges, shorthands }));
             }
             let first = if ch == '\\' {
-                match self.next() {
-                    Some('d') => {
-                        ranges.push(('0', '9'));
+                match self.chars.get(self.pos).copied() {
+                    Some(c @ ('d' | 'D' | 'w' | 'W' | 's' | 'S')) => {
+                        self.pos += 1;
+                        shorthands.push(c as u8);
                         continue;
                     }
-                    Some('w') => {
-                        ranges.push(('0', '9'));
-                        ranges.push(('A', 'Z'));
-                        ranges.push(('a', 'z'));
-                        ranges.push(('_', '_'));
-                        continue;
-                    }
-                    Some('s') => {
-                        for sc in [' ', '\t', '\n', '\r', '\x0B', '\x0C'] {
-                            ranges.push((sc, sc));
-                        }
-                        continue;
-                    }
-                    Some('n') => '\n',
-                    Some('r') => '\r',
-                    Some('t') => '\t',
-                    Some(c) => c,
-                    None => return Err("SyntaxError: unterminated character class".to_string()),
+                    _ => match self.parse_class_escape()? {
+                        Some(c) => c,
+                        None => continue,
+                    },
                 }
             } else {
                 ch
@@ -440,7 +579,7 @@ impl ReParser {
                 self.pos += 1;
                 let end_ch = self.next().ok_or_else(|| "SyntaxError: unterminated range".to_string())?;
                 let last = if end_ch == '\\' {
-                    self.next().ok_or_else(|| "SyntaxError: unterminated escape".to_string())?
+                    self.parse_class_escape()?.unwrap_or(first)
                 } else {
                     end_ch
                 };
@@ -626,8 +765,8 @@ fn re_atom_matches(atom: &ReAtom, ch: char, re: &JsRegExp) -> bool {
             let hit = ch.is_whitespace();
             if *neg { !hit } else { hit }
         }
-        ReAtom::Class { neg, ranges } => {
-            let hit = ranges.iter().any(|&(lo, hi)| {
+        ReAtom::Class { neg, ranges, shorthands } => {
+            let hit_range = ranges.iter().any(|&(lo, hi)| {
                 if re.ignore_case {
                     let lc = ch.to_ascii_lowercase();
                     lc >= lo.to_ascii_lowercase() && lc <= hi.to_ascii_lowercase()
@@ -635,6 +774,16 @@ fn re_atom_matches(atom: &ReAtom, ch: char, re: &JsRegExp) -> bool {
                     ch >= lo && ch <= hi
                 }
             });
+            let hit_short = shorthands.iter().any(|&s| match s {
+                b'd' => ch.is_ascii_digit(),
+                b'D' => !ch.is_ascii_digit(),
+                b'w' => is_word_char(ch),
+                b'W' => !is_word_char(ch),
+                b's' => ch.is_whitespace(),
+                b'S' => !ch.is_whitespace(),
+                _ => false,
+            });
+            let hit = hit_range || hit_short;
             if *neg { !hit } else { hit }
         }
     }
@@ -884,6 +1033,50 @@ fn match_re_node<'a>(
 
 impl JsRegExp {
     pub fn compile(pattern: &str, flags: &str) -> Result<Self, String> {
+        let mut seen = [false; 8]; // d, g, i, m, s, u, v, y
+        let mut has_u = false;
+        let mut has_v = false;
+        for ch in flags.chars() {
+            let idx = match ch {
+                'd' => 0,
+                'g' => 1,
+                'i' => 2,
+                'm' => 3,
+                's' => 4,
+                'u' => {
+                    has_u = true;
+                    5
+                }
+                'v' => {
+                    has_v = true;
+                    6
+                }
+                'y' => 7,
+                _ => {
+                    return Err(format!(
+                        "SyntaxError: Invalid flags supplied to RegExp constructor '{flags}'"
+                    ));
+                }
+            };
+            if seen[idx] {
+                return Err(format!(
+                    "SyntaxError: Invalid flags supplied to RegExp constructor '{flags}'"
+                ));
+            }
+            seen[idx] = true;
+        }
+        if has_u && has_v {
+            return Err(format!(
+                "SyntaxError: Invalid flags supplied to RegExp constructor '{flags}'"
+            ));
+        }
+        const FLAG_ORDER: [char; 8] = ['d', 'g', 'i', 'm', 's', 'u', 'v', 'y'];
+        let mut canon_flags = String::with_capacity(8);
+        for (i, ch) in FLAG_ORDER.iter().enumerate() {
+            if seen[i] {
+                canon_flags.push(*ch);
+            }
+        }
         let mut parser = ReParser::new(pattern);
         let ast = parser.parse_alt()?;
         if parser.pos != parser.chars.len() {
@@ -892,12 +1085,12 @@ impl JsRegExp {
         let num_groups = parser.group_names.len();
         Ok(Self {
             pattern: pattern.to_string(),
-            flags: flags.to_string(),
-            ignore_case: flags.contains('i'),
-            global: flags.contains('g'),
-            multiline: flags.contains('m'),
-            dot_all: flags.contains('s'),
-            sticky: flags.contains('y'),
+            flags: canon_flags,
+            ignore_case: seen[2],
+            global: seen[1],
+            multiline: seen[3],
+            dot_all: seen[4],
+            sticky: seen[7],
             last_index: 0,
             ast,
             group_names: parser.group_names,
@@ -1223,64 +1416,474 @@ pub fn json_parse(heap: &mut PolyHeap, input: &str) -> Result<PolyValue, String>
     Ok(val)
 }
 
-/// Serialize a [`PolyValue`] into a compact JSON string (`JSON.stringify` subset).
-pub fn json_stringify(heap: &PolyHeap, val: &PolyValue) -> String {
-    match val {
-        PolyValue::Nil | PolyValue::Imm(ImmKind::JsNull | ImmKind::JsUndefined, _) => {
-            "null".to_string()
+fn json_escape_str(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 2);
+    out.push('"');
+    for ch in text.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\x08' => out.push_str("\\b"),
+            '\x0C' => out.push_str("\\f"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => {
+                out.push_str(&format!("\\u{:04x}", c as u32));
+            }
+            c => out.push(c),
         }
-        PolyValue::Bool(b) => b.to_string(),
-        PolyValue::Imm(ImmKind::JsTrue, _) => "true".to_string(),
-        PolyValue::Imm(ImmKind::JsFalse, _) => "false".to_string(),
-        PolyValue::Int(n) => n.to_string(),
+    }
+    out.push('"');
+    out
+}
+
+fn json_stringify_inner(
+    heap: &PolyHeap,
+    val: &PolyValue,
+    visiting: &mut std::collections::HashSet<u64>,
+    depth: usize,
+    space: &str,
+    indent_level: usize,
+    replacer_keys: Option<&[String]>,
+) -> Result<Option<String>, String> {
+    if depth > 128 {
+        return Err("RangeError: Maximum call stack size exceeded".to_string());
+    }
+    match val {
+        PolyValue::Nil | PolyValue::Imm(ImmKind::JsNull, _) => Ok(Some("null".to_string())),
+        PolyValue::Imm(ImmKind::JsUndefined, _)
+        | PolyValue::Closure(_)
+        | PolyValue::Builtin(_)
+        | PolyValue::Symbol(_) => Ok(None),
+        PolyValue::Bool(b) => Ok(Some(b.to_string())),
+        PolyValue::Imm(ImmKind::JsTrue, _) => Ok(Some("true".to_string())),
+        PolyValue::Imm(ImmKind::JsFalse, _) => Ok(Some("false".to_string())),
+        PolyValue::Int(n) => Ok(Some(n.to_string())),
         PolyValue::Float(f) => {
             if f.is_finite() {
-                f.to_string()
+                if *f == 0.0 {
+                    Ok(Some("0".to_string()))
+                } else {
+                    Ok(Some(f.to_string()))
+                }
             } else {
-                "null".to_string()
+                Ok(Some("null".to_string()))
             }
         }
-        PolyValue::Str(s) => {
-            let text = s.to_owned_string();
-            let mut out = String::with_capacity(text.len() + 2);
-            out.push('"');
-            for ch in text.chars() {
-                match ch {
-                    '"' => out.push_str("\\\""),
-                    '\\' => out.push_str("\\\\"),
-                    '\n' => out.push_str("\\n"),
-                    '\r' => out.push_str("\\r"),
-                    '\t' => out.push_str("\\t"),
-                    c => out.push(c),
+        PolyValue::Str(s) => Ok(Some(json_escape_str(&s.to_owned_string()))),
+        PolyValue::Array(id) => {
+            let tag = (1u64 << 60) | (*id & 0x0FFF_FFFF_FFFF_FFFF);
+            if !visiting.insert(tag) {
+                return Err("TypeError: Converting circular structure to JSON".to_string());
+            }
+            let items = heap.arrays.get(id).map(|a| a.to_vec()).unwrap_or_default();
+            let mut parts = Vec::with_capacity(items.len());
+            for v in &items {
+                match json_stringify_inner(heap, v, visiting, depth + 1, space, indent_level + 1, replacer_keys)? {
+                    Some(s) => parts.push(s),
+                    None => parts.push("null".to_string()),
                 }
             }
-            out.push('"');
-            out
-        }
-        PolyValue::Array(id) => {
-            let items = heap.arrays.get(id).map(|a| a.to_vec()).unwrap_or_default();
-            let parts: Vec<String> = items.iter().map(|v| json_stringify(heap, v)).collect();
-            format!("[{}]", parts.join(","))
+            visiting.remove(&tag);
+            if parts.is_empty() || space.is_empty() {
+                Ok(Some(format!("[{}]", parts.join(","))))
+            } else {
+                let inner_indent = space.repeat(indent_level + 1);
+                let outer_indent = space.repeat(indent_level);
+                let sep = format!(",\n{inner_indent}");
+                Ok(Some(format!("[\n{inner_indent}{}\n{outer_indent}]", parts.join(&sep))))
+            }
         }
         PolyValue::PVec(v) => {
-            let parts: Vec<String> = v.to_vec().iter().map(|x| json_stringify(heap, x)).collect();
-            format!("[{}]", parts.join(","))
+            let mut parts = Vec::new();
+            for x in &v.to_vec() {
+                match json_stringify_inner(heap, x, visiting, depth + 1, space, indent_level + 1, replacer_keys)? {
+                    Some(s) => parts.push(s),
+                    None => parts.push("null".to_string()),
+                }
+            }
+            Ok(Some(format!("[{}]", parts.join(","))))
         }
         PolyValue::Object(id) => {
-            if let Some(obj) = heap.objects.get(id) {
-                let keys = obj.own_keys(&heap.shapes);
-                let mut pairs = Vec::with_capacity(keys.len());
-                for k in keys {
+            let tag = (2u64 << 60) | (*id & 0x0FFF_FFFF_FFFF_FFFF);
+            if !visiting.insert(tag) {
+                return Err("TypeError: Converting circular structure to JSON".to_string());
+            }
+            let res = if let Some(obj) = heap.objects.get(id) {
+                let own_keys = obj.own_keys(&heap.shapes);
+                let keys_to_visit: Vec<String> = match replacer_keys {
+                    Some(wl) => wl
+                        .iter()
+                        .filter(|k| obj.get(&heap.shapes, k).is_some())
+                        .cloned()
+                        .collect(),
+                    None => own_keys
+                        .into_iter()
+                        .filter(|k| heap.is_object_enumerable(*id, k))
+                        .collect(),
+                };
+                let mut pairs = Vec::with_capacity(keys_to_visit.len());
+                for k in keys_to_visit {
                     if let Some(v) = obj.get(&heap.shapes, &k) {
-                        pairs.push(format!("\"{k}\":{}", json_stringify(heap, v)));
+                        if let Some(encoded) = json_stringify_inner(
+                            heap,
+                            v,
+                            visiting,
+                            depth + 1,
+                            space,
+                            indent_level + 1,
+                            replacer_keys,
+                        )? {
+                            let ek = json_escape_str(&k);
+                            if space.is_empty() {
+                                pairs.push(format!("{ek}:{encoded}"));
+                            } else {
+                                pairs.push(format!("{ek}: {encoded}"));
+                            }
+                        }
                     }
                 }
-                format!("{{{}}}", pairs.join(","))
+                if pairs.is_empty() || space.is_empty() {
+                    Ok(Some(format!("{{{}}}", pairs.join(","))))
+                } else {
+                    let inner_indent = space.repeat(indent_level + 1);
+                    let outer_indent = space.repeat(indent_level);
+                    let sep = format!(",\n{inner_indent}");
+                    Ok(Some(format!("{{\n{inner_indent}{}\n{outer_indent}}}", pairs.join(&sep))))
+                }
             } else {
-                "{}".to_string()
+                Ok(Some("{}".to_string()))
+            };
+            visiting.remove(&tag);
+            res
+        }
+        PolyValue::RegExp(_) | PolyValue::ArrayBuffer(_) | PolyValue::TypedArray(_) => {
+            Ok(Some("{}".to_string()))
+        }
+        _ => Ok(Some("null".to_string())),
+    }
+}
+
+/// Strict `JSON.stringify(value, replacer, space)` with cycle detection, depth guard, and escaping.
+pub fn json_stringify_strict(
+    heap: &PolyHeap,
+    val: &PolyValue,
+    replacer_keys: Option<&[String]>,
+    space: &str,
+) -> Result<Option<String>, String> {
+    let mut visiting = std::collections::HashSet::new();
+    json_stringify_inner(heap, val, &mut visiting, 0, space, 0, replacer_keys)
+}
+
+/// Serialize a [`PolyValue`] into a compact JSON string (`JSON.stringify` helper).
+pub fn json_stringify(heap: &PolyHeap, val: &PolyValue) -> String {
+    json_stringify_strict(heap, val, None, "")
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| "undefined".to_string())
+}
+
+/// Helper implementing ES `SameValueZero` equality (used by `Map`/`Set`/`includes`).
+pub fn same_value_zero(a: &PolyValue, b: &PolyValue) -> bool {
+    match (a, b) {
+        (PolyValue::Float(x), PolyValue::Float(y)) if x.is_nan() && y.is_nan() => true,
+        (PolyValue::Float(x), PolyValue::Float(y)) if *x == 0.0 && *y == 0.0 => true,
+        _ => a.strict_eq(b),
+    }
+}
+
+/// Compute ES `Object.prototype.toString` tag for any runtime value.
+pub fn object_to_string_tag(heap: &PolyHeap, val: &PolyValue) -> String {
+    let tag = match val {
+        PolyValue::Nil | PolyValue::Imm(ImmKind::JsUndefined, _) => "Undefined",
+        PolyValue::Imm(ImmKind::JsNull, _) => "Null",
+        PolyValue::Bool(_) | PolyValue::Imm(ImmKind::JsTrue | ImmKind::JsFalse, _) => "Boolean",
+        PolyValue::Int(_) | PolyValue::Float(_) => "Number",
+        PolyValue::Str(_) => "String",
+        PolyValue::Symbol(_) => "Symbol",
+        PolyValue::Array(_) => "Array",
+        PolyValue::RegExp(_) => "RegExp",
+        PolyValue::Promise(_) => "Promise",
+        PolyValue::ArrayBuffer(_) => "ArrayBuffer",
+        PolyValue::TypedArray(id) => heap
+            .typed_arrays
+            .get(id)
+            .map_or("TypedArray", |t| t.kind.tag_name()),
+        PolyValue::Closure(_) | PolyValue::Builtin(_) => "Function",
+        PolyValue::Object(id) => {
+            if heap.js_maps.contains_key(id) {
+                "Map"
+            } else if heap.js_sets.contains_key(id) {
+                "Set"
+            } else if heap.js_dates.contains_key(id) {
+                "Date"
+            } else if heap.js_dataviews.contains_key(id) {
+                "DataView"
+            } else if heap.js_error_names.contains_key(id) {
+                "Error"
+            } else {
+                "Object"
             }
         }
-        _ => "null".to_string(),
+        _ => "Object",
+    };
+    format!("[object {tag}]")
+}
+
+fn percent_encode_str(input: &str, component: bool) -> String {
+    let mut out = String::with_capacity(input.len());
+    for &b in input.as_bytes() {
+        let keep = b.is_ascii_alphanumeric()
+            || matches!(b, b'-' | b'_' | b'.' | b'!' | b'~' | b'*' | b'\'' | b'(' | b')')
+            || (!component
+                && matches!(
+                    b,
+                    b';' | b'/' | b'?' | b':' | b'@' | b'&' | b'=' | b'+' | b'$' | b',' | b'#'
+                ));
+        if keep {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+fn percent_decode_str(input: &str) -> Result<String, String> {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            if i + 2 >= bytes.len() {
+                return Err("URIError: URI malformed".to_string());
+            }
+            let h1 = (bytes[i + 1] as char)
+                .to_digit(16)
+                .ok_or_else(|| "URIError: URI malformed".to_string())?;
+            let h2 = (bytes[i + 2] as char)
+                .to_digit(16)
+                .ok_or_else(|| "URIError: URI malformed".to_string())?;
+            out.push(((h1 << 4) | h2) as u8);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).map_err(|_| "URIError: URI malformed".to_string())
+}
+
+/// Dispatch a built-in global or prototype function call with explicit `this_arg`.
+pub fn call_builtin_with_this(
+    heap: &mut PolyHeap,
+    name: &str,
+    this_arg: &PolyValue,
+    args: &[PolyValue],
+) -> Result<PolyValue, String> {
+    if name.starts_with("__bound__:") {
+        let meta_oid = heap.ensure_builtin_props(name);
+        let target = heap.get_prop(&PolyValue::Object(meta_oid), "__target__");
+        let bound_this = heap.get_prop(&PolyValue::Object(meta_oid), "__this__");
+        let mut combined = match heap.get_prop(&PolyValue::Object(meta_oid), "__args__") {
+            PolyValue::Array(aid) => heap.arrays.get(&aid).map(|a| a.to_vec()).unwrap_or_default(),
+            _ => Vec::new(),
+        };
+        combined.extend(args.iter().cloned());
+        return match target {
+            PolyValue::Closure(cl) => {
+                let frame = super::interp::InterpFrame::with_this(
+                    std::sync::Arc::clone(&cl.proto),
+                    cl.upvalues.clone(),
+                    &combined,
+                    bound_this,
+                );
+                super::interp::resume_frame(heap, frame)
+            }
+            PolyValue::Builtin(bname) => call_builtin_with_this(heap, &bname, &bound_this, &combined),
+            _ => Err("TypeError: bound target is not callable".to_string()),
+        };
+    }
+    match name {
+        "Object.prototype.toString" => Ok(PolyValue::Str(PolyString::flat(object_to_string_tag(heap, this_arg)))),
+        "Object.prototype.valueOf" => Ok(this_arg.clone()),
+        "Object.prototype.hasOwnProperty" => {
+            let key = args.first().map_or_else(String::new, |v| v.to_display_string());
+            let has = match this_arg {
+                PolyValue::Object(oid) => heap
+                    .objects
+                    .get(oid)
+                    .is_some_and(|o| o.get(&heap.shapes, &key).is_some()),
+                PolyValue::Array(aid) => {
+                    if key == "length" {
+                        true
+                    } else if let Ok(idx) = key.parse::<usize>() {
+                        heap.arrays.get(aid).is_some_and(|a| idx < a.len())
+                    } else {
+                        heap.array_props.contains_key(&(*aid, key))
+                    }
+                }
+                _ => false,
+            };
+            Ok(PolyValue::Bool(has))
+        }
+        "Object.prototype.isPrototypeOf" => {
+            let ok = match (this_arg, args.first()) {
+                (PolyValue::Object(proto_id), Some(PolyValue::Object(start_oid))) => {
+                    let mut cur = Some(*start_oid);
+                    let mut found = false;
+                    for _ in 0..32 {
+                        let Some(oid) = cur else { break };
+                        let next = heap.objects.get(&oid).and_then(|o| o.proto_id);
+                        if next == Some(*proto_id) {
+                            found = true;
+                            break;
+                        }
+                        cur = next;
+                    }
+                    found
+                }
+                _ => false,
+            };
+            Ok(PolyValue::Bool(ok))
+        }
+        "Object.prototype.propertyIsEnumerable" => {
+            let key = args.first().map_or_else(String::new, |v| v.to_display_string());
+            let en = match this_arg {
+                PolyValue::Object(oid) => {
+                    heap.objects.get(oid).is_some_and(|o| o.get(&heap.shapes, &key).is_some())
+                        && heap.is_object_enumerable(*oid, &key)
+                }
+                PolyValue::Array(aid) => key
+                    .parse::<usize>()
+                    .ok()
+                    .is_some_and(|i| heap.arrays.get(aid).is_some_and(|a| i < a.len())),
+                _ => false,
+            };
+            Ok(PolyValue::Bool(en))
+        }
+        "String.prototype.toString" | "String.prototype.valueOf" => {
+            Ok(PolyValue::Str(PolyString::flat(this_arg.to_display_string())))
+        }
+        "Number.prototype.toString" => {
+            let f = this_arg.to_f64();
+            let s = if let Some(PolyValue::Int(radix)) = args.first() {
+                if (2..=36).contains(radix) && f.is_finite() && f.fract() == 0.0 {
+                    super::interp::format_int_radix(f as i64, *radix as u32)
+                } else {
+                    this_arg.to_display_string()
+                }
+            } else {
+                this_arg.to_display_string()
+            };
+            Ok(PolyValue::Str(PolyString::flat(s)))
+        }
+        "Number.prototype.toFixed" => {
+            let f = this_arg.to_f64();
+            let digits = args.first().map_or(0, |v| v.to_f64().clamp(0.0, 20.0) as usize);
+            Ok(PolyValue::Str(PolyString::flat(format!("{f:.digits$}"))))
+        }
+        "Number.prototype.toExponential" => {
+            let f = this_arg.to_f64();
+            let digits = args.first().map_or(0, |v| v.to_f64().clamp(0.0, 20.0) as usize);
+            Ok(PolyValue::Str(PolyString::flat(format!("{f:.digits$e}"))))
+        }
+        "Number.prototype.toPrecision" => {
+            let f = this_arg.to_f64();
+            let digits = args.first().map_or(0, |v| v.to_f64().clamp(0.0, 20.0) as usize);
+            Ok(PolyValue::Str(PolyString::flat(format!("{f:.digits$}"))))
+        }
+        "Number.prototype.valueOf" => Ok(this_arg.clone()),
+        "Boolean.prototype.toString" => Ok(PolyValue::Str(PolyString::flat(if this_arg.is_truthy() { "true" } else { "false" }))),
+        "Boolean.prototype.valueOf" => Ok(PolyValue::Bool(this_arg.is_truthy())),
+        "Function.prototype.toString" => Ok(PolyValue::Str(PolyString::flat("function () { [native code] }"))),
+        "Function.prototype.call" => {
+            let call_this = args.first().cloned().unwrap_or(PolyValue::Imm(ImmKind::JsUndefined, 0));
+            let call_args: Vec<PolyValue> = args.iter().skip(1).cloned().collect();
+            match this_arg {
+                PolyValue::Closure(cl) => {
+                    let cf = super::interp::InterpFrame::with_this(
+                        std::sync::Arc::clone(&cl.proto),
+                        cl.upvalues.clone(),
+                        &call_args,
+                        call_this,
+                    );
+                    super::interp::resume_frame(heap, cf)
+                }
+                PolyValue::Builtin(bname) => call_builtin_with_this(heap, bname, &call_this, &call_args),
+                other => Err(format!("TypeError: {} is not a function", other.to_display_string())),
+            }
+        }
+        "Function.prototype.apply" => {
+            let call_this = args.first().cloned().unwrap_or(PolyValue::Imm(ImmKind::JsUndefined, 0));
+            let call_args: Vec<PolyValue> = match args.get(1) {
+                Some(PolyValue::Array(aid)) => heap.arrays.get(aid).map(|a| a.to_vec()).unwrap_or_default(),
+                _ => Vec::new(),
+            };
+            match this_arg {
+                PolyValue::Closure(cl) => {
+                    let cf = super::interp::InterpFrame::with_this(
+                        std::sync::Arc::clone(&cl.proto),
+                        cl.upvalues.clone(),
+                        &call_args,
+                        call_this,
+                    );
+                    super::interp::resume_frame(heap, cf)
+                }
+                PolyValue::Builtin(bname) => call_builtin_with_this(heap, bname, &call_this, &call_args),
+                other => Err(format!("TypeError: {} is not a function", other.to_display_string())),
+            }
+        }
+        "Function.prototype.bind" => {
+            let bound_this = args.first().cloned().unwrap_or(PolyValue::Imm(ImmKind::JsUndefined, 0));
+            let bound_args: Vec<PolyValue> = args.iter().skip(1).cloned().collect();
+            let bid = heap.alloc_id();
+            let bkey = format!("__bound__:{bid}");
+            let meta_oid = heap.ensure_builtin_props(&bkey);
+            let _ = heap.set_prop(&PolyValue::Object(meta_oid), "__target__", this_arg.clone());
+            let _ = heap.set_prop(&PolyValue::Object(meta_oid), "__this__", bound_this);
+            let aid = heap.alloc_array(bound_args);
+            let _ = heap.set_prop(&PolyValue::Object(meta_oid), "__args__", PolyValue::Array(aid));
+            Ok(PolyValue::Builtin(bkey))
+        }
+        "Error.prototype.toString" => {
+            let name = match heap.get_prop(this_arg, "name") {
+                PolyValue::Nil | PolyValue::Imm(ImmKind::JsUndefined, _) => "Error".to_string(),
+                v => v.to_display_string(),
+            };
+            let msg = match heap.get_prop(this_arg, "message") {
+                PolyValue::Nil | PolyValue::Imm(ImmKind::JsUndefined, _) => String::new(),
+                v => v.to_display_string(),
+            };
+            let s = if name.is_empty() {
+                msg
+            } else if msg.is_empty() {
+                name
+            } else {
+                format!("{name}: {msg}")
+            };
+            Ok(PolyValue::Str(PolyString::flat(s)))
+        }
+        "encodeURI" => Ok(PolyValue::Str(PolyString::flat(percent_encode_str(
+            &args.first().map_or_else(String::new, |v| v.to_display_string()),
+            false,
+        )))),
+        "encodeURIComponent" => Ok(PolyValue::Str(PolyString::flat(percent_encode_str(
+            &args.first().map_or_else(String::new, |v| v.to_display_string()),
+            true,
+        )))),
+        "decodeURI" | "decodeURIComponent" => {
+            let raw = args.first().map_or_else(String::new, |v| v.to_display_string());
+            Ok(PolyValue::Str(PolyString::flat(percent_decode_str(&raw)?)))
+        }
+        _ => {
+            if let Some((type_name, method)) = name.split_once(".prototype.") {
+                let _ = type_name;
+                return call_method(heap, this_arg, method, args);
+            }
+            call_builtin(heap, name, args)
+        }
     }
 }
 
@@ -1332,16 +1935,49 @@ pub fn call_builtin(heap: &mut PolyHeap, name: &str, args: &[PolyValue]) -> Resu
             json_parse(heap, text)
         }
         "JSON.stringify" => {
-            let v = args.first().cloned().unwrap_or(PolyValue::Nil);
-            Ok(PolyValue::Str(PolyString::flat(json_stringify(heap, &v))))
+            let v = args.first().cloned().unwrap_or(PolyValue::Imm(ImmKind::JsUndefined, 0));
+            let replacer_keys: Option<Vec<String>> = match args.get(1) {
+                Some(PolyValue::Array(aid)) => heap.arrays.get(aid).map(|a| {
+                    let mut seen = std::collections::HashSet::new();
+                    a.to_vec()
+                        .into_iter()
+                        .filter_map(|item| match item {
+                            PolyValue::Str(s) => Some(s.to_owned_string()),
+                            PolyValue::Int(n) => Some(n.to_string()),
+                            PolyValue::Float(f) if f.is_finite() => Some(f.to_string()),
+                            _ => None,
+                        })
+                        .filter(|k| seen.insert(k.clone()))
+                        .collect()
+                }),
+                _ => None,
+            };
+            let space = match args.get(2) {
+                Some(PolyValue::Int(n)) => " ".repeat((*n).clamp(0, 10) as usize),
+                Some(PolyValue::Float(f)) if f.is_finite() => " ".repeat(((*f).trunc() as i64).clamp(0, 10) as usize),
+                Some(PolyValue::Str(s)) => s.to_owned_string().chars().take(10).collect(),
+                _ => String::new(),
+            };
+            match json_stringify_strict(heap, &v, replacer_keys.as_deref(), &space)? {
+                Some(s) => Ok(PolyValue::Str(PolyString::flat(s))),
+                None => Ok(PolyValue::Imm(ImmKind::JsUndefined, 0)),
+            }
         }
         "Object.keys" => {
             let keys = match args.first() {
                 Some(PolyValue::Object(id)) => heap
                     .objects
                     .get(id)
-                    .map(|o| o.own_keys(&heap.shapes))
+                    .map(|o| {
+                        o.own_keys(&heap.shapes)
+                            .into_iter()
+                            .filter(|k| heap.is_object_enumerable(*id, k))
+                            .collect::<Vec<_>>()
+                    })
                     .unwrap_or_default(),
+                Some(PolyValue::Array(id)) => (0..heap.arrays.get(id).map_or(0, |a| a.len()))
+                    .map(|i| i.to_string())
+                    .collect(),
                 _ => Vec::new(),
             };
             let vals = keys
@@ -1356,11 +1992,13 @@ pub fn call_builtin(heap: &mut PolyHeap, name: &str, args: &[PolyValue]) -> Resu
                 if let Some(obj) = heap.objects.get(id) {
                     let keys = obj.own_keys(&heap.shapes);
                     for k in keys {
-                        vals.push(
-                            obj.get(&heap.shapes, &k)
-                                .cloned()
-                                .unwrap_or(PolyValue::Imm(ImmKind::JsUndefined, 0)),
-                        );
+                        if heap.is_object_enumerable(*id, &k) {
+                            vals.push(
+                                obj.get(&heap.shapes, &k)
+                                    .cloned()
+                                    .unwrap_or(PolyValue::Imm(ImmKind::JsUndefined, 0)),
+                            );
+                        }
                     }
                 }
             }
@@ -1372,11 +2010,13 @@ pub fn call_builtin(heap: &mut PolyHeap, name: &str, args: &[PolyValue]) -> Resu
                 if let Some(obj) = heap.objects.get(id) {
                     let keys = obj.own_keys(&heap.shapes);
                     for k in keys {
-                        let v = obj
-                            .get(&heap.shapes, &k)
-                            .cloned()
-                            .unwrap_or(PolyValue::Imm(ImmKind::JsUndefined, 0));
-                        pairs.push((k, v));
+                        if heap.is_object_enumerable(*id, &k) {
+                            let v = obj
+                                .get(&heap.shapes, &k)
+                                .cloned()
+                                .unwrap_or(PolyValue::Imm(ImmKind::JsUndefined, 0));
+                            pairs.push((k, v));
+                        }
                     }
                 }
             }
@@ -1523,33 +2163,57 @@ pub fn call_builtin(heap: &mut PolyHeap, name: &str, args: &[PolyValue]) -> Resu
         "Math.cos" => Ok(PolyValue::Float(args.first().map_or(f64::NAN, |a| a.to_f64().cos()))),
         "Math.log" => Ok(PolyValue::Float(args.first().map_or(f64::NAN, |a| a.to_f64().ln()))),
         "Math.exp" => Ok(PolyValue::Float(args.first().map_or(f64::NAN, |a| a.to_f64().exp()))),
-        "Number.isNaN" => Ok(PolyValue::Bool(matches!(
-            args.first(),
-            Some(PolyValue::Float(f)) if f.is_nan()
-        ))),
-        "Number.isFinite" => Ok(PolyValue::Bool(match args.first() {
-            Some(PolyValue::Int(_)) => true,
-            Some(PolyValue::Float(f)) => f.is_finite(),
-            _ => false,
-        })),
-        "parseInt" => {
-            let s = args.first().map_or_else(String::new, |v| v.to_display_string());
-            let radix = args.get(1).map_or(10u32, |v| (v.to_f64() as i64).clamp(2, 36) as u32);
-            let trimmed = s.trim();
-            match i64::from_str_radix(trimmed, radix) {
-                Ok(n) => Ok(PolyValue::Int(n)),
-                Err(_) => Ok(PolyValue::Float(f64::NAN)),
-            }
-        }
-        "parseFloat" => {
-            let s = args.first().map_or_else(String::new, |v| v.to_display_string());
-            Ok(PolyValue::Float(s.trim().parse::<f64>().unwrap_or(f64::NAN)))
-        }
         "BigInt" => {
             let raw = args.first().map_or_else(|| "0".to_string(), |v| v.to_display_string());
             let trimmed = raw.trim().trim_end_matches('n');
             let n = trimmed.parse::<i64>().unwrap_or(0);
             Ok(PolyValue::Int(n))
+        }
+        "Array.from" => {
+            let mut out = match args.first() {
+                Some(PolyValue::Array(aid)) => heap.arrays.get(aid).map(|a| a.to_vec()).unwrap_or_default(),
+                Some(PolyValue::Str(s)) => s
+                    .to_owned_string()
+                    .chars()
+                    .map(|c| PolyValue::Str(PolyString::flat(c.to_string())))
+                    .collect(),
+                Some(PolyValue::Object(oid)) if heap.js_sets.contains_key(oid) => {
+                    heap.js_sets.get(oid).cloned().unwrap_or_default()
+                }
+                Some(PolyValue::Object(oid)) if heap.js_maps.contains_key(oid) => {
+                    heap.js_maps
+                        .get(oid)
+                        .cloned()
+                        .unwrap_or_default()
+                        .into_iter()
+                        .map(|(k, v)| PolyValue::Array(heap.alloc_array(vec![k, v])))
+                        .collect()
+                }
+                Some(PolyValue::TypedArray(tid)) => {
+                    let len = heap.typed_arrays.get(tid).map_or(0, |t| t.length);
+                    (0..len).filter_map(|i| typed_array_get(heap, *tid, i)).collect()
+                }
+                Some(v @ PolyValue::Object(_)) => {
+                    let len = heap.get_prop(v, "length").to_f64().max(0.0) as usize;
+                    (0..len.min(100_000))
+                        .map(|i| heap.get_prop(v, &i.to_string()))
+                        .collect()
+                }
+                _ => Vec::new(),
+            };
+            if let Some(PolyValue::Closure(map_fn)) = args.get(1).cloned() {
+                let mut mapped = Vec::with_capacity(out.len());
+                for (i, item) in out.into_iter().enumerate() {
+                    let cf = super::interp::InterpFrame::new(
+                        std::sync::Arc::clone(&map_fn.proto),
+                        map_fn.upvalues.clone(),
+                        &[item, PolyValue::Int(i as i64)],
+                    );
+                    mapped.push(super::interp::resume_frame(heap, cf)?);
+                }
+                out = mapped;
+            }
+            Ok(PolyValue::Array(heap.alloc_array(out)))
         }
         "Array.isArray" => Ok(PolyValue::Bool(matches!(
             args.first(),
@@ -1558,15 +2222,241 @@ pub fn call_builtin(heap: &mut PolyHeap, name: &str, args: &[PolyValue]) -> Resu
         "Array.of" => Ok(PolyValue::Array(heap.alloc_array(args.to_vec()))),
         "Symbol" => {
             let desc = args.first().map_or_else(String::new, |v| v.to_display_string());
-            Ok(PolyValue::Symbol(format!("Symbol({desc})")))
+            let sid = heap.alloc_id();
+            Ok(PolyValue::Symbol(format!("Symbol({desc})#{sid}")))
         }
         "Symbol.for" => {
-            let desc = args.first().map_or_else(String::new, |v| v.to_display_string());
-            Ok(PolyValue::Symbol(format!("Symbol.for({desc})")))
+            let key = args.first().map_or_else(String::new, |v| v.to_display_string());
+            if let Some(existing) = heap.js_symbol_registry.get(&key).cloned() {
+                return Ok(PolyValue::Symbol(existing));
+            }
+            let sym = format!("Symbol.for({key})");
+            heap.js_symbol_registry.insert(key, sym.clone());
+            Ok(PolyValue::Symbol(sym))
+        }
+        "Symbol.keyFor" => {
+            let target = args.first().map_or_else(String::new, |v| v.to_display_string());
+            let found = heap
+                .js_symbol_registry
+                .iter()
+                .find(|(_, v)| **v == target)
+                .map(|(k, _)| PolyValue::Str(PolyString::flat(k.as_str())))
+                .unwrap_or(PolyValue::Imm(ImmKind::JsUndefined, 0));
+            Ok(found)
         }
         "String.fromCharCode" => {
             let units: Vec<u16> = args.iter().map(|a| (a.to_f64() as i64) as u16).collect();
             Ok(PolyValue::Str(PolyString::from_utf16_units(units)))
+        }
+        "String.raw" => {
+            let first = args.first().cloned().unwrap_or(PolyValue::Imm(ImmKind::JsUndefined, 0));
+            let raw_val = match &first {
+                PolyValue::Array(aid) => heap
+                    .array_props
+                    .get(&(*aid, "raw".to_string()))
+                    .cloned()
+                    .unwrap_or(first.clone()),
+                PolyValue::Object(_) => {
+                    let r = heap.get_prop(&first, "raw");
+                    if matches!(r, PolyValue::Nil | PolyValue::Imm(ImmKind::JsUndefined, _)) {
+                        first.clone()
+                    } else {
+                        r
+                    }
+                }
+                _ => first.clone(),
+            };
+            let segments: Vec<String> = match raw_val {
+                PolyValue::Array(aid) => heap
+                    .arrays
+                    .get(&aid)
+                    .map(|a| a.to_vec().into_iter().map(|v| v.to_display_string()).collect())
+                    .unwrap_or_default(),
+                PolyValue::Str(s) => s.to_owned_string().chars().map(|c| c.to_string()).collect(),
+                _ => Vec::new(),
+            };
+            let mut out = String::new();
+            for (i, seg) in segments.iter().enumerate() {
+                out.push_str(seg);
+                if i + 1 < segments.len() {
+                    if let Some(sub) = args.get(i + 1) {
+                        out.push_str(&sub.to_display_string());
+                    }
+                }
+            }
+            Ok(PolyValue::Str(PolyString::flat(out)))
+        }
+        "Uint8Array.from" => {
+            let mut items: Vec<PolyValue> = match args.first() {
+                Some(PolyValue::Array(aid)) => heap.arrays.get(aid).map(|a| a.to_vec()).unwrap_or_default(),
+                Some(PolyValue::TypedArray(tid)) => {
+                    let len = heap.typed_arrays.get(tid).map_or(0, |t| t.length);
+                    (0..len).filter_map(|i| typed_array_get(heap, *tid, i)).collect()
+                }
+                Some(PolyValue::Str(s)) => s
+                    .to_owned_string()
+                    .chars()
+                    .map(|c| PolyValue::Str(PolyString::flat(c.to_string())))
+                    .collect(),
+                _ => Vec::new(),
+            };
+            if let Some(PolyValue::Closure(map_fn)) = args.get(1).cloned() {
+                let mut mapped = Vec::with_capacity(items.len());
+                for (i, v) in items.into_iter().enumerate() {
+                    let cf = super::interp::InterpFrame::new(
+                        std::sync::Arc::clone(&map_fn.proto),
+                        map_fn.upvalues.clone(),
+                        &[v, PolyValue::Int(i as i64)],
+                    );
+                    mapped.push(super::interp::resume_frame(heap, cf)?);
+                }
+                items = mapped;
+            }
+            let bid = heap.alloc_buffer(items.len());
+            let id = heap.alloc_id();
+            heap.typed_arrays.insert(
+                id,
+                TypedArrayData {
+                    buffer_id: bid,
+                    kind: TypedArrayKind::Uint8,
+                    byte_offset: 0,
+                    length: items.len(),
+                },
+            );
+            for (i, v) in items.into_iter().enumerate() {
+                typed_array_set(heap, id, i, v);
+            }
+            Ok(PolyValue::TypedArray(id))
+        }
+        "Buffer.alloc" | "Buffer.allocUnsafe" => {
+            let len = args.first().map_or(0.0, |v| v.to_f64().max(0.0)) as usize;
+            let fill = args.get(1).map_or(0u8, |v| (v.to_f64() as i64) as u8);
+            let bid = heap.alloc_buffer(len);
+            if fill != 0 {
+                if let Some(buf) = heap.buffers.get_mut(&bid) {
+                    buf.fill(fill);
+                }
+            }
+            let id = heap.alloc_id();
+            heap.typed_arrays.insert(
+                id,
+                TypedArrayData {
+                    buffer_id: bid,
+                    kind: TypedArrayKind::Uint8,
+                    byte_offset: 0,
+                    length: len,
+                },
+            );
+            Ok(PolyValue::TypedArray(id))
+        }
+        "Buffer.from" => {
+            let bytes: Vec<u8> = match args.first() {
+                Some(PolyValue::Str(s)) => s.to_owned_string().into_bytes(),
+                Some(PolyValue::Array(aid)) => heap
+                    .arrays
+                    .get(aid)
+                    .map(|a| a.to_vec().into_iter().map(|v| (v.to_f64() as i64) as u8).collect())
+                    .unwrap_or_default(),
+                Some(PolyValue::TypedArray(tid)) => heap
+                    .typed_arrays
+                    .get(tid)
+                    .and_then(|ta| {
+                        heap.buffers
+                            .get(&ta.buffer_id)
+                            .and_then(|b| b.get(ta.byte_offset..ta.byte_offset + ta.length).map(|s| s.to_vec()))
+                    })
+                    .unwrap_or_default(),
+                Some(PolyValue::ArrayBuffer(bid)) => heap.buffers.get(bid).cloned().unwrap_or_default(),
+                _ => Vec::new(),
+            };
+            let len = bytes.len();
+            let bid = heap.alloc_id();
+            heap.buffers.insert(bid, bytes);
+            let id = heap.alloc_id();
+            heap.typed_arrays.insert(
+                id,
+                TypedArrayData {
+                    buffer_id: bid,
+                    kind: TypedArrayKind::Uint8,
+                    byte_offset: 0,
+                    length: len,
+                },
+            );
+            Ok(PolyValue::TypedArray(id))
+        }
+        "Buffer.isBuffer" => Ok(PolyValue::Bool(matches!(
+            args.first(),
+            Some(PolyValue::TypedArray(tid)) if heap.typed_arrays.get(tid).is_some_and(|t| t.kind == TypedArrayKind::Uint8)
+        ))),
+        "Buffer.concat" => {
+            let mut out = Vec::new();
+            if let Some(PolyValue::Array(aid)) = args.first() {
+                let items = heap.arrays.get(aid).map(|a| a.to_vec()).unwrap_or_default();
+                for it in items {
+                    if let PolyValue::TypedArray(tid) = it {
+                        if let Some(ta) = heap.typed_arrays.get(&tid) {
+                            if let Some(b) = heap.buffers.get(&ta.buffer_id) {
+                                if let Some(s) = b.get(ta.byte_offset..ta.byte_offset + ta.length) {
+                                    out.extend_from_slice(s);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            let len = out.len();
+            let bid = heap.alloc_id();
+            heap.buffers.insert(bid, out);
+            let id = heap.alloc_id();
+            heap.typed_arrays.insert(
+                id,
+                TypedArrayData {
+                    buffer_id: bid,
+                    kind: TypedArrayKind::Uint8,
+                    byte_offset: 0,
+                    length: len,
+                },
+            );
+            Ok(PolyValue::TypedArray(id))
+        }
+        "Buffer.byteLength" => {
+            let s = args.first().map_or_else(String::new, |v| v.to_display_string());
+            Ok(PolyValue::Int(s.len() as i64))
+        }
+        "crypto.getRandomValues" => {
+            let Some(PolyValue::TypedArray(tid)) = args.first().cloned() else {
+                return Err("TypeError: crypto.getRandomValues requires a TypedArray".to_string());
+            };
+            let Some(ta) = heap.typed_arrays.get(&tid).cloned() else {
+                return Err("TypeError: invalid TypedArray".to_string());
+            };
+            let byte_len = ta.byte_len();
+            let mut seed = {
+                use std::hash::{BuildHasher, Hasher};
+                let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+                h.write_u64(
+                    std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_nanos() as u64)
+                        .unwrap_or(0x9E37_79B9_7F4A_7C15),
+                );
+                h.write_u64(tid);
+                h.finish()
+            };
+            if seed == 0 {
+                seed = 0x5EED_CAFE_BABE_1234;
+            }
+            if let Some(buf) = heap.buffers.get_mut(&ta.buffer_id) {
+                if let Some(slice) = buf.get_mut(ta.byte_offset..ta.byte_offset + byte_len) {
+                    for b in slice.iter_mut() {
+                        seed ^= seed << 13;
+                        seed ^= seed >> 7;
+                        seed ^= seed << 17;
+                        *b = (seed & 0xFF) as u8;
+                    }
+                }
+            }
+            Ok(PolyValue::TypedArray(tid))
         }
         "String.fromCodePoint" => {
             let mut units = Vec::new();
@@ -1616,50 +2506,534 @@ pub fn call_builtin(heap: &mut PolyHeap, name: &str, args: &[PolyValue]) -> Resu
         "Math.cosh" => Ok(PolyValue::Float(args.first().map_or(f64::NAN, |v| v.to_f64().cosh()))),
         "Math.tanh" => Ok(PolyValue::Float(args.first().map_or(f64::NAN, |v| v.to_f64().tanh()))),
         "defineProperty" | "Object.defineProperty" => {
-            if let (Some(target), Some(key_v), Some(desc)) = (args.first(), args.get(1), args.get(2)) {
-                let key = key_v.to_display_string();
-                let val = heap.get_prop(desc, "value");
-                if !matches!(val, PolyValue::Nil) {
-                    let _ = heap.set_prop(target, &key, val);
+            let Some(target) = args.first() else {
+                return Err("TypeError: Object.defineProperty called on non-object".to_string());
+            };
+            let Some(key_v) = args.get(1) else {
+                return Ok(target.clone());
+            };
+            let Some(desc) = args.get(2) else {
+                return Err("TypeError: Property description must be an object".to_string());
+            };
+            let key = key_v.to_display_string();
+            let val = heap.get_prop(desc, "value");
+            let w_v = heap.get_prop(desc, "writable");
+            let e_v = heap.get_prop(desc, "enumerable");
+            let c_v = heap.get_prop(desc, "configurable");
+            let get_v = heap.get_prop(desc, "get");
+            let set_v = heap.get_prop(desc, "set");
+            if let PolyValue::Object(oid) = target {
+                if !matches!(w_v, PolyValue::Nil) || !matches!(e_v, PolyValue::Nil) || !matches!(c_v, PolyValue::Nil) {
+                    let prev = heap.prop_attrs.get(&(*oid, key.clone())).copied().unwrap_or(0b111);
+                    let w = if matches!(w_v, PolyValue::Nil) { (prev & 1) != 0 } else { w_v.is_truthy() };
+                    let e = if matches!(e_v, PolyValue::Nil) { (prev & 2) != 0 } else { e_v.is_truthy() };
+                    let c = if matches!(c_v, PolyValue::Nil) { (prev & 4) != 0 } else { c_v.is_truthy() };
+                    let bits = (if w { 1 } else { 0 }) | (if e { 2 } else { 0 }) | (if c { 4 } else { 0 });
+                    heap.prop_attrs.insert((*oid, key.clone()), bits);
+                }
+                if !matches!(get_v, PolyValue::Nil) || !matches!(set_v, PolyValue::Nil) {
+                    let g = if matches!(get_v, PolyValue::Nil) { None } else { Some(get_v) };
+                    let s = if matches!(set_v, PolyValue::Nil) { None } else { Some(set_v) };
+                    heap.accessors.insert((*oid, key.clone()), (g, s));
+                }
+            }
+            if !matches!(val, PolyValue::Nil) {
+                let _ = heap.set_prop(target, &key, val);
+            }
+            Ok(target.clone())
+        }
+        "defineProperties" | "Object.defineProperties" => {
+            if let (Some(target), Some(PolyValue::Object(props_id))) = (args.first(), args.get(1)) {
+                let keys = heap
+                    .objects
+                    .get(props_id)
+                    .map(|o| o.own_keys(&heap.shapes))
+                    .unwrap_or_default();
+                for k in keys {
+                    let desc = heap.get_prop(&PolyValue::Object(*props_id), &k);
+                    let _ = call_builtin(
+                        heap,
+                        "Object.defineProperty",
+                        &[target.clone(), PolyValue::Str(PolyString::flat(k)), desc],
+                    )?;
                 }
                 Ok(target.clone())
             } else {
-                Ok(PolyValue::Imm(ImmKind::JsUndefined, 0))
+                Err("TypeError: Object.defineProperties called on non-object".to_string())
             }
         }
         "getOwnPropertyDescriptor" | "Object.getOwnPropertyDescriptor" => {
             if let (Some(target), Some(key_v)) = (args.first(), args.get(1)) {
                 let key = key_v.to_display_string();
-                let val = heap.get_prop(target, &key);
-                if matches!(val, PolyValue::Nil) {
+                let own_val = match target {
+                    PolyValue::Object(oid) => heap
+                        .objects
+                        .get(oid)
+                        .and_then(|o| o.get(&heap.shapes, &key).cloned()),
+                    PolyValue::Array(aid) if key == "length" => {
+                        Some(PolyValue::Int(heap.arrays.get(aid).map_or(0, |a| a.len()) as i64))
+                    }
+                    PolyValue::Array(aid) => key
+                        .parse::<usize>()
+                        .ok()
+                        .and_then(|i| heap.arrays.get(aid).and_then(|a| a.get(i)))
+                        .or_else(|| heap.array_props.get(&(*aid, key.clone())).cloned()),
+                    PolyValue::Closure(_) | PolyValue::Builtin(_) => {
+                        let oid = match target {
+                            PolyValue::Closure(cl) => Some(heap.ensure_fn_props(cl)),
+                            PolyValue::Builtin(b) => Some(heap.ensure_builtin_props(b)),
+                            _ => None,
+                        };
+                        oid.and_then(|id| heap.objects.get(&id).and_then(|o| o.get(&heap.shapes, &key).cloned()))
+                    }
+                    _ => None,
+                };
+                let Some(val) = own_val else {
                     return Ok(PolyValue::Imm(ImmKind::JsUndefined, 0));
-                }
-                let desc = heap.alloc_object(None);
+                };
+                let (w, e, c) = match target {
+                    PolyValue::Object(oid) => (
+                        heap.is_object_writable(*oid, &key),
+                        heap.is_object_enumerable(*oid, &key),
+                        heap.is_object_configurable(*oid, &key),
+                    ),
+                    _ => (true, true, true),
+                };
+                let desc = heap.alloc_object(heap.js_prototypes.get("Object").copied());
                 let _ = heap.set_prop(&PolyValue::Object(desc), "value", val);
-                let _ = heap.set_prop(&PolyValue::Object(desc), "writable", PolyValue::Bool(true));
-                let _ = heap.set_prop(&PolyValue::Object(desc), "enumerable", PolyValue::Bool(true));
-                let _ = heap.set_prop(&PolyValue::Object(desc), "configurable", PolyValue::Bool(true));
+                let _ = heap.set_prop(&PolyValue::Object(desc), "writable", PolyValue::Bool(w));
+                let _ = heap.set_prop(&PolyValue::Object(desc), "enumerable", PolyValue::Bool(e));
+                let _ = heap.set_prop(&PolyValue::Object(desc), "configurable", PolyValue::Bool(c));
                 Ok(PolyValue::Object(desc))
             } else {
                 Ok(PolyValue::Imm(ImmKind::JsUndefined, 0))
             }
         }
-        "getOwnPropertyNames" | "Object.getOwnPropertyNames" => {
-            call_builtin(heap, "Object.keys", args)
+        "getOwnPropertyDescriptors" | "Object.getOwnPropertyDescriptors" => {
+            let out = heap.alloc_object(heap.js_prototypes.get("Object").copied());
+            if let Some(target @ PolyValue::Object(id)) = args.first() {
+                let keys = heap
+                    .objects
+                    .get(id)
+                    .map(|o| o.own_keys(&heap.shapes))
+                    .unwrap_or_default();
+                for k in keys {
+                    let desc = call_builtin(
+                        heap,
+                        "Object.getOwnPropertyDescriptor",
+                        &[target.clone(), PolyValue::Str(PolyString::flat(k.clone()))],
+                    )?;
+                    let _ = heap.set_prop(&PolyValue::Object(out), &k, desc);
+                }
+            }
+            Ok(PolyValue::Object(out))
         }
-        "isExtensible" | "Object.isExtensible" => Ok(PolyValue::Bool(true)),
-        "preventExtensions" | "seal" | "Object.preventExtensions" | "Object.seal" => {
+        "getOwnPropertyNames" | "Object.getOwnPropertyNames" => {
+            let keys = match args.first() {
+                Some(PolyValue::Object(id)) => heap
+                    .objects
+                    .get(id)
+                    .map(|o| o.own_keys(&heap.shapes))
+                    .unwrap_or_default(),
+                Some(PolyValue::Array(id)) => {
+                    let mut ks: Vec<String> = (0..heap.arrays.get(id).map_or(0, |a| a.len()))
+                        .map(|i| i.to_string())
+                        .collect();
+                    ks.push("length".to_string());
+                    ks
+                }
+                _ => Vec::new(),
+            };
+            let vals = keys
+                .into_iter()
+                .map(|k| PolyValue::Str(PolyString::flat(k)))
+                .collect();
+            Ok(PolyValue::Array(heap.alloc_array(vals)))
+        }
+        "isExtensible" | "Object.isExtensible" => {
+            let ext = match args.first() {
+                Some(PolyValue::Object(id)) => heap.objects.get(id).is_some_and(|o| o.extensible),
+                _ => false,
+            };
+            Ok(PolyValue::Bool(ext))
+        }
+        "preventExtensions" | "Object.preventExtensions" => {
+            if let Some(PolyValue::Object(id)) = args.first() {
+                if let Some(o) = heap.objects.get_mut(id) {
+                    o.extensible = false;
+                }
+                return Ok(PolyValue::Object(*id));
+            }
             Ok(args.first().cloned().unwrap_or(PolyValue::Imm(ImmKind::JsUndefined, 0)))
+        }
+        "seal" | "Object.seal" => {
+            if let Some(PolyValue::Object(id)) = args.first() {
+                if let Some(o) = heap.objects.get_mut(id) {
+                    o.extensible = false;
+                }
+                heap.sealed_objs.insert(*id);
+                return Ok(PolyValue::Object(*id));
+            }
+            Ok(args.first().cloned().unwrap_or(PolyValue::Imm(ImmKind::JsUndefined, 0)))
+        }
+        "isSealed" | "Object.isSealed" => {
+            let sealed = match args.first() {
+                Some(PolyValue::Object(id)) => {
+                    heap.sealed_objs.contains(id)
+                        || heap.objects.get(id).is_some_and(|o| o.frozen)
+                }
+                _ => true,
+            };
+            Ok(PolyValue::Bool(sealed))
         }
         "Object" => {
             if let Some(v @ (PolyValue::Object(_) | PolyValue::Array(_) | PolyValue::Closure(_))) = args.first() {
                 Ok(v.clone())
             } else {
-                Ok(PolyValue::Object(heap.alloc_object(None)))
+                Ok(PolyValue::Object(heap.alloc_object(heap.js_prototypes.get("Object").copied())))
             }
         }
-        "Map" | "Set" => Ok(PolyValue::Object(heap.alloc_object(None))),
-        "Promise" => Ok(PolyValue::Promise(heap.event_loop.create_promise())),
+        "Map" | "WeakMap" => {
+            let ctor_oid = heap.ensure_builtin_props(name);
+            let proto_id = match heap.get_prop(&PolyValue::Object(ctor_oid), "prototype") {
+                PolyValue::Object(pid) => Some(pid),
+                _ => None,
+            };
+            let id = heap.alloc_object(proto_id);
+            let mut entries = Vec::new();
+            if let Some(PolyValue::Array(aid)) = args.first() {
+                for row in heap.arrays.get(aid).map(|a| a.to_vec()).unwrap_or_default() {
+                    if let PolyValue::Array(rid) = row {
+                        let pair = heap.arrays.get(&rid).map(|a| a.to_vec()).unwrap_or_default();
+                        if let Some(k) = pair.first().cloned() {
+                            let v = pair.get(1).cloned().unwrap_or(PolyValue::Imm(ImmKind::JsUndefined, 0));
+                            if let Some(slot) = entries.iter_mut().find(|(ek, _): &&mut (PolyValue, PolyValue)| same_value_zero(ek, &k)) {
+                                slot.1 = v;
+                            } else {
+                                entries.push((k, v));
+                            }
+                        }
+                    }
+                }
+            }
+            heap.js_maps.insert(id, entries);
+            Ok(PolyValue::Object(id))
+        }
+        "Set" | "WeakSet" => {
+            let ctor_oid = heap.ensure_builtin_props(name);
+            let proto_id = match heap.get_prop(&PolyValue::Object(ctor_oid), "prototype") {
+                PolyValue::Object(pid) => Some(pid),
+                _ => None,
+            };
+            let id = heap.alloc_object(proto_id);
+            let mut items = Vec::new();
+            if let Some(PolyValue::Array(aid)) = args.first() {
+                for v in heap.arrays.get(aid).map(|a| a.to_vec()).unwrap_or_default() {
+                    if !items.iter().any(|existing: &PolyValue| same_value_zero(existing, &v)) {
+                        items.push(v);
+                    }
+                }
+            }
+            heap.js_sets.insert(id, items);
+            Ok(PolyValue::Object(id))
+        }
+        "Date" => {
+            let ctor_oid = heap.ensure_builtin_props("Date");
+            let proto_id = match heap.get_prop(&PolyValue::Object(ctor_oid), "prototype") {
+                PolyValue::Object(pid) => Some(pid),
+                _ => None,
+            };
+            let id = heap.alloc_object(proto_id);
+            let ms = match args.first() {
+                None => std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_millis() as f64)
+                    .unwrap_or(0.0),
+                Some(v) => v.to_f64(),
+            };
+            heap.js_dates.insert(id, ms);
+            Ok(PolyValue::Object(id))
+        }
+        "Date.now" => Ok(PolyValue::Float(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis() as f64)
+                .unwrap_or(0.0),
+        )),
+        "DataView" => {
+            let Some(PolyValue::ArrayBuffer(bid)) = args.first() else {
+                return Err("TypeError: First argument to DataView constructor must be an ArrayBuffer".to_string());
+            };
+            let blen = heap.buffers.get(bid).map_or(0, |b| b.len());
+            let off = args.get(1).map_or(0, |v| v.to_f64().max(0.0) as usize);
+            if off > blen {
+                return Err("RangeError: Start offset is outside the bounds of the buffer".to_string());
+            }
+            let len = args
+                .get(2)
+                .map_or(blen - off, |v| v.to_f64().max(0.0) as usize);
+            if off + len > blen {
+                return Err("RangeError: Invalid DataView length".to_string());
+            }
+            let id = heap.alloc_object(None);
+            heap.js_dataviews.insert(
+                id,
+                DataViewData {
+                    buffer_id: *bid,
+                    byte_offset: off,
+                    byte_length: len,
+                },
+            );
+            Ok(PolyValue::Object(id))
+        }
+        "Promise" => {
+            let pid = heap.event_loop.create_promise();
+            if let Some(PolyValue::Closure(exec)) = args.first().cloned() {
+                let res_id = heap.alloc_id();
+                let rej_id = heap.alloc_id();
+                let res_name = format!("__promise_res__:{pid}:{res_id}");
+                let rej_name = format!("__promise_rej__:{pid}:{rej_id}");
+                let cf = super::interp::InterpFrame::new(
+                    std::sync::Arc::clone(&exec.proto),
+                    exec.upvalues.clone(),
+                    &[PolyValue::Builtin(res_name), PolyValue::Builtin(rej_name)],
+                );
+                if let Err(err) = super::interp::resume_frame(heap, cf) {
+                    let js_err = heap.make_js_error(&err);
+                    heap.event_loop.reject_promise(pid, js_err);
+                }
+            }
+            Ok(PolyValue::Promise(pid))
+        }
+        "Promise.all" => {
+            let items = match args.first() {
+                Some(PolyValue::Array(aid)) => heap.arrays.get(aid).map(|a| a.to_vec()).unwrap_or_default(),
+                _ => Vec::new(),
+            };
+            let mut results = Vec::with_capacity(items.len());
+            for item in items {
+                match item {
+                    PolyValue::Promise(pid) => {
+                        let _ = super::interp::drain_microtasks_exec(heap, 256);
+                        if let Some(r) = heap.event_loop.promise_reason(pid) {
+                            return Ok(PolyValue::Promise(heap.event_loop.rejected_promise(r)));
+                        }
+                        results.push(
+                            heap.event_loop
+                                .promise_value(pid)
+                                .unwrap_or(PolyValue::Imm(ImmKind::JsUndefined, 0)),
+                        );
+                    }
+                    other => results.push(other),
+                }
+            }
+            let arr = PolyValue::Array(heap.alloc_array(results));
+            Ok(PolyValue::Promise(heap.event_loop.resolved_promise(arr)))
+        }
+        "Promise.race" => {
+            let items = match args.first() {
+                Some(PolyValue::Array(aid)) => heap.arrays.get(aid).map(|a| a.to_vec()).unwrap_or_default(),
+                _ => Vec::new(),
+            };
+            let _ = super::interp::drain_microtasks_exec(heap, 256);
+            for item in items {
+                match item {
+                    PolyValue::Promise(pid) => {
+                        if let Some(v) = heap.event_loop.promise_value(pid) {
+                            return Ok(PolyValue::Promise(heap.event_loop.resolved_promise(v)));
+                        }
+                        if let Some(r) = heap.event_loop.promise_reason(pid) {
+                            return Ok(PolyValue::Promise(heap.event_loop.rejected_promise(r)));
+                        }
+                    }
+                    other => return Ok(PolyValue::Promise(heap.event_loop.resolved_promise(other))),
+                }
+            }
+            Ok(PolyValue::Promise(heap.event_loop.create_promise()))
+        }
+        "Promise.allSettled" => {
+            let items = match args.first() {
+                Some(PolyValue::Array(aid)) => heap.arrays.get(aid).map(|a| a.to_vec()).unwrap_or_default(),
+                _ => Vec::new(),
+            };
+            let _ = super::interp::drain_microtasks_exec(heap, 256);
+            let mut out = Vec::with_capacity(items.len());
+            for item in items {
+                let obj = heap.alloc_object(heap.js_prototypes.get("Object").copied());
+                match item {
+                    PolyValue::Promise(pid) => {
+                        if let Some(r) = heap.event_loop.promise_reason(pid) {
+                            let _ = heap.set_prop(&PolyValue::Object(obj), "status", PolyValue::Str(PolyString::flat("rejected")));
+                            let _ = heap.set_prop(&PolyValue::Object(obj), "reason", r);
+                        } else {
+                            let v = heap.event_loop.promise_value(pid).unwrap_or(PolyValue::Imm(ImmKind::JsUndefined, 0));
+                            let _ = heap.set_prop(&PolyValue::Object(obj), "status", PolyValue::Str(PolyString::flat("fulfilled")));
+                            let _ = heap.set_prop(&PolyValue::Object(obj), "value", v);
+                        }
+                    }
+                    other => {
+                        let _ = heap.set_prop(&PolyValue::Object(obj), "status", PolyValue::Str(PolyString::flat("fulfilled")));
+                        let _ = heap.set_prop(&PolyValue::Object(obj), "value", other);
+                    }
+                }
+                out.push(PolyValue::Object(obj));
+            }
+            let arr = PolyValue::Array(heap.alloc_array(out));
+            Ok(PolyValue::Promise(heap.event_loop.resolved_promise(arr)))
+        }
+        "Promise.any" => {
+            let items = match args.first() {
+                Some(PolyValue::Array(aid)) => heap.arrays.get(aid).map(|a| a.to_vec()).unwrap_or_default(),
+                _ => Vec::new(),
+            };
+            let _ = super::interp::drain_microtasks_exec(heap, 256);
+            for item in items {
+                match item {
+                    PolyValue::Promise(pid) => {
+                        if let Some(v) = heap.event_loop.promise_value(pid) {
+                            return Ok(PolyValue::Promise(heap.event_loop.resolved_promise(v)));
+                        }
+                    }
+                    other => return Ok(PolyValue::Promise(heap.event_loop.resolved_promise(other))),
+                }
+            }
+            let err = heap.make_js_error("AggregateError: All promises were rejected");
+            Ok(PolyValue::Promise(heap.event_loop.rejected_promise(err)))
+        }
+        "Reflect.get" => {
+            let Some(target) = args.first() else {
+                return Err("TypeError: Reflect.get called on non-object".to_string());
+            };
+            let key = args.get(1).map_or_else(String::new, |v| v.to_display_string());
+            Ok(heap.get_prop(target, &key))
+        }
+        "Reflect.set" => {
+            let Some(target) = args.first() else {
+                return Err("TypeError: Reflect.set called on non-object".to_string());
+            };
+            let key = args.get(1).map_or_else(String::new, |v| v.to_display_string());
+            let val = args.get(2).cloned().unwrap_or(PolyValue::Imm(ImmKind::JsUndefined, 0));
+            Ok(PolyValue::Bool(heap.set_prop(target, &key, val).is_ok()))
+        }
+        "Reflect.has" => {
+            let Some(target) = args.first() else {
+                return Err("TypeError: Reflect.has called on non-object".to_string());
+            };
+            let key = args.get(1).map_or_else(String::new, |v| v.to_display_string());
+            Ok(PolyValue::Bool(!matches!(heap.get_prop(target, &key), PolyValue::Nil)))
+        }
+        "Reflect.deleteProperty" => {
+            let Some(PolyValue::Object(oid)) = args.first() else {
+                return Err("TypeError: Reflect.deleteProperty called on non-object".to_string());
+            };
+            let key = args.get(1).map_or_else(String::new, |v| v.to_display_string());
+            let shapes = &heap.shapes;
+            let ok = heap
+                .objects
+                .get_mut(oid)
+                .map(|o| o.delete(shapes, &key).unwrap_or(false))
+                .unwrap_or(true);
+            Ok(PolyValue::Bool(ok))
+        }
+        "Reflect.ownKeys" => call_builtin(heap, "Object.getOwnPropertyNames", args),
+        "Reflect.getPrototypeOf" => call_builtin(heap, "Object.getPrototypeOf", args),
+        "Reflect.setPrototypeOf" => {
+            let _ = call_builtin(heap, "Object.setPrototypeOf", args)?;
+            Ok(PolyValue::Bool(true))
+        }
+        "Reflect.defineProperty" => {
+            Ok(PolyValue::Bool(call_builtin(heap, "Object.defineProperty", args).is_ok()))
+        }
+        "Reflect.getOwnPropertyDescriptor" => call_builtin(heap, "Object.getOwnPropertyDescriptor", args),
+        "Reflect.isExtensible" => call_builtin(heap, "Object.isExtensible", args),
+        "Reflect.preventExtensions" => {
+            let _ = call_builtin(heap, "Object.preventExtensions", args)?;
+            Ok(PolyValue::Bool(true))
+        }
+        "Reflect.apply" => {
+            let Some(target) = args.first() else {
+                return Err("TypeError: Reflect.apply target is not callable".to_string());
+            };
+            let this_arg = args.get(1).cloned().unwrap_or(PolyValue::Imm(ImmKind::JsUndefined, 0));
+            let call_args = match args.get(2) {
+                Some(PolyValue::Array(aid)) => heap.arrays.get(aid).map(|a| a.to_vec()).unwrap_or_default(),
+                _ => Vec::new(),
+            };
+            match target {
+                PolyValue::Closure(cl) => {
+                    let cf = super::interp::InterpFrame::with_this(
+                        std::sync::Arc::clone(&cl.proto),
+                        cl.upvalues.clone(),
+                        &call_args,
+                        this_arg,
+                    );
+                    super::interp::resume_frame(heap, cf)
+                }
+                PolyValue::Builtin(bname) => call_builtin_with_this(heap, bname, &this_arg, &call_args),
+                _ => Err("TypeError: Reflect.apply target is not callable".to_string()),
+            }
+        }
+        "Reflect.construct" => {
+            let Some(target) = args.first() else {
+                return Err("TypeError: Reflect.construct target is not a constructor".to_string());
+            };
+            let ctor_args = match args.get(1) {
+                Some(PolyValue::Array(aid)) => heap.arrays.get(aid).map(|a| a.to_vec()).unwrap_or_default(),
+                _ => Vec::new(),
+            };
+            let new_target = args.get(2).unwrap_or(target);
+            match new_target {
+                PolyValue::Closure(_) | PolyValue::Builtin(_) => {}
+                _ => return Err("TypeError: newTarget is not a constructor".to_string()),
+            }
+            match target {
+                PolyValue::Closure(cl) => {
+                    let fn_oid = heap.ensure_fn_props(cl);
+                    let proto_id = match heap.get_prop(&PolyValue::Object(fn_oid), "prototype") {
+                        PolyValue::Object(pid) => Some(pid),
+                        _ => None,
+                    };
+                    let obj_id = heap.alloc_object(proto_id);
+                    let inst = PolyValue::Object(obj_id);
+                    let cf = super::interp::InterpFrame::with_this(
+                        std::sync::Arc::clone(&cl.proto),
+                        cl.upvalues.clone(),
+                        &ctor_args,
+                        inst.clone(),
+                    );
+                    match super::interp::resume_frame(heap, cf)? {
+                        ret @ (PolyValue::Object(_) | PolyValue::Array(_) | PolyValue::Closure(_)) => Ok(ret),
+                        _ => Ok(inst),
+                    }
+                }
+                PolyValue::Builtin(bname) => construct_builtin(heap, bname, &ctor_args),
+                _ => Err("TypeError: Reflect.construct target is not a constructor".to_string()),
+            }
+        }
+        "Object.getOwnPropertySymbols" => Ok(PolyValue::Array(heap.alloc_array(Vec::new()))),
+        "ArrayBuffer.isView" => Ok(PolyValue::Bool(match args.first() {
+            Some(PolyValue::TypedArray(_)) => true,
+            Some(PolyValue::Object(oid)) => heap.js_dataviews.contains_key(oid),
+            _ => false,
+        })),
+        "Date.UTC" => Ok(PolyValue::Float(0.0)),
+        "Date.parse" => Ok(PolyValue::Float(f64::NAN)),
+        _ if name.starts_with("__promise_res__:") => {
+            if let Some(pid) = name.split(':').nth(1).and_then(|s| s.parse::<u64>().ok()) {
+                let val = args.first().cloned().unwrap_or(PolyValue::Imm(ImmKind::JsUndefined, 0));
+                heap.event_loop.resolve_promise(pid, val);
+                super::notify_pending_async_work(1);
+            }
+            Ok(PolyValue::Imm(ImmKind::JsUndefined, 0))
+        }
+        _ if name.starts_with("__promise_rej__:") => {
+            if let Some(pid) = name.split(':').nth(1).and_then(|s| s.parse::<u64>().ok()) {
+                let reason = args.first().cloned().unwrap_or(PolyValue::Imm(ImmKind::JsUndefined, 0));
+                heap.event_loop.reject_promise(pid, reason);
+                super::notify_pending_async_work(1);
+            }
+            Ok(PolyValue::Imm(ImmKind::JsUndefined, 0))
+        }
         "ArrayBuffer" => {
             let len = args.first().map_or(0.0, |v| v.to_f64());
             if !len.is_finite() || len < 0.0 || len > 16_777_216.0 {
@@ -1750,19 +3124,13 @@ pub fn call_builtin(heap: &mut PolyHeap, name: &str, args: &[PolyValue]) -> Resu
             }
         }
         "Error" | "TypeError" | "RangeError" | "SyntaxError" | "ReferenceError" | "URIError"
-        | "EvalError" => {
-            let msg = args
-                .first()
-                .map_or_else(String::new, |v| v.to_display_string());
-            let pid = match heap.get_prop(&PolyValue::Builtin(name.to_string()), "prototype") {
-                PolyValue::Object(id) => Some(id),
-                _ => None,
+        | "EvalError" | "AggregateError" => {
+            let msg = if name == "AggregateError" {
+                args.get(1).map_or_else(String::new, |v| v.to_display_string())
+            } else {
+                args.first().map_or_else(String::new, |v| v.to_display_string())
             };
-            let id = heap.alloc_object(pid);
-            let _ = heap.set_prop(&PolyValue::Object(id), "name", PolyValue::Str(PolyString::flat(name)));
-            let _ = heap.set_prop(&PolyValue::Object(id), "message", PolyValue::Str(PolyString::flat(msg)));
-            let _ = heap.set_prop(&PolyValue::Object(id), "constructor", PolyValue::Builtin(name.to_string()));
-            Ok(PolyValue::Object(id))
+            Ok(heap.make_js_error(&format!("{name}: {msg}")))
         }
         "Promise.resolve" => {
             let val = args
@@ -1779,6 +3147,27 @@ pub fn call_builtin(heap: &mut PolyHeap, name: &str, args: &[PolyValue]) -> Resu
                 .unwrap_or(PolyValue::Imm(ImmKind::JsUndefined, 0));
             let pid = heap.event_loop.rejected_promise(reason);
             Ok(PolyValue::Promise(pid))
+        }
+        "Proxy.revocable" => {
+            let target = args.first().cloned().unwrap_or(PolyValue::Imm(ImmKind::JsUndefined, 0));
+            let handler = args.get(1).cloned().unwrap_or(PolyValue::Imm(ImmKind::JsUndefined, 0));
+            let proxy = construct_builtin(heap, "Proxy", &[target, handler])?;
+            let proxy_id = match proxy {
+                PolyValue::Object(id) => id,
+                _ => return Err("TypeError: Cannot create proxy with a non-object".to_string()),
+            };
+            let out = heap.alloc_object(None);
+            let _ = heap.set_prop(&PolyValue::Object(out), "proxy", proxy);
+            let rev_name = format!("__proxy_revoke__:{proxy_id}");
+            let _ = heap.set_prop(&PolyValue::Object(out), "revoke", PolyValue::Builtin(rev_name));
+            Ok(PolyValue::Object(out))
+        }
+        name if name.starts_with("__proxy_revoke__:") => {
+            if let Ok(pid) = name["__proxy_revoke__:".len()..].parse::<u64>() {
+                heap.js_proxies.remove(&pid);
+                heap.objects.remove(&pid);
+            }
+            Ok(PolyValue::Imm(ImmKind::JsUndefined, 0))
         }
         "queueMicrotask" => {
             if let Some(cb) = args.first().cloned() {
@@ -1807,12 +3196,8 @@ pub fn construct_builtin(
             }
             Ok(PolyValue::ArrayBuffer(heap.alloc_buffer(len_f as usize)))
         }
-        "Uint8Array" | "Int32Array" | "Float64Array" => {
-            let kind = match name {
-                "Uint8Array" => TypedArrayKind::Uint8,
-                "Int32Array" => TypedArrayKind::Int32,
-                _ => TypedArrayKind::Float64,
-            };
+        name if TypedArrayKind::from_ctor_name(name).is_some() => {
+            let kind = TypedArrayKind::from_ctor_name(name).unwrap();
             let (buffer_id, byte_offset, length) = match args.first() {
                 Some(PolyValue::ArrayBuffer(bid)) => {
                     let blen = heap.buffers.get(bid).map_or(0, |b| b.len());
@@ -1823,6 +3208,25 @@ pub fn construct_builtin(
                             v.to_f64().max(0.0) as usize
                         });
                     (*bid, off, len)
+                }
+                Some(PolyValue::Array(aid)) => {
+                    let items = heap.arrays.get(aid).map(|a| a.to_vec()).unwrap_or_default();
+                    let len = items.len();
+                    let bid = heap.alloc_buffer(len * kind.elem_bytes());
+                    let id = heap.alloc_id();
+                    heap.typed_arrays.insert(
+                        id,
+                        TypedArrayData {
+                            buffer_id: bid,
+                            kind,
+                            byte_offset: 0,
+                            length: len,
+                        },
+                    );
+                    for (i, item) in items.into_iter().enumerate() {
+                        typed_array_set(heap, id, i, item);
+                    }
+                    return Ok(PolyValue::TypedArray(id));
                 }
                 _ => {
                     let len_f = args.first().map_or(0.0, |v| v.to_f64());
@@ -1846,9 +3250,46 @@ pub fn construct_builtin(
             );
             Ok(PolyValue::TypedArray(id))
         }
+        "Proxy" => {
+            let target = args.first().cloned().unwrap_or(PolyValue::Imm(ImmKind::JsUndefined, 0));
+            let handler = args.get(1).cloned().unwrap_or(PolyValue::Imm(ImmKind::JsUndefined, 0));
+            let is_obj = |v: &PolyValue| {
+                matches!(
+                    v,
+                    PolyValue::Object(_)
+                        | PolyValue::Array(_)
+                        | PolyValue::Closure(_)
+                        | PolyValue::Builtin(_)
+                        | PolyValue::RegExp(_)
+                        | PolyValue::Promise(_)
+                        | PolyValue::ArrayBuffer(_)
+                        | PolyValue::TypedArray(_)
+                )
+            };
+            if !is_obj(&target) || !is_obj(&handler) {
+                return Err("TypeError: Cannot create proxy with a non-object as target or handler".to_string());
+            }
+            let pid = heap.alloc_object(None);
+            heap.js_proxies.insert(pid, (target, handler));
+            Ok(PolyValue::Object(pid))
+        }
         "RegExp" => {
-            let pat = args.first().map_or_else(String::new, |v| v.to_display_string());
-            let flags = args.get(1).map_or_else(String::new, |v| v.to_display_string());
+            let (pat, inherited_flags) = match args.first() {
+                None | Some(PolyValue::Nil) | Some(PolyValue::Imm(ImmKind::JsUndefined, _)) => {
+                    (String::new(), None)
+                }
+                Some(PolyValue::RegExp(rid)) => heap
+                    .regexps
+                    .get(rid)
+                    .map_or_else(|| (String::new(), None), |r| (r.pattern.clone(), Some(r.flags.clone()))),
+                Some(v) => (v.to_display_string(), None),
+            };
+            let flags = match args.get(1) {
+                None | Some(PolyValue::Nil) | Some(PolyValue::Imm(ImmKind::JsUndefined, _)) => {
+                    inherited_flags.unwrap_or_default()
+                }
+                Some(v) => v.to_display_string(),
+            };
             Ok(PolyValue::RegExp(heap.alloc_regexp(&pat, &flags)?))
         }
         other => call_builtin(heap, other, args),
@@ -1862,6 +3303,505 @@ pub fn call_method(
     method: &str,
     args: &[PolyValue],
 ) -> Result<PolyValue, String> {
+    if let PolyValue::Object(oid) = receiver {
+        if heap.js_maps.contains_key(oid) {
+            return match method {
+                "get" => {
+                    let key = args.first().cloned().unwrap_or(PolyValue::Imm(ImmKind::JsUndefined, 0));
+                    let val = heap.js_maps.get(oid).and_then(|m| {
+                        m.iter().find(|(k, _)| same_value_zero(k, &key)).map(|(_, v)| v.clone())
+                    });
+                    Ok(val.unwrap_or(PolyValue::Imm(ImmKind::JsUndefined, 0)))
+                }
+                "has" => {
+                    let key = args.first().cloned().unwrap_or(PolyValue::Imm(ImmKind::JsUndefined, 0));
+                    let hit = heap.js_maps.get(oid).is_some_and(|m| m.iter().any(|(k, _)| same_value_zero(k, &key)));
+                    Ok(PolyValue::Bool(hit))
+                }
+                "set" => {
+                    let key = args.first().cloned().unwrap_or(PolyValue::Imm(ImmKind::JsUndefined, 0));
+                    let val = args.get(1).cloned().unwrap_or(PolyValue::Imm(ImmKind::JsUndefined, 0));
+                    if let Some(m) = heap.js_maps.get_mut(oid) {
+                        if let Some(slot) = m.iter_mut().find(|(k, _)| same_value_zero(k, &key)) {
+                            slot.1 = val;
+                        } else {
+                            m.push((key, val));
+                        }
+                    }
+                    Ok(receiver.clone())
+                }
+                "delete" => {
+                    let key = args.first().cloned().unwrap_or(PolyValue::Imm(ImmKind::JsUndefined, 0));
+                    let removed = heap.js_maps.get_mut(oid).is_some_and(|m| {
+                        if let Some(pos) = m.iter().position(|(k, _)| same_value_zero(k, &key)) {
+                            m.remove(pos);
+                            true
+                        } else {
+                            false
+                        }
+                    });
+                    Ok(PolyValue::Bool(removed))
+                }
+                "clear" => {
+                    if let Some(m) = heap.js_maps.get_mut(oid) {
+                        m.clear();
+                    }
+                    Ok(PolyValue::Imm(ImmKind::JsUndefined, 0))
+                }
+                "keys" => {
+                    let keys: Vec<PolyValue> = heap
+                        .js_maps
+                        .get(oid)
+                        .map(|m| m.iter().map(|(k, _)| k.clone()).collect())
+                        .unwrap_or_default();
+                    Ok(PolyValue::Array(heap.alloc_array(keys)))
+                }
+                "values" => {
+                    let vals: Vec<PolyValue> = heap
+                        .js_maps
+                        .get(oid)
+                        .map(|m| m.iter().map(|(_, v)| v.clone()).collect())
+                        .unwrap_or_default();
+                    Ok(PolyValue::Array(heap.alloc_array(vals)))
+                }
+                "entries" => {
+                    let raw = heap.js_maps.get(oid).cloned().unwrap_or_default();
+                    let pairs: Vec<PolyValue> = raw
+                        .into_iter()
+                        .map(|(k, v)| PolyValue::Array(heap.alloc_array(vec![k, v])))
+                        .collect();
+                    Ok(PolyValue::Array(heap.alloc_array(pairs)))
+                }
+                "toString" => Ok(PolyValue::Str(PolyString::flat("[object Map]"))),
+                other => Err(format!("TypeError: Map.prototype.{other} is not a function")),
+            };
+        }
+        if heap.js_sets.contains_key(oid) {
+            return match method {
+                "add" => {
+                    let val = args.first().cloned().unwrap_or(PolyValue::Imm(ImmKind::JsUndefined, 0));
+                    if let Some(s) = heap.js_sets.get_mut(oid) {
+                        if !s.iter().any(|existing| same_value_zero(existing, &val)) {
+                            s.push(val);
+                        }
+                    }
+                    Ok(receiver.clone())
+                }
+                "has" => {
+                    let val = args.first().cloned().unwrap_or(PolyValue::Imm(ImmKind::JsUndefined, 0));
+                    let hit = heap.js_sets.get(oid).is_some_and(|s| s.iter().any(|v| same_value_zero(v, &val)));
+                    Ok(PolyValue::Bool(hit))
+                }
+                "delete" => {
+                    let val = args.first().cloned().unwrap_or(PolyValue::Imm(ImmKind::JsUndefined, 0));
+                    let removed = heap.js_sets.get_mut(oid).is_some_and(|s| {
+                        if let Some(pos) = s.iter().position(|v| same_value_zero(v, &val)) {
+                            s.remove(pos);
+                            true
+                        } else {
+                            false
+                        }
+                    });
+                    Ok(PolyValue::Bool(removed))
+                }
+                "clear" => {
+                    if let Some(s) = heap.js_sets.get_mut(oid) {
+                        s.clear();
+                    }
+                    Ok(PolyValue::Imm(ImmKind::JsUndefined, 0))
+                }
+                "keys" | "values" => {
+                    let vals = heap.js_sets.get(oid).cloned().unwrap_or_default();
+                    Ok(PolyValue::Array(heap.alloc_array(vals)))
+                }
+                "entries" => {
+                    let raw = heap.js_sets.get(oid).cloned().unwrap_or_default();
+                    let pairs: Vec<PolyValue> = raw
+                        .into_iter()
+                        .map(|v| PolyValue::Array(heap.alloc_array(vec![v.clone(), v])))
+                        .collect();
+                    Ok(PolyValue::Array(heap.alloc_array(pairs)))
+                }
+                "toString" => Ok(PolyValue::Str(PolyString::flat("[object Set]"))),
+                "union" => {
+                    let mut out = heap.js_sets.get(oid).cloned().unwrap_or_default();
+                    if let Some(PolyValue::Object(other_id)) = args.first() {
+                        for v in heap.js_sets.get(other_id).cloned().unwrap_or_default() {
+                            if !out.iter().any(|e| same_value_zero(e, &v)) {
+                                out.push(v);
+                            }
+                        }
+                    }
+                    let new_id = heap.alloc_object(heap.js_prototypes.get("Set").copied());
+                    heap.js_sets.insert(new_id, out);
+                    Ok(PolyValue::Object(new_id))
+                }
+                "intersection" => {
+                    let a = heap.js_sets.get(oid).cloned().unwrap_or_default();
+                    let b = match args.first() {
+                        Some(PolyValue::Object(other_id)) => heap.js_sets.get(other_id).cloned().unwrap_or_default(),
+                        _ => Vec::new(),
+                    };
+                    let out: Vec<PolyValue> = a.into_iter().filter(|v| b.iter().any(|bv| same_value_zero(v, bv))).collect();
+                    let new_id = heap.alloc_object(heap.js_prototypes.get("Set").copied());
+                    heap.js_sets.insert(new_id, out);
+                    Ok(PolyValue::Object(new_id))
+                }
+                "difference" => {
+                    let a = heap.js_sets.get(oid).cloned().unwrap_or_default();
+                    let b = match args.first() {
+                        Some(PolyValue::Object(other_id)) => heap.js_sets.get(other_id).cloned().unwrap_or_default(),
+                        _ => Vec::new(),
+                    };
+                    let out: Vec<PolyValue> = a.into_iter().filter(|v| !b.iter().any(|bv| same_value_zero(v, bv))).collect();
+                    let new_id = heap.alloc_object(heap.js_prototypes.get("Set").copied());
+                    heap.js_sets.insert(new_id, out);
+                    Ok(PolyValue::Object(new_id))
+                }
+                "isSubsetOf" => {
+                    let a = heap.js_sets.get(oid).cloned().unwrap_or_default();
+                    let b = match args.first() {
+                        Some(PolyValue::Object(other_id)) => heap.js_sets.get(other_id).cloned().unwrap_or_default(),
+                        _ => Vec::new(),
+                    };
+                    Ok(PolyValue::Bool(a.iter().all(|v| b.iter().any(|bv| same_value_zero(v, bv)))))
+                }
+                "isSupersetOf" => {
+                    let a = heap.js_sets.get(oid).cloned().unwrap_or_default();
+                    let b = match args.first() {
+                        Some(PolyValue::Object(other_id)) => heap.js_sets.get(other_id).cloned().unwrap_or_default(),
+                        _ => Vec::new(),
+                    };
+                    Ok(PolyValue::Bool(b.iter().all(|v| a.iter().any(|av| same_value_zero(av, v)))))
+                }
+                "isDisjointFrom" => {
+                    let a = heap.js_sets.get(oid).cloned().unwrap_or_default();
+                    let b = match args.first() {
+                        Some(PolyValue::Object(other_id)) => heap.js_sets.get(other_id).cloned().unwrap_or_default(),
+                        _ => Vec::new(),
+                    };
+                    Ok(PolyValue::Bool(!a.iter().any(|v| b.iter().any(|bv| same_value_zero(v, bv)))))
+                }
+                other => Err(format!("TypeError: Set.prototype.{other} is not a function")),
+            };
+        }
+        if let Some(&ms) = heap.js_dates.get(oid) {
+            return match method {
+                "getTime" | "valueOf" => Ok(PolyValue::Float(ms)),
+                "setTime" => {
+                    let next = args.first().map_or(f64::NAN, |v| v.to_f64());
+                    heap.js_dates.insert(*oid, next);
+                    Ok(PolyValue::Float(next))
+                }
+                "getTimezoneOffset" => Ok(PolyValue::Int(0)),
+                "toISOString" | "toString" | "toUTCString" => {
+                    if !ms.is_finite() {
+                        return Err("RangeError: Invalid time value".to_string());
+                    }
+                    Ok(PolyValue::Str(PolyString::flat(format!("{ms:.0}"))))
+                }
+                other => Err(format!("TypeError: Date.prototype.{other} is not a function")),
+            };
+        }
+        if let Some(dv) = heap.js_dataviews.get(oid).cloned() {
+            let dv_range = |raw_off: Option<&PolyValue>, width: usize| -> Result<(usize, usize), String> {
+                let f = raw_off.map_or(0.0, |v| v.to_f64());
+                if !f.is_finite() || f < 0.0 || f > (usize::MAX as f64) {
+                    return Err("RangeError: Offset is outside the bounds of the DataView".to_string());
+                }
+                let rel = f.trunc() as usize;
+                let end_rel = rel
+                    .checked_add(width)
+                    .ok_or_else(|| "RangeError: Offset is outside the bounds of the DataView".to_string())?;
+                if end_rel > dv.byte_length {
+                    return Err("RangeError: Offset is outside the bounds of the DataView".to_string());
+                }
+                let abs_start = dv
+                    .byte_offset
+                    .checked_add(rel)
+                    .ok_or_else(|| "RangeError: Offset is outside the bounds of the DataView".to_string())?;
+                let abs_end = abs_start
+                    .checked_add(width)
+                    .ok_or_else(|| "RangeError: Offset is outside the bounds of the DataView".to_string())?;
+                Ok((abs_start, abs_end))
+            };
+            let oob = || "RangeError: Offset is outside the bounds of the DataView".to_string();
+            let le_flag = |idx: usize| args.get(idx).is_some_and(|v| v.is_truthy());
+            return match method {
+                "getUint8" => {
+                    let (s, e) = dv_range(args.first(), 1)?;
+                    let b = heap.buffers.get(&dv.buffer_id).and_then(|buf| buf.get(s..e)).ok_or_else(oob)?;
+                    Ok(PolyValue::Int(b[0] as i64))
+                }
+                "setUint8" => {
+                    let (s, e) = dv_range(args.first(), 1)?;
+                    let val = (args.get(1).map_or(0.0, |v| v.to_f64()) as i64) as u8;
+                    let buf = heap.buffers.get_mut(&dv.buffer_id).and_then(|b| b.get_mut(s..e)).ok_or_else(oob)?;
+                    buf[0] = val;
+                    Ok(PolyValue::Imm(ImmKind::JsUndefined, 0))
+                }
+                "getInt8" => {
+                    let (s, e) = dv_range(args.first(), 1)?;
+                    let b = heap.buffers.get(&dv.buffer_id).and_then(|buf| buf.get(s..e)).ok_or_else(oob)?;
+                    Ok(PolyValue::Int((b[0] as i8) as i64))
+                }
+                "setInt8" => {
+                    let (s, e) = dv_range(args.first(), 1)?;
+                    let val = (args.get(1).map_or(0.0, |v| v.to_f64()) as i64 as i8) as u8;
+                    let buf = heap.buffers.get_mut(&dv.buffer_id).and_then(|b| b.get_mut(s..e)).ok_or_else(oob)?;
+                    buf[0] = val;
+                    Ok(PolyValue::Imm(ImmKind::JsUndefined, 0))
+                }
+                "getInt16" => {
+                    let (s, e) = dv_range(args.first(), 2)?;
+                    let b = heap.buffers.get(&dv.buffer_id).and_then(|buf| buf.get(s..e)).ok_or_else(oob)?;
+                    let arr = [b[0], b[1]];
+                    Ok(PolyValue::Int((if le_flag(1) { i16::from_le_bytes(arr) } else { i16::from_be_bytes(arr) }) as i64))
+                }
+                "setInt16" => {
+                    let (s, e) = dv_range(args.first(), 2)?;
+                    let val = args.get(1).map_or(0.0, |v| v.to_f64()) as i64 as i16;
+                    let bytes = if le_flag(2) { val.to_le_bytes() } else { val.to_be_bytes() };
+                    heap.buffers.get_mut(&dv.buffer_id).and_then(|b| b.get_mut(s..e)).ok_or_else(oob)?.copy_from_slice(&bytes);
+                    Ok(PolyValue::Imm(ImmKind::JsUndefined, 0))
+                }
+                "getUint16" => {
+                    let (s, e) = dv_range(args.first(), 2)?;
+                    let b = heap.buffers.get(&dv.buffer_id).and_then(|buf| buf.get(s..e)).ok_or_else(oob)?;
+                    let arr = [b[0], b[1]];
+                    Ok(PolyValue::Int((if le_flag(1) { u16::from_le_bytes(arr) } else { u16::from_be_bytes(arr) }) as i64))
+                }
+                "setUint16" => {
+                    let (s, e) = dv_range(args.first(), 2)?;
+                    let val = args.get(1).map_or(0.0, |v| v.to_f64()) as i64 as u16;
+                    let bytes = if le_flag(2) { val.to_le_bytes() } else { val.to_be_bytes() };
+                    heap.buffers.get_mut(&dv.buffer_id).and_then(|b| b.get_mut(s..e)).ok_or_else(oob)?.copy_from_slice(&bytes);
+                    Ok(PolyValue::Imm(ImmKind::JsUndefined, 0))
+                }
+                "getInt32" => {
+                    let (s, e) = dv_range(args.first(), 4)?;
+                    let b = heap.buffers.get(&dv.buffer_id).and_then(|buf| buf.get(s..e)).ok_or_else(oob)?;
+                    let arr = [b[0], b[1], b[2], b[3]];
+                    Ok(PolyValue::Int((if le_flag(1) { i32::from_le_bytes(arr) } else { i32::from_be_bytes(arr) }) as i64))
+                }
+                "setInt32" => {
+                    let (s, e) = dv_range(args.first(), 4)?;
+                    let val = args.get(1).map_or(0.0, |v| v.to_f64()) as i64 as i32;
+                    let bytes = if le_flag(2) { val.to_le_bytes() } else { val.to_be_bytes() };
+                    heap.buffers.get_mut(&dv.buffer_id).and_then(|b| b.get_mut(s..e)).ok_or_else(oob)?.copy_from_slice(&bytes);
+                    Ok(PolyValue::Imm(ImmKind::JsUndefined, 0))
+                }
+                "getUint32" => {
+                    let (s, e) = dv_range(args.first(), 4)?;
+                    let b = heap.buffers.get(&dv.buffer_id).and_then(|buf| buf.get(s..e)).ok_or_else(oob)?;
+                    let arr = [b[0], b[1], b[2], b[3]];
+                    Ok(PolyValue::Int((if le_flag(1) { u32::from_le_bytes(arr) } else { u32::from_be_bytes(arr) }) as i64))
+                }
+                "setUint32" => {
+                    let (s, e) = dv_range(args.first(), 4)?;
+                    let val = args.get(1).map_or(0.0, |v| v.to_f64()) as i64 as u32;
+                    let bytes = if le_flag(2) { val.to_le_bytes() } else { val.to_be_bytes() };
+                    heap.buffers.get_mut(&dv.buffer_id).and_then(|b| b.get_mut(s..e)).ok_or_else(oob)?.copy_from_slice(&bytes);
+                    Ok(PolyValue::Imm(ImmKind::JsUndefined, 0))
+                }
+                "getFloat32" => {
+                    let (s, e) = dv_range(args.first(), 4)?;
+                    let b = heap.buffers.get(&dv.buffer_id).and_then(|buf| buf.get(s..e)).ok_or_else(oob)?;
+                    let arr = [b[0], b[1], b[2], b[3]];
+                    Ok(PolyValue::Float((if le_flag(1) { f32::from_le_bytes(arr) } else { f32::from_be_bytes(arr) }) as f64))
+                }
+                "setFloat32" => {
+                    let (s, e) = dv_range(args.first(), 4)?;
+                    let val = args.get(1).map_or(0.0, |v| v.to_f64()) as f32;
+                    let bytes = if le_flag(2) { val.to_le_bytes() } else { val.to_be_bytes() };
+                    heap.buffers.get_mut(&dv.buffer_id).and_then(|b| b.get_mut(s..e)).ok_or_else(oob)?.copy_from_slice(&bytes);
+                    Ok(PolyValue::Imm(ImmKind::JsUndefined, 0))
+                }
+                "getFloat64" => {
+                    let (s, e) = dv_range(args.first(), 8)?;
+                    let b = heap.buffers.get(&dv.buffer_id).and_then(|buf| buf.get(s..e)).ok_or_else(oob)?;
+                    let mut arr = [0u8; 8];
+                    arr.copy_from_slice(b);
+                    Ok(PolyValue::Float(if le_flag(1) { f64::from_le_bytes(arr) } else { f64::from_be_bytes(arr) }))
+                }
+                "setFloat64" => {
+                    let (s, e) = dv_range(args.first(), 8)?;
+                    let val = args.get(1).map_or(0.0, |v| v.to_f64());
+                    let bytes = if le_flag(2) { val.to_le_bytes() } else { val.to_be_bytes() };
+                    heap.buffers.get_mut(&dv.buffer_id).and_then(|b| b.get_mut(s..e)).ok_or_else(oob)?.copy_from_slice(&bytes);
+                    Ok(PolyValue::Imm(ImmKind::JsUndefined, 0))
+                }
+                "getBigInt64" => {
+                    let (s, e) = dv_range(args.first(), 8)?;
+                    let b = heap.buffers.get(&dv.buffer_id).and_then(|buf| buf.get(s..e)).ok_or_else(oob)?;
+                    let mut arr = [0u8; 8];
+                    arr.copy_from_slice(b);
+                    Ok(PolyValue::Int(if le_flag(1) { i64::from_le_bytes(arr) } else { i64::from_be_bytes(arr) }))
+                }
+                "setBigInt64" => {
+                    let (s, e) = dv_range(args.first(), 8)?;
+                    let val = args.get(1).map_or(0i64, |v| v.to_f64() as i64);
+                    let bytes = if le_flag(2) { val.to_le_bytes() } else { val.to_be_bytes() };
+                    heap.buffers.get_mut(&dv.buffer_id).and_then(|b| b.get_mut(s..e)).ok_or_else(oob)?.copy_from_slice(&bytes);
+                    Ok(PolyValue::Imm(ImmKind::JsUndefined, 0))
+                }
+                "getBigUint64" => {
+                    let (s, e) = dv_range(args.first(), 8)?;
+                    let b = heap.buffers.get(&dv.buffer_id).and_then(|buf| buf.get(s..e)).ok_or_else(oob)?;
+                    let mut arr = [0u8; 8];
+                    arr.copy_from_slice(b);
+                    Ok(PolyValue::Float((if le_flag(1) { u64::from_le_bytes(arr) } else { u64::from_be_bytes(arr) }) as f64))
+                }
+                "setBigUint64" => {
+                    let (s, e) = dv_range(args.first(), 8)?;
+                    let val = args.get(1).map_or(0u64, |v| v.to_f64().max(0.0) as u64);
+                    let bytes = if le_flag(2) { val.to_le_bytes() } else { val.to_be_bytes() };
+                    heap.buffers.get_mut(&dv.buffer_id).and_then(|b| b.get_mut(s..e)).ok_or_else(oob)?.copy_from_slice(&bytes);
+                    Ok(PolyValue::Imm(ImmKind::JsUndefined, 0))
+                }
+                other => Err(format!("TypeError: DataView.prototype.{other} is not a function")),
+            };
+        }
+    }
+    if let PolyValue::TypedArray(tid) = receiver {
+        let tid = *tid;
+        let Some(ta) = heap.typed_arrays.get(&tid).cloned() else {
+            return Err("TypeError: invalid TypedArray".to_string());
+        };
+        return match method {
+            "fill" => {
+                let val = args.first().cloned().unwrap_or(PolyValue::Int(0));
+                let len = ta.length as isize;
+                let norm = |idx: isize| if idx < 0 { (len + idx).max(0) as usize } else { idx.min(len) as usize };
+                let start = norm(args.get(1).map_or(0, |v| v.to_f64() as isize));
+                let end = norm(args.get(2).map_or(len, |v| v.to_f64() as isize));
+                for i in start..end {
+                    typed_array_set(heap, tid, i, val.clone());
+                }
+                Ok(PolyValue::TypedArray(tid))
+            }
+            "subarray" => {
+                let len = ta.length as isize;
+                let norm = |idx: isize| if idx < 0 { (len + idx).max(0) as usize } else { idx.min(len) as usize };
+                let start = norm(args.first().map_or(0, |v| v.to_f64() as isize));
+                let end = norm(args.get(1).map_or(len, |v| v.to_f64() as isize));
+                let sub_len = end.saturating_sub(start);
+                let new_id = heap.alloc_id();
+                heap.typed_arrays.insert(
+                    new_id,
+                    TypedArrayData {
+                        buffer_id: ta.buffer_id,
+                        kind: ta.kind,
+                        byte_offset: ta.byte_offset + start * ta.kind.elem_bytes(),
+                        length: sub_len,
+                    },
+                );
+                Ok(PolyValue::TypedArray(new_id))
+            }
+            "slice" => {
+                let len = ta.length as isize;
+                let norm = |idx: isize| if idx < 0 { (len + idx).max(0) as usize } else { idx.min(len) as usize };
+                let start = norm(args.first().map_or(0, |v| v.to_f64() as isize));
+                let end = norm(args.get(1).map_or(len, |v| v.to_f64() as isize));
+                let sub_len = end.saturating_sub(start);
+                let new_bid = heap.alloc_buffer(sub_len * ta.kind.elem_bytes());
+                let new_id = heap.alloc_id();
+                heap.typed_arrays.insert(
+                    new_id,
+                    TypedArrayData {
+                        buffer_id: new_bid,
+                        kind: ta.kind,
+                        byte_offset: 0,
+                        length: sub_len,
+                    },
+                );
+                for i in 0..sub_len {
+                    if let Some(v) = typed_array_get(heap, tid, start + i) {
+                        typed_array_set(heap, new_id, i, v);
+                    }
+                }
+                Ok(PolyValue::TypedArray(new_id))
+            }
+            "at" => {
+                let idx = args.first().map_or(0, |v| v.to_f64() as isize);
+                let norm = if idx < 0 { ta.length as isize + idx } else { idx };
+                if norm >= 0 && (norm as usize) < ta.length {
+                    Ok(typed_array_get(heap, tid, norm as usize).unwrap_or(PolyValue::Imm(ImmKind::JsUndefined, 0)))
+                } else {
+                    Ok(PolyValue::Imm(ImmKind::JsUndefined, 0))
+                }
+            }
+            "join" => {
+                let sep = args.first().map_or_else(|| ",".to_string(), |v| v.to_display_string());
+                let parts: Vec<String> = (0..ta.length)
+                    .filter_map(|i| typed_array_get(heap, tid, i).map(|v| v.to_display_string()))
+                    .collect();
+                Ok(PolyValue::Str(PolyString::flat(parts.join(&sep))))
+            }
+            "toString" => {
+                if let Some(enc) = args.first().map(|v| v.to_display_string().to_ascii_lowercase()) {
+                    if let Some(buf) = heap.buffers.get(&ta.buffer_id) {
+                        if let Some(slice) = buf.get(ta.byte_offset..ta.byte_offset + ta.byte_len()) {
+                            return match enc.as_str() {
+                                "latin1" | "binary" => {
+                                    let s: String = slice.iter().map(|&b| b as char).collect();
+                                    Ok(PolyValue::Str(PolyString::flat(s)))
+                                }
+                                "utf8" | "utf-8" => Ok(PolyValue::Str(PolyString::flat(
+                                    String::from_utf8_lossy(slice).into_owned(),
+                                ))),
+                                "hex" => {
+                                    let mut s = String::with_capacity(slice.len() * 2);
+                                    for &b in slice {
+                                        s.push_str(&format!("{b:02x}"));
+                                    }
+                                    Ok(PolyValue::Str(PolyString::flat(s)))
+                                }
+                                _ => Ok(PolyValue::Str(PolyString::flat(
+                                    String::from_utf8_lossy(slice).into_owned(),
+                                ))),
+                            };
+                        }
+                    }
+                }
+                let parts: Vec<String> = (0..ta.length)
+                    .filter_map(|i| typed_array_get(heap, tid, i).map(|v| v.to_display_string()))
+                    .collect();
+                Ok(PolyValue::Str(PolyString::flat(parts.join(","))))
+            }
+            "includes" => {
+                let needle = args.first().cloned().unwrap_or(PolyValue::Imm(ImmKind::JsUndefined, 0));
+                let hit = (0..ta.length).any(|i| typed_array_get(heap, tid, i).is_some_and(|v| same_value_zero(&v, &needle)));
+                Ok(PolyValue::Bool(hit))
+            }
+            "indexOf" => {
+                let needle = args.first().cloned().unwrap_or(PolyValue::Imm(ImmKind::JsUndefined, 0));
+                let idx = (0..ta.length)
+                    .position(|i| typed_array_get(heap, tid, i).is_some_and(|v| v.strict_eq(&needle)))
+                    .map_or(-1i64, |i| i as i64);
+                Ok(PolyValue::Int(idx))
+            }
+            "set" => {
+                let off = args.get(1).map_or(0, |v| v.to_f64().max(0.0) as usize);
+                let src_vals: Vec<PolyValue> = match args.first() {
+                    Some(PolyValue::Array(aid)) => heap.arrays.get(aid).map(|a| a.to_vec()).unwrap_or_default(),
+                    Some(PolyValue::TypedArray(stid)) => {
+                        let slen = heap.typed_arrays.get(stid).map_or(0, |t| t.length);
+                        (0..slen).filter_map(|i| typed_array_get(heap, *stid, i)).collect()
+                    }
+                    _ => Vec::new(),
+                };
+                if off + src_vals.len() > ta.length {
+                    return Err("RangeError: offset is out of bounds".to_string());
+                }
+                for (i, v) in src_vals.into_iter().enumerate() {
+                    typed_array_set(heap, tid, off + i, v);
+                }
+                Ok(PolyValue::Imm(ImmKind::JsUndefined, 0))
+            }
+            other => Err(format!("TypeError: TypedArray.prototype.{other} is not a function")),
+        };
+    }
     match receiver {
         PolyValue::Array(id) => match method {
             "push" => {
@@ -2005,8 +3945,68 @@ pub fn call_method(
                 let hit = heap
                     .arrays
                     .get(id)
-                    .is_some_and(|a| a.to_vec().iter().any(|x| x.strict_eq(&needle)));
+                    .is_some_and(|a| a.to_vec().iter().any(|x| same_value_zero(x, &needle)));
                 Ok(PolyValue::Bool(hit))
+            }
+            "splice" => {
+                let mut items = heap.arrays.get(id).map(|a| a.to_vec()).unwrap_or_default();
+                let len = items.len() as isize;
+                let start = args.first().map_or(0, |v| {
+                    let s = v.to_f64() as isize;
+                    if s < 0 { (len + s).max(0) as usize } else { s.min(len) as usize }
+                });
+                let del_count = args
+                    .get(1)
+                    .map_or(items.len().saturating_sub(start), |v| v.to_f64().max(0.0) as usize)
+                    .min(items.len().saturating_sub(start));
+                let insert_items: Vec<PolyValue> = if args.len() > 2 {
+                    args[2..].to_vec()
+                } else {
+                    Vec::new()
+                };
+                let removed: Vec<PolyValue> = items.splice(start..start + del_count, insert_items).collect();
+                heap.arrays.insert(*id, JsArrayData::from_values(items));
+                Ok(PolyValue::Array(heap.alloc_array(removed)))
+            }
+            "fill" => {
+                let mut items = heap.arrays.get(id).map(|a| a.to_vec()).unwrap_or_default();
+                let len = items.len() as isize;
+                let norm = |idx: isize| if idx < 0 { (len + idx).max(0) as usize } else { idx.min(len) as usize };
+                let val = args.first().cloned().unwrap_or(PolyValue::Imm(ImmKind::JsUndefined, 0));
+                let start = norm(args.get(1).map_or(0, |v| v.to_f64() as isize));
+                let end = norm(args.get(2).map_or(len, |v| v.to_f64() as isize));
+                for slot in items.iter_mut().take(end).skip(start) {
+                    *slot = val.clone();
+                }
+                heap.arrays.insert(*id, JsArrayData::from_values(items));
+                Ok(PolyValue::Array(*id))
+            }
+            "keys" => {
+                let len = heap.arrays.get(id).map_or(0, |a| a.len());
+                let keys: Vec<PolyValue> = (0..len).map(|i| PolyValue::Int(i as i64)).collect();
+                Ok(PolyValue::Array(heap.alloc_array(keys)))
+            }
+            "values" => {
+                let vals = heap.arrays.get(id).map(|a| a.to_vec()).unwrap_or_default();
+                Ok(PolyValue::Array(heap.alloc_array(vals)))
+            }
+            "entries" => {
+                let vals = heap.arrays.get(id).map(|a| a.to_vec()).unwrap_or_default();
+                let pairs: Vec<PolyValue> = vals
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, v)| PolyValue::Array(heap.alloc_array(vec![PolyValue::Int(i as i64), v])))
+                    .collect();
+                Ok(PolyValue::Array(heap.alloc_array(pairs)))
+            }
+            "toString" => {
+                let items = heap.arrays.get(id).map(|a| a.to_vec()).unwrap_or_default();
+                let joined = items
+                    .iter()
+                    .map(|v| v.to_display_string())
+                    .collect::<Vec<_>>()
+                    .join(",");
+                Ok(PolyValue::Str(PolyString::flat(joined)))
             }
             other => Err(format!("TypeError: Array.prototype.{other} is not a function")),
         },
@@ -2166,6 +4166,16 @@ pub fn call_method(
                     let idx = re.and_then(|r| r.find(&text)).map_or(-1i64, |(st, _)| st as i64);
                     Ok(PolyValue::Int(idx))
                 }
+                "at" => {
+                    let chars: Vec<char> = s.to_owned_string().chars().collect();
+                    let idx = args.first().map_or(0, |v| v.to_f64() as isize);
+                    let norm = if idx < 0 { chars.len() as isize + idx } else { idx };
+                    if norm >= 0 && (norm as usize) < chars.len() {
+                        Ok(PolyValue::Str(PolyString::flat(chars[norm as usize].to_string())))
+                    } else {
+                        Ok(PolyValue::Imm(ImmKind::JsUndefined, 0))
+                    }
+                }
                 "concat" => {
                     let mut out = s.to_owned_string();
                     for a in args {
@@ -2176,6 +4186,29 @@ pub fn call_method(
                 other => Err(format!("TypeError: String.prototype.{other} is not a function")),
             }
         }
+        PolyValue::ArrayBuffer(bid) => match method {
+            "slice" => {
+                let buf = heap.buffers.get(bid).cloned().unwrap_or_default();
+                let len = buf.len() as i64;
+                let norm = |idx: i64| -> usize {
+                    if idx < 0 {
+                        (len + idx).max(0) as usize
+                    } else {
+                        idx.min(len) as usize
+                    }
+                };
+                let start = args.first().map_or(0, |v| norm(v.to_f64() as i64));
+                let end = args.get(1).map_or(buf.len(), |v| match v {
+                    PolyValue::Imm(ImmKind::JsUndefined, _) | PolyValue::Nil => buf.len(),
+                    _ => norm(v.to_f64() as i64),
+                });
+                let slice = if start < end { buf[start..end].to_vec() } else { Vec::new() };
+                let new_id = heap.alloc_id();
+                heap.buffers.insert(new_id, slice);
+                Ok(PolyValue::ArrayBuffer(new_id))
+            }
+            other => Err(format!("TypeError: ArrayBuffer.prototype.{other} is not a function")),
+        },
         PolyValue::RegExp(id) => match method {
             "test" => {
                 let text = args.first().map_or_else(String::new, |v| v.to_display_string());
@@ -2260,6 +4293,6 @@ pub fn call_method(
             }
             other => Err(format!("TypeError: Promise.prototype.{other} is not a function")),
         },
-        _ => call_builtin(heap, method, args),
+        _ => Err(format!("TypeError: {method} is not a function")),
     }
 }

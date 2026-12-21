@@ -110,6 +110,7 @@ pub enum Op {
 
     // Prototypes, descriptors, `this`/`super`, iteration, generators & modules
     LoadThis { dst: u16 },
+    LoadArguments { dst: u16 },
     NewObjWithProto { dst: u16, proto: u16 },
     DefineProp { obj: u16, name_idx: u16, val: u16, flags: u8 },
     DefineAccessor { obj: u16, name_idx: u16, getter: u16, setter: u16, has_get: bool, has_set: bool },

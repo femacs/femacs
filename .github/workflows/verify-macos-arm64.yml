@@ -1,0 +1,61 @@
+# Manual-only macOS Apple Silicon (aarch64-apple-darwin) verification workflow.
+# Never triggers automatically on push or pull_request.
+name: Verify macOS arm64
+
+on:
+  workflow_dispatch:
+
+jobs:
+  verify-macos-arm64:
+    runs-on: macos-26
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Print physical Apple Silicon host info
+        run: |
+          set -eu
+          arch="$(uname -m)"
+          echo "uname -m: $arch"
+          test "$arch" = "arm64"
+          sw_vers
+          sysctl -n machdep.cpu.brand_string
+      - name: Install Rust toolchain from rust-toolchain.toml
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.1
+      - name: Run standalone crate test suites (aarch64-apple-darwin)
+        run: cargo test --locked -p lisp-vm -p lisp-std -p femacs -p lisp -p elisp
+      - name: Check femacs-host crate separately (aarch64-apple-darwin)
+        run: cargo check --locked -p femacs-host
+      - name: Build release CLI binaries (aarch64-apple-darwin)
+        run: cargo build --locked --release -p elisp -p femacs
+      - name: Inspect Mach-O dynamic dependencies (aarch64-apple-darwin)
+        run: |
+          set -eu
+          for b in elisp femacs fe; do
+            echo "=== otool -L target/release/$b ==="
+            otool -L "target/release/$b"
+          done
+      - name: Verify release elisp across engines and JIT modes (aarch64-apple-darwin)
+        run: |
+          set -eu
+          target/release/elisp --version
+          for eng in poly_tier0 poly_sparkplug poly_full; do
+            out="$(FEMACS_ENGINE="$eng" FEMACS_JIT=1 target/release/elisp --batch -Q --eval '
+              (let ((f (byte-compile (lambda (n) (let ((i 0) (s 0)) (while (< i n) (setq s (+ s i) i (1+ i))) s)))))
+                (princ (funcall f 10000)))')"
+            echo "$eng => $out"
+            test "$out" = "49995000"
+          done
+          jit0="$(FEMACS_JIT=0 target/release/elisp --batch -Q --eval '
+            (let ((f (byte-compile (lambda (n) (let ((i 0) (s 0)) (while (< i n) (setq s (+ s i) i (1+ i))) s)))))
+              (princ (funcall f 10000)))')"
+          test "$jit0" = "49995000"
+          nogil_out="$(target/release/elisp --concurrency=no-gil eval "
+            (progn (require 'std/task)
+              (let ((futs (mapcar (lambda (x) (std-task-spawn (lambda () (* x x)))) '(2 3 4 5))))
+                (mapcar #'std-task-await futs)))")"
+          test "$nogil_out" = "(4 9 16 25)"
+          js_out="$(target/release/elisp --lang js --eval 'const xs = [1, 2, 3, 4]; xs.map(x => x * x).reduce((a, b) => a + b, 0)')"
+          echo "js_out => $js_out"
+          test "$js_out" = "30"

@@ -1,95 +1,261 @@
-<p align="center"><img src="../../../crates/fe-packaging/assets/fe-logo.png" width="180" alt="Fe — 铁质 F 与竖向 GNU 牛角"></p>
+<div align="center">
+  <img src="../../../crates/fe-packaging/assets/fe-logo.png" width="160" alt="Fe — 铁质 F 与竖向 GNU 牛角">
+  <h1>Fe</h1>
+  <p><strong>用 Rust 重铸的编辑器与独立无 GIL Lisp 运行时。</strong></p>
+  <p><a href="../../../README.md">English</a> · <strong>简体中文</strong></p>
+  <p>
+    <a href="https://crates.io/crates/femacs"><img src="https://img.shields.io/crates/v/femacs?logo=rust&amp;label=femacs" alt="crates.io femacs"></a>
+    <a href="https://crates.io/crates/elisp"><img src="https://img.shields.io/crates/v/elisp?logo=rust&amp;label=elisp" alt="crates.io elisp"></a>
+    <a href="https://crates.io/crates/lisp"><img src="https://img.shields.io/crates/v/lisp?logo=rust&amp;label=lisp" alt="crates.io lisp"></a>
+    <a href="https://crates.io/crates/lisp-std"><img src="https://img.shields.io/crates/v/lisp-std?logo=rust&amp;label=lisp-std" alt="crates.io lisp-std"></a>
+    <a href="https://crates.io/crates/lisp-vm"><img src="https://img.shields.io/crates/v/lisp-vm?logo=rust&amp;label=lisp-vm" alt="crates.io lisp-vm"></a>
+    <a href="https://www.npmjs.com/package/femacs"><img src="https://img.shields.io/npm/v/femacs?logo=npm&amp;label=npm" alt="npm femacs"></a>
+    <a href="https://github.com/femacs/homebrew-tap"><img src="https://img.shields.io/badge/homebrew-femacs%2Ftap-FBB040?logo=homebrew" alt="Homebrew tap femacs/tap"></a>
+    <a href="https://femacs.com/"><img src="https://img.shields.io/badge/docs-femacs.com-blue" alt="项目文档"></a>
+    <a href="../../../LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0--or--later-blue" alt="许可证：GPL-3.0-or-later"></a>
+  </p>
+  <p>
+    <a href="#安装">安装</a> ·
+    <a href="#快速开始">快速开始</a> ·
+    <a href="#项目组成">项目组成</a> ·
+    <a href="#从源码构建-fe-编辑器">从源码构建</a> ·
+    <a href="#文档">文档</a> ·
+    <a href="#许可证">许可证</a>
+  </p>
+</div>
 
-# Fe
+---
 
-[English](../../../README.md) · **简体中文**
+**Fe**（`femacs`）当前提供两块可以独立采用的能力：
 
-用 Rust 重写并加速 Emacs 的编辑器项目。
+- **独立通用 Lisp 运行时与命令行（`v0.0.4`）**：零 C 编译依赖、无 GIL 多核并行的 Elisp 兼容 CLI / REPL（[`elisp`](../../../crates/elisp/README.md)）以及可嵌入 Rust Crate（[`lisp`](../../../crates/lisp/README.md)、[`lisp-std`](../../../crates/lisp-std/README.md)、[`lisp-vm`](../../../crates/lisp-vm/README.md)）。
+- **Fe 编辑器**：Rust 内核配合原生 Swift Cocoa macOS 应用（`Fe.app` / `Femacs.app`）与终端构建，通过 [`femacs` 与 `fe`](../../../crates/femacs/README.md) 命令行入口启动。
 
-[![crates.io femacs](https://img.shields.io/crates/v/femacs?logo=rust&label=femacs)](https://crates.io/crates/femacs)
-[![crates.io elisp](https://img.shields.io/crates/v/elisp?logo=rust&label=elisp)](https://crates.io/crates/elisp)
-[![crates.io lisp](https://img.shields.io/crates/v/lisp?logo=rust&label=lisp)](https://crates.io/crates/lisp)
-[![crates.io lisp-std](https://img.shields.io/crates/v/lisp-std?logo=rust&label=lisp-std)](https://crates.io/crates/lisp-std)
-[![crates.io lisp-vm](https://img.shields.io/crates/v/lisp-vm?logo=rust&label=lisp-vm)](https://crates.io/crates/lisp-vm)
-[![npm femacs](https://img.shields.io/npm/v/femacs?logo=npm&label=npm)](https://www.npmjs.com/package/femacs)
-[![许可证：GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-blue)](../../../LICENSE)
-[![项目文档](https://img.shields.io/badge/docs-femacs.com-blue)](https://femacs.com/)
+## 安装
 
-## 名字的来历
+### 先选你要装的东西
 
-`Fe` 是铁的元素符号，而 `Rust` 本义就是铁锈——铁锈由铁而生，两者互为表里。
-把一把用惯了的编辑器重新回炉，用 Rust 再锻打一遍，正是这个项目想做的事。
+| 组件 | 命令 / Crate | 适用场景 | 需要 `Fe.app`？ |
+| --- | --- | --- | --- |
+| 独立 Lisp CLI 与 REPL | `elisp` | 运行脚本、交互式 TTY REPL、字节码编译、ERT 测试、`init`/`pkg` 项目 | 否 |
+| macOS 编辑器启动器 | `femacs`、`fe` | 从终端启动已安装或本地构建的 `Fe.app` / `Femacs.app` | 是（macOS） |
+| 可嵌入 Rust 库 | `lisp`（含 `lisp-std`、`lisp-vm`） | 在 Rust 应用中嵌入无 GIL Elisp 与纯 Rust `std/*` 标准库 | 否 |
+| Fe 编辑器本体（GUI / 终端） | `Femacs.app` / `emacs -nw` | 使用编辑器本体（当前在 macOS 上从源码构建） | — |
 
-## 目标
+按需安装、环境变量、缓存管理与排障详见[安装指南](../../install.md)。
 
-- 用 Rust 重写编辑器内核，逐步替掉 Emacs 里历史包袱最重的部分
-- 保留 Emacs 真正值得保留的东西：Lisp 扩展能力、包生态、用户既有的配置习惯
-- 让启动时间、编辑延迟与批量操作提升一个数量级，用真线程而不是绕路方案
-- 把文本编辑当成系统问题来做：增量解析、异步 I/O、原生渲染
+### Homebrew（macOS 与 Linux）
 
-## 现状
-
-Rust 内核及原生 Swift macOS 界面已有可运行实现；功能验收与性能目标分开，不声称性能已达标。
-
-同时，项目已将零 C 编译依赖、No-GIL 多核并行的独立通用 Lisp 运行时与命令行拆分为四个独立 Crate（`v0.0.4`）发布：[`elisp`](../../../crates/elisp/README.md)、[`lisp`](../../../crates/lisp/README.md)、[`lisp-std`](../../../crates/lisp-std/README.md) 与 [`lisp-vm`](../../../crates/lisp-vm/README.md)。
-
-## 独立通用 Lisp 运行时与命令行（`elisp` / `lisp`）
-
-- **[`elisp`](../../../crates/elisp/README.md)**（`[[bin]]`，`0.0.4`）：独立 CLI、脚本运行器、交互式 TTY REPL（`elisp> ` 提示符）、`init`/`pkg` 项目包管理、字节码编译与 ERT 测试入口（`cargo install elisp`）。
-- **[`lisp`](../../../crates/lisp/README.md)**（`[lib]`，`0.0.4`）：面向 Rust 应用的一站式可嵌入库（`default = ["vm", "std"]`，正交 feature `vm` / `std` / `pkg`，支持 `default-features = false`），导出 `lisp::prelude::*`、`lisp::vm` 与 `lisp::stdlib`。
-- **[`lisp-std`](../../../crates/lisp-std/README.md)**（`[lib]`，`0.0.4`）：100% 纯 Rust（`#![forbid(unsafe_code)]`，零 `cc` / C `-sys` 依赖）通用标准库电池（22 个 `std/*` 模块：HTTPS/HTTP 客户端与服务端、`redb` ACID KV 与事务 SQL 引擎、JSON/TOML/CSV/YAML/Base64/URL、tar/zip/gzip/zlib、密码学/UUID、时间、`walkdir`/glob 文件、正则、受限子进程、CLI、结构化日志）。
-- **[`lisp-vm`](../../../crates/lisp-vm/README.md)**（`[lib]`，`0.0.4`）：无头 Lisp 虚拟机、GC、字节码引擎、`HostExtFn` 回调、`.pdmp` 热启动镜像及可选 `isolate_vm` 多核隔离。
+预编译二进制通过官方 **[`femacs/homebrew-tap`](https://github.com/femacs/homebrew-tap)** 仓库分发，并拆分为两个独立 Formula，方便只装独立 Lisp 运行时或只装编辑器启动器：
 
 ```sh
-# 预编译多平台分发（Homebrew 拆分为两个独立 Formula，按需安装）
-brew install femacs/tap/elisp    # 仅安装独立 Elisp 运行时与 REPL (`elisp`)
-brew install femacs/tap/femacs   # 安装 macOS 编辑器命令行启动器 (`femacs`, `fe`)
-npm install -g femacs              # 含 `elisp`, `femacs`, `fe`
-curl -fsSL https://femacs.com/install.sh | sh   # 支持 `--only elisp|femacs`
+# 直接按全名安装
+brew install femacs/tap/elisp    # 仅安装独立 Lisp CLI 与 REPL (`elisp`)
+brew install femacs/tap/femacs   # 仅安装 macOS 编辑器命令行启动器 (`femacs`, `fe`)
 
-# 或使用 Cargo 从源码构建
-cargo install elisp
-elisp eval '(+ 20 22)'
-elisp repl
+# 或者先添加 tap，再按需安装
+brew tap femacs/tap
+brew install elisp
+brew install femacs
 ```
 
-平台验证与预编译边界（`v0.0.4`）：Intel macOS（`x86_64-apple-darwin`）已完成实机运行态与全套子进程验证（`elisp`、`femacs`、`fe`、`/Applications/Fe.app`，兼容 macOS >= 10.15 的 `posix_spawn_file_actions_addchdir_np`，`minos 11.0`）；Linux `x86_64` 与 `aarch64`（Zig 交叉发布包 `max_GLIBC=2.30 <= 2.31` 含 ARM64 JIT I-cache 刷新）通过 GitHub Actions 远程运行态验证；Apple Silicon macOS（`aarch64-apple-darwin`）已完成交叉编译与 Mach-O/SDK 符号/Cranelift ISA 静态审计（本机无物理 ARM Mac 实机）；Windows（`x86_64-pc-windows-msvc` / `x86_64-pc-windows-gnu`）**仅完成交叉编译架构验证，未在物理 Windows 主机上执行运行态测试**，暂不提供预编译包。详见[支持矩阵](../../support-matrix.md)与 [npm 包说明](../../../packaging/npm/femacs/README.md)。
+### Shell 安装脚本（macOS 与 Linux）
 
-## 构建与试用 Fe 编辑器
-
-在 Apple Silicon macOS 安装 Xcode 命令行工具、`elisp`、rustup 和 GNU awk（`brew install gawk`）后，已提交的 `rust-toolchain.toml` 与 `x.toml` / `crates/femacs-x` 会锁定工具链，在仓库根目录执行：
+下载官方发布包并校验 `SHA256SUMS.txt` 后，默认安装到 `~/.local/bin`：
 
 ```sh
+# 同时安装 `elisp`、`femacs`、`fe`
+curl -fsSL https://femacs.com/install.sh | sh
+
+# 或仅安装其中一个组件
+curl -fsSL https://femacs.com/install.sh | sh -s -- --only elisp
+curl -fsSL https://femacs.com/install.sh | sh -s -- --only femacs
+```
+
+支持通过环境变量覆盖默认值：`FEMACS_INSTALL_DIR`（安装目录，默认 `$HOME/.local/bin`）、`FEMACS_VERSION`（默认 `0.0.4`）、`FEMACS_DOWNLOAD_BASE_URL`（镜像地址）。
+
+### npm（macOS 与 Linux）
+
+零运行时 npm 依赖，安装时按当前平台下载并校验对应发布包 SHA-256，提供 `elisp`、`femacs` 与 `fe`（**不包含** `Fe.app`）：
+
+```sh
+npm install -g femacs
+
+# 或免全局安装直接执行
+npx --package femacs elisp --version
+```
+
+### Cargo / 从源码安装（全平台）
+
+```sh
+# 独立 CLI 与 REPL
+cargo install elisp
+
+# macOS 编辑器启动器（`femacs`, `fe`）
+cargo install femacs --locked
+
+# 在 Rust 项目中嵌入 Lisp 运行时
+cargo add lisp
+```
+
+精简 feature 组合（`default-features = false`、仅 VM、去除 `rustyline` 或 `std/*`）见 [crates/elisp/README.md](../../../crates/elisp/README.md)、[crates/lisp/README.md](../../../crates/lisp/README.md) 与[安装指南](../../install.md)。
+
+### 平台支持（`v0.0.4`）
+
+| 目标平台 | 状态 | 验证范围与预编译包 |
+| --- | --- | --- |
+| macOS Intel（`x86_64-apple-darwin`） | 已验证（实机） | 真机运行态验证通过（`elisp`、`femacs`、`fe`、`/Applications/Fe.app`、`minos 11.0`、`posix_spawn_file_actions_addchdir_np`）。提供预编译包。 |
+| macOS Apple Silicon（`aarch64-apple-darwin`） | 交叉编译 + Mach-O 审计 | 完成 `--release` 交叉编译及 `otool -L` / `nm` / SDK 符号审计（`minos 11.0`、零 macOS &gt;= 12.0 SDK 符号、Cranelift `aarch64` ISA；本机无物理 ARM Mac）。提供预编译包。 |
+| Linux（`x86_64`、`aarch64` GNU） | GitHub Actions + Zig ELF 验证 | 远程 CI 运行态验证通过（`NoGil`、子进程、JIT、ARM64 I-cache 刷新）；Zig 发布包 `max_GLIBC=2.30 <= 2.31`。提供预编译包。 |
+| Windows（`x86_64` MSVC / GNU） | **仅交叉编译** | `cargo check` 架构验证通过；**未在物理 Windows 主机上执行运行态验证**，**`v0.0.4` 不提供预编译 Windows 包**。请通过 Cargo 从源码构建。 |
+
+完整边界见[平台支持矩阵](../../support-matrix.md)。
+
+## 快速开始
+
+### 独立 `elisp` CLI 与 REPL
+
+```sh
+elisp eval '(+ 20 22)'
+elisp repl
+elisp --concurrency=no-gil eval '(progn (require (quote std/task)) (std-task-parallel-map (lambda (x) (* x x)) (quote (1 2 3 4)) 4))'
+elisp init my-app && cd my-app && elisp run
+```
+
+### 在 Rust 中嵌入 `lisp`
+
+```rust
+use lisp::prelude::*;
+
+let mut engine = Engine::init(EngineConfig::cold_stdlib())?;
+let val = engine.eval(r#"(progn (require 'std/json) (std-json-stringify (list (cons "ok" t))))"#)?;
+assert_eq!(val.as_str(), Some("[[\"ok\",true]]"));
+```
+
+### macOS Fe 编辑器命令行入口
+
+需在 `/Applications`、`~/Applications` 中已安装 `Fe.app` / `Femacs.app`，或通过 `FEMACS_APP` 指定应用包路径：
+
+```sh
+femacs notes.org          # 将参数原样交给 Fe
+femacs -nw notes.org      # 进入原生终端模式
+fe notes.org              # 使用快捷终端预设（`-Q -nw`）
+fe -1 a.txt b.txt         # 逐个打开文件（每次一个会话）
+fe -R -nw notes.org       # 清除预设并按原生终端参数启动
+```
+
+参数细节、`FEMACS_TTY_INIT` 与 `FEMACS_TTY_LOCALE` 见 [crates/femacs/README.md](../../../crates/femacs/README.md)。
+
+## 项目组成
+
+### 已发布 Crate（`v0.0.4`）
+
+| Crate | 类型 | 职责 |
+| --- | --- | --- |
+| [`elisp`](../../../crates/elisp/README.md) | `[[bin]]` | 独立 CLI、脚本 / shebang 运行器、TTY REPL（`elisp> `）、`init`/`pkg` 包管理、字节码编译、ERT 运行器与 JSON-RPC worker。 |
+| [`lisp`](../../../crates/lisp/README.md) | `[lib]` | 面向 Rust 的高层可嵌入运行时（`default = ["vm", "std"]`，正交 feature `vm` / `std` / `pkg`，支持 `default-features = false` 零 VM 复用）。 |
+| [`lisp-std`](../../../crates/lisp-std/README.md) | `[lib]` | 100% 纯 Rust（`#![forbid(unsafe_code)]`，零 `cc` / C `-sys`）标准库（22 个 `std/*` 模块：HTTP/TLS、`redb` KV 与 SQL、JSON/TOML/CSV/YAML、压缩归档、密码学、时间、FS/glob、正则、子进程、CLI、日志）。 |
+| [`lisp-vm`](../../../crates/lisp-vm/README.md) | `[lib]` | 底层无头虚拟机、GC、字节码引擎、`HostExtFn` 宿主回调、`.pdmp` 热启动镜像与可选 `isolate_vm` 隔离。 |
+| [`femacs`](../../../crates/femacs/README.md) | `[[bin]]` | macOS 命令行启动器（`femacs` 与 `fe`），用于启动 `Fe.app` / `Femacs.app`。 |
+
+### 仓库目录布局
+
+| 目录 | 说明 |
+| --- | --- |
+| `crates/` | 工作区 Rust Crate：上述 5 个发布 Crate，以及 `femacs-build`、`fe-packaging`、`femacs-host`、`femacs-tools`、`femacs-runtime-backends`、`femacs-render-abi`、`femacs-tty`、`femacs-x`、`http-host`。 |
+| `platform/` | 原生平台壳（macOS Swift Cocoa、Linux、Windows、Android）。 |
+| `editor/` | 1:1 保留的原始 Lisp、数据、输入法、手册、生成器与测试树（`lisp/`、`etc/`、`leim/`、`doc/`、`admin/`、`test/`）。 |
+| `packaging/` | Homebrew（`packaging/homebrew/`）与 npm（`packaging/npm/femacs/`）发行配方。 |
+| `build-support/` | 目标与构建配方描述。 |
+| `tools/` | 构建、验收、边界与基准脚本（`.el`）。 |
+| `docs/` | 项目文档（[总索引](../../README.md)）、安装指南、设计文档与 [femacs.com](https://femacs.com/) 网站源码。 |
+
+`build/`、`target/`、`.femacs-cache/`、`dist/macos/` 为生成目录，不提交进 Git。
+
+## 从源码构建 Fe 编辑器
+
+macOS 前置依赖：Xcode 命令行工具、通过 rustup 安装的 Rust（`rust-toolchain.toml` 自动选定版本）、`elisp`（用于仓库任务门禁）与 GNU awk（`brew install gawk`）。`x.toml` 与 `crates/femacs-x` 锁定 `cargo-x = "=0.4.2"`（`cargo x --list`）。
+
+在仓库根目录执行：
+
+```sh
+# 终端版编辑器
 cargo x build-terminal
 build/terminal/port/src/emacs -Q -nw
+
+# 原生 Rust/Swift Cocoa 应用
 cargo x build-macos
 dist/macos/Femacs.app/Contents/MacOS/Femacs -Q
 ```
 
-源码已统一收拢至根目录的工作区布局。构建从已提交的原始数据和生成器自举，不依赖被忽略的参照目录、旧缓存或已安装的编辑器。详情见[独立构建与验收](../../repository-bootstrap.md)。
+两条入口均从已提交的仓库输入自举资源，不依赖已安装编辑器、`emacs/` 检出、`configure` 或旧缓存；终端与 GUI 产物互相独立。
 
-### macOS 命令行入口
+常用后续操作：
 
-构建或安装 Cocoa 应用后，在仓库根目录运行 `cargo install --locked --path crates/femacs`，同一个包会安装两个命令。
+```sh
+# 源码或数据变更后重新生成资源（`--family bytecode --all-bytecode` 同时编译可选 Lisp 库）
+cargo x driver -- generate-resources --program build/terminal/port/src/emacs
 
-- `femacs notes.org` 将参数原样交给 Fe。用 `femacs -nw notes.org` 进入原生终端模式。
-- `fe notes.org` 使用快捷终端预设。`fe -1 a.txt b.txt` 逐个打开文件，`fe -R -nw notes.org` 清掉预设后按原生参数启动。
+# 从当前检出安装 `femacs` 与 `fe` 启动器
+cargo install --locked --path crates/femacs
 
-两条命令都需要 Cocoa 应用。应用若在常用的 Applications 目录之外，用 `FEMACS_APP` 指定应用包路径。详见[命令行入口说明](../../../crates/femacs/README.md)。
+# 将已构建的 macOS 应用打包为 `Fe.app`、DMG 与 SHA-256 清单（ad-hoc 签名，未公证）
+cargo run -p fe-packaging -- macos --app dist/macos/Femacs.app --out dist/releases/local
+```
 
-## 源码布局
+<details>
+<summary>本地验收、性能基准与单元检查</summary>
 
-所有 Rust Crate 位于 `crates/`（`lisp-vm`、`lisp-std`、`lisp`、`elisp`、`femacs`、`femacs-build`、`fe-packaging`、`femacs-host`、`femacs-tools`、`femacs-runtime-backends`、`femacs-render-abi`、`femacs-tty`、`femacs-x`、`http-host`），原生平台壳位于 `platform/`，发行配方位于 `packaging/`（`homebrew/`、`npm/`）；`editor/` 以 1:1 结构保存原始 Lisp、数据、输入法、手册、生成器与测试树（`lisp/`、`etc/`、`leim/`、`doc/`、`admin/`、`test/`）；`build-support/` 保存目标构建描述，`tools/` 保存脚本与门禁，`docs/` 为项目文档与网站源码。
+先构建终端与 Cocoa 产物，并在资源控制器下运行以下命令；每次输出目录必须为新建目录：
+
+```sh
+# 本地运行时验收（不调用远端 CI）
+elisp --batch -Q --script tools/local-acceptance.el -- --out build/acceptance/local-run
+
+# 可选原生按键/文件与 IME 检查（缺少依赖会显式报错，不静默跳过）
+elisp --batch -Q --script tools/local-acceptance.el -- --out build/acceptance/gui-run \
+  --gui --ime --sender <event-helper> --sources <input-source-helper>
+
+# 运行时基准（记录中位数 / MAD / IQR 与哈希，用于自身回归对比）
+elisp --batch -Q --script tools/bench-vs-reference-vm.el -- --jit-only
+elisp --batch -Q --script tools/bench-phase3-3axis.el
+
+# 可选严格 ERT 审计（`--collect-only` 显式记录已知债务，不冒充通过）
+elisp --batch -Q --script tools/check-ert.el -- --collect-only
+
+# 检查指定编译单元列表
+cargo x driver -- check-units [list]
+```
+
+`FEMACS_INPUT_TRACE` 可为单次进程开启有界私有输入追踪（上限 1 MiB），请仅保存在被忽略的本地目录中。详情见[独立构建与验收](../../repository-bootstrap.md)、[现代化改造范围](../../modernization.md)、[运行时报告](../../runtime-modernization.md)与[退役脚手架台账](../../retired-scaffolding.md)。
+
+</details>
 
 ## 文档
 
-- [项目主页（femacs.com）](https://femacs.com/)（[源码](../../index.html) · [独立 Lisp 专页](https://femacs.com/pages/lisp.html) · [Shell 安装脚本](../../install.sh)）
-- [独立 Lisp 运行时架构设计](../../design/lisp-core.md)
-- [多渠道统一发布流程（`femacs-build release`）](../../release-process.md) — 覆盖 5 个 Cargo crate、预编译压缩包、[npm `femacs`](../../../packaging/npm/femacs/README.md)、[Homebrew Tap](../../../packaging/homebrew/femacs.rb) 与 `install.sh`
-- [平台支持与验证边界矩阵](../../support-matrix.md)
-- [docs/i18n](../../i18n/README.md)（语言索引）：其他语言的译文统一放在 `docs/i18n/<locale>/` 下，路径与英文原文一一对应。
+| 我想做什么 | 去哪里 |
+| --- | --- |
+| 安装 `elisp`、`femacs`、`fe` 或 `lisp`（Homebrew、脚本、npm、Cargo） | [安装指南](../../install.md) · [`femacs/homebrew-tap`](https://github.com/femacs/homebrew-tap) |
+| 浏览仓库全部文档 | [文档总索引](../../README.md) · [femacs.com](https://femacs.com/) |
+| 了解独立 Lisp 四件套与无 GIL 架构 | [docs/design/lisp-core.md](../../design/lisp-core.md) · [femacs.com/pages/lisp.html](https://femacs.com/pages/lisp.html) |
+| 查 `elisp` CLI、`lisp` API 与 `femacs`/`fe` 启动器用法 | [elisp](../../../crates/elisp/README.md) · [lisp](../../../crates/lisp/README.md) · [lisp-std](../../../crates/lisp-std/README.md) · [lisp-vm](../../../crates/lisp-vm/README.md) · [femacs](../../../crates/femacs/README.md) |
+| 从源码构建、自举和打包 Fe 编辑器 | [docs/repository-bootstrap.md](../../repository-bootstrap.md) · [crates/fe-packaging/README.md](../../../crates/fe-packaging/README.md) |
+| 查看测试策略、当前状态与平台边界 | [docs/testing-strategy.md](../../testing-strategy.md) · [docs/support-matrix.md](../../support-matrix.md) · [docs/current-state.md](../../current-state.md) |
+| 执行多渠道发布（`femacs-build release`） | [docs/release-process.md](../../release-process.md) · [npm 包说明](../../../packaging/npm/femacs/README.md) |
+| 查看多语言译文 | [docs/i18n/README.md](../../i18n/README.md) · [English README](../../../README.md) |
+
+## 目标与现状
+
+- 用 Rust 重写编辑器内核，逐步替掉 Emacs 里历史包袱最重的部分，同时保留 Lisp 扩展能力、包生态与既有配置习惯。
+- 把文本编辑当成系统问题来做：增量解析、异步 I/O、原生渲染与真正的多核线程。
+- 独立 Lisp 构建不依赖 C 工具链，编辑器产物不引入 HTTP、TLS 或数据库依赖。
+
+当前，Rust 内核及原生 Swift Cocoa 前端已在 Apple Silicon macOS 上可运行（功能验收与性能目标分开记录，不声称性能已达标）。独立无 GIL Lisp 运行时与 CLI（`v0.0.4`）已同步发布至 crates.io、npm、GitHub Releases、`femacs.com/install.sh` 与 [`femacs/homebrew-tap`](https://github.com/femacs/homebrew-tap)。Windows 与 Linux 桌面打包仍在规划中。
+
+## 名字的来历
+
+`Fe` 是铁的元素符号，而 `Rust` 本义就是铁锈——铁锈由铁而生，两者互为表里。把一把用惯了的编辑器回炉用 Rust 再锻打一遍，正是这个项目想做的事。
 
 ## 许可证
 
-femacs 采用 **GNU General Public License 第 3 版或更新版本**（`GPL-3.0-or-later`）。
-完整条款见 [LICENSE](../../../LICENSE)。
+femacs 采用 **GNU General Public License 第 3 版或更新版本**（`GPL-3.0-or-later`）。完整条款见 [LICENSE](../../../LICENSE)。

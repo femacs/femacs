@@ -1,71 +1,130 @@
-<p align="center"><img src="crates/fe-packaging/assets/fe-logo.png" width="180" alt="Fe — iron F and vertical GNU-inspired horns"></p>
+<div align="center">
+  <img src="crates/fe-packaging/assets/fe-logo.png" width="160" alt="Fe — iron F and vertical GNU-inspired horns">
+  <h1>Fe</h1>
+  <p><strong>An editor and standalone No-GIL Lisp runtime recast in Rust.</strong></p>
+  <p><strong>English</strong> · <a href="docs/i18n/zh-CN/README.md">简体中文</a></p>
+  <p>
+    <a href="https://crates.io/crates/femacs"><img src="https://img.shields.io/crates/v/femacs?logo=rust&amp;label=femacs" alt="Launcher version on crates.io"></a>
+    <a href="https://crates.io/crates/elisp"><img src="https://img.shields.io/crates/v/elisp?logo=rust&amp;label=elisp" alt="elisp CLI on crates.io"></a>
+    <a href="https://crates.io/crates/lisp"><img src="https://img.shields.io/crates/v/lisp?logo=rust&amp;label=lisp" alt="lisp crate on crates.io"></a>
+    <a href="https://crates.io/crates/lisp-std"><img src="https://img.shields.io/crates/v/lisp-std?logo=rust&amp;label=lisp-std" alt="lisp-std crate on crates.io"></a>
+    <a href="https://crates.io/crates/lisp-vm"><img src="https://img.shields.io/crates/v/lisp-vm?logo=rust&amp;label=lisp-vm" alt="lisp-vm crate on crates.io"></a>
+    <a href="https://www.npmjs.com/package/femacs"><img src="https://img.shields.io/npm/v/femacs?logo=npm&amp;label=npm" alt="femacs on npm"></a>
+    <a href="https://github.com/femacs/homebrew-tap"><img src="https://img.shields.io/badge/homebrew-femacs%2Ftap-FBB040?logo=homebrew" alt="Homebrew tap femacs/tap"></a>
+    <a href="https://femacs.com/"><img src="https://img.shields.io/badge/docs-femacs.com-blue" alt="Project documentation"></a>
+    <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0--or--later-blue" alt="License: GPL-3.0-or-later"></a>
+  </p>
+  <p>
+    <a href="#installation">Installation</a> ·
+    <a href="#quick-start">Quick Start</a> ·
+    <a href="#whats-inside">What's Inside</a> ·
+    <a href="#build-from-source-fe-editor">Build from Source</a> ·
+    <a href="#documentation">Documentation</a> ·
+    <a href="#license">License</a>
+  </p>
+</div>
 
-# Fe
+---
 
-**English** · [简体中文](docs/i18n/zh-CN/README.md)
+**Fe** (`femacs`) ships two things you can adopt independently today:
 
-An editor project that rewrites and accelerates Emacs in Rust.
+- **Standalone Lisp runtime &amp; CLI (`v0.0.4`)**: a zero-C-dependency, No-GIL multi-core Elisp-compatible CLI/REPL ([`elisp`](crates/elisp/README.md)) and embeddable Rust crates ([`lisp`](crates/lisp/README.md), [`lisp-std`](crates/lisp-std/README.md), [`lisp-vm`](crates/lisp-vm/README.md)).
+- **Fe editor**: a Rust core paired with a native Swift Cocoa macOS app (`Fe.app` / `Femacs.app`) and a terminal build, launched from the command line via [`femacs` and `fe`](crates/femacs/README.md).
 
-[![Launcher version on crates.io](https://img.shields.io/crates/v/femacs?logo=rust&label=femacs)](https://crates.io/crates/femacs)
-[![elisp CLI on crates.io](https://img.shields.io/crates/v/elisp?logo=rust&label=elisp)](https://crates.io/crates/elisp)
-[![lisp crate on crates.io](https://img.shields.io/crates/v/lisp?logo=rust&label=lisp)](https://crates.io/crates/lisp)
-[![lisp-std crate on crates.io](https://img.shields.io/crates/v/lisp-std?logo=rust&label=lisp-std)](https://crates.io/crates/lisp-std)
-[![lisp-vm crate on crates.io](https://img.shields.io/crates/v/lisp-vm?logo=rust&label=lisp-vm)](https://crates.io/crates/lisp-vm)
-[![femacs on npm](https://img.shields.io/npm/v/femacs?logo=npm&label=npm)](https://www.npmjs.com/package/femacs)
-[![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-blue)](LICENSE)
-[![Project documentation](https://img.shields.io/badge/docs-femacs.com-blue)](https://femacs.com/)
+## Installation
 
-## The name
+### Choose What to Install
 
-`Fe` is the chemical symbol of iron, and `Rust` is what iron turns into — rust comes from iron,
-and the two are two faces of the same thing. Taking an editor we already trust and forging it
-again in Rust is exactly what this project is about.
+| Component | Commands / Crate | Who it's for | Needs `Fe.app`? |
+| --- | --- | --- | --- |
+| Standalone Lisp CLI &amp; REPL | `elisp` | Scripting, TTY REPL, bytecode compilation, ERT tests, `init`/`pkg` projects | No |
+| macOS editor launchers | `femacs`, `fe` | Opening files in an installed or locally built `Fe.app` / `Femacs.app` | Yes (macOS) |
+| Embeddable Rust library | `lisp` (with `lisp-std`, `lisp-vm`) | Embedding No-GIL Elisp + pure-Rust `std/*` inside a Rust app | No |
+| Fe editor (GUI / terminal) | `Femacs.app` / `emacs -nw` | Using the editor itself (currently built from source on macOS) | — |
 
-## Goals
+See the full [Installation Guide](docs/install.md) for selective installs, environment variables, cache management, and troubleshooting.
 
-- Rewrite the core of the editor in Rust, retiring the parts of Emacs that carry the most
-  historical weight.
-- Keep what makes Emacs worth keeping: Lisp extensibility, the package ecosystem, and the
-  configuration habits its users already have.
-- Make startup time, editing latency and bulk operations an order of magnitude better, using
-  real threads instead of workarounds.
-- Treat text editing as a systems problem: incremental parsing, asynchronous I/O, native
-  rendering.
+### Homebrew (macOS &amp; Linux)
 
-## Status
-
-The translated Rust core and native Swift Cocoa frontend run on Apple Silicon macOS.
-Functional acceptance is separate from the original performance target; no speedup is claimed.
-
-The standalone, zero-C-dependency general-purpose Lisp runtime and CLI (`v0.0.4`) is published
-as four clean crates ([`elisp`](crates/elisp/README.md), [`lisp`](crates/lisp/README.md),
-[`lisp-std`](crates/lisp-std/README.md), and [`lisp-vm`](crates/lisp-vm/README.md)).
-
-## Standalone Lisp runtime & CLI (`elisp` / `lisp`)
-
-Beyond the editor itself, `femacs` ships a standalone, zero-`cc`/zero-C-library, No-GIL
-multi-core Elisp-compatible Lisp runtime across four crates:
-
-- **[`elisp`](crates/elisp/README.md)** (`[[bin]]`, `v0.0.4`): Standalone CLI, script runner, interactive TTY REPL (`elisp> `), `init`/`pkg` project manager, bytecode compiler, ERT test runner, and JSON-RPC worker (`cargo install elisp`).
-- **[`lisp`](crates/lisp/README.md)** (`[lib]`, `v0.0.4`): One-stop Rust embedder library (`default = ["vm", "std"]`, orthogonal `vm` / `std` / `pkg`, `default-features = false` zero-VM reuse) exporting `lisp::prelude::*`, `lisp::vm`, and `lisp::stdlib`.
-- **[`lisp-std`](crates/lisp-std/README.md)** (`[lib]`, `v0.0.4`): 100% pure-Rust (`#![forbid(unsafe_code)]`) standard library batteries (`22` `std/*` modules: HTTPS/HTTP client & server, `redb` ACID KV & SQL engine, JSON/TOML/CSV/YAML/Base64/URL, tar/zip/gzip/zlib, CSPRNG/SHA/HMAC/UUID, `jiff` time, walkdir/glob FS, regex, bounded proc, CLI, logging).
-- **[`lisp-vm`](crates/lisp-vm/README.md)** (`[lib]`, `v0.0.4`): Low-level headless VM, GC, bytecode engine, `HostExtFn` callbacks, `.pdmp` dump/restore, and opt-in `isolate_vm` multi-core isolation.
+Prebuilt binaries are distributed through the official **[`femacs/homebrew-tap`](https://github.com/femacs/homebrew-tap)** repository as two separate formulae so standalone Lisp users do not need to install editor launchers, and vice versa:
 
 ```sh
-# Install prebuilt binaries via Homebrew (separate formulae), npm, or shell
-brew install femacs/tap/elisp    # standalone Lisp CLI & REPL (`elisp`)
+# Install directly
+brew install femacs/tap/elisp    # Standalone Lisp CLI & REPL (`elisp`)
 brew install femacs/tap/femacs   # macOS Fe editor launchers (`femacs`, `fe`)
-npm install -g femacs              # installs `elisp`, `femacs`, and `fe`
-curl -fsSL https://femacs.com/install.sh | sh   # supports `--only elisp|femacs`
 
-# Or build from source with Cargo
-cargo install elisp
-elisp eval '(+ 20 22)'
-elisp repl
+# Or tap once, then install either formula
+brew tap femacs/tap
+brew install elisp
+brew install femacs
 ```
 
+### Shell Installer (macOS &amp; Linux)
+
+Installs SHA-256-verified release archives (checked against `SHA256SUMS.txt`) into `~/.local/bin` by default:
+
+```sh
+# Install `elisp`, `femacs`, and `fe`
+curl -fsSL https://femacs.com/install.sh | sh
+
+# Or install only one component
+curl -fsSL https://femacs.com/install.sh | sh -s -- --only elisp
+curl -fsSL https://femacs.com/install.sh | sh -s -- --only femacs
+```
+
+Override defaults with `FEMACS_INSTALL_DIR` (target directory, default `$HOME/.local/bin`), `FEMACS_VERSION` (default `0.0.4`), or `FEMACS_DOWNLOAD_BASE_URL` (custom mirror).
+
+### npm (macOS &amp; Linux)
+
+Installs `elisp`, `femacs`, and `fe` with zero runtime npm dependencies by downloading and SHA-256-verifying the release archive for your platform (does **not** bundle `Fe.app`):
+
+```sh
+npm install -g femacs
+
+# Or run once without installing globally
+npx --package femacs elisp --version
+```
+
+### Cargo / From Source (All Platforms)
+
+```sh
+# Standalone CLI & REPL
+cargo install elisp
+
+# macOS editor launchers (`femacs`, `fe`)
+cargo install femacs --locked
+
+# Embeddable Rust library (in a Rust project)
+cargo add lisp
+```
+
+For feature flags (`default-features = false`, minimal VM, excluding `rustyline` or `std/*`), see [crates/elisp/README.md](crates/elisp/README.md), [crates/lisp/README.md](crates/lisp/README.md), and [docs/install.md](docs/install.md).
+
+### Platform Support (`v0.0.4`)
+
+| Target | Status | Scope &amp; Prebuilt Availability |
+| --- | --- | --- |
+| macOS Intel (`x86_64-apple-darwin`) | Verified (real host) | Real host runtime verified (`elisp`, `femacs`, `fe`, `/Applications/Fe.app`, `minos 11.0`, `posix_spawn_file_actions_addchdir_np`). Prebuilt archives available. |
+| macOS Apple Silicon (`aarch64-apple-darwin`) | Cross-compile + Mach-O audited | Clean `--release` cross-compile, `otool -L` / `nm` / SDK symbol audit (`minos 11.0`, zero macOS &gt;= 12.0 SDK symbols, Cranelift `aarch64` ISA); no physical ARM Mac on build host. Prebuilt archives available. |
+| Linux (`x86_64`, `aarch64` GNU) | GitHub Actions + Zig ELF verified | Remote CI runtime verified (`NoGil`, subprocesses, JIT, ARM64 I-cache flush); Zig release ELFs (`max_GLIBC=2.30 <= 2.31`). Prebuilt archives available. |
+| Windows (`x86_64` MSVC / GNU) | **Cross-compile only** | Clean architecture check via `cargo check`; **no physical Windows host runtime verification** and **no prebuilt Windows archive** in `v0.0.4`. Build from source via Cargo. |
+
+Full boundaries: [docs/support-matrix.md](docs/support-matrix.md).
+
+## Quick Start
+
+### Standalone `elisp` CLI &amp; REPL
+
+```sh
+elisp eval '(+ 20 22)'
+elisp repl
+elisp --concurrency=no-gil eval '(progn (require (quote std/task)) (std-task-parallel-map (lambda (x) (* x x)) (quote (1 2 3 4)) 4))'
+elisp init my-app && cd my-app && elisp run
+```
+
+### Embed `lisp` in Rust
+
 ```rust
-// Or embed in Rust (`cargo add lisp`)
 use lisp::prelude::*;
 
 let mut engine = Engine::init(EngineConfig::cold_stdlib())?;
@@ -73,128 +132,130 @@ let val = engine.eval(r#"(progn (require 'std/json) (std-json-stringify (list (c
 assert_eq!(val.as_str(), Some("[[\"ok\",true]]"));
 ```
 
-Runtime & prebuilt platform scope (`v0.0.4`): verified on a real Intel macOS host (`x86_64-apple-darwin`: `elisp`, `femacs`, `fe`, `/Applications/Fe.app`, macOS >= 10.15 `posix_spawn_file_actions_addchdir_np` subprocess spawn, `minos 11.0`) and remotely via GitHub Actions on Linux (`x86_64-unknown-linux-gnu` and `aarch64-unknown-linux-gnu` with Zig `max_GLIBC=2.30 <= 2.31` release ELFs and ARM64 JIT I-cache flush); `aarch64-apple-darwin` release binaries are cross-compiled and audited for Mach-O architecture, `minos 11.0`, system dylibs, `_posix_spawn_file_actions_addchdir_np`, zero macOS >= 12.0 SDK symbols, and Cranelift `aarch64` ISA (no physical ARM Mac on the build host); Windows (`x86_64-pc-windows-msvc` / `x86_64-pc-windows-gnu`) is **cross-compile architecture verified ONLY** with **no physical Windows host runtime verification** and no prebuilt Windows archive. See [crates/lisp/README.md](crates/lisp/README.md), [packaging/npm/femacs/README.md](packaging/npm/femacs/README.md), and [docs/support-matrix.md](docs/support-matrix.md).
+### macOS Fe Editor Launchers
 
-## Build and try
-
-Install Xcode command-line tools, Rust via rustup, `elisp` (for repo task gates), and GNU awk (`brew install gawk`).
-The committed `rust-toolchain.toml` selects the compiler, and `x.toml` + `crates/femacs-x` pin `cargo-x = "=0.4.2"` (`cargo x --list`). From the repository root:
+Requires a built or installed `Fe.app` / `Femacs.app` in `/Applications`, `~/Applications`, or pointed to by `FEMACS_APP`:
 
 ```sh
+femacs notes.org          # Forward all arguments directly to Fe
+femacs -nw notes.org      # Native terminal startup
+fe notes.org              # Clean terminal preset (`-Q -nw`)
+fe -1 a.txt b.txt         # Open files one session at a time
+fe -R -nw notes.org       # Discard preset and use native terminal startup
+```
+
+See [crates/femacs/README.md](crates/femacs/README.md) for launcher flags, `FEMACS_TTY_INIT`, and `FEMACS_TTY_LOCALE`.
+
+## What's Inside
+
+### Published Crates (`v0.0.4`)
+
+| Crate | Kind | Role |
+| --- | --- | --- |
+| [`elisp`](crates/elisp/README.md) | `[[bin]]` | Standalone CLI, script/shebang runner, TTY REPL (`elisp> `), `init`/`pkg` manager, bytecode compiler, ERT runner, and JSON-RPC worker. |
+| [`lisp`](crates/lisp/README.md) | `[lib]` | High-level embeddable runtime (`default = ["vm", "std"]`, orthogonal `vm` / `std` / `pkg`, `default-features = false` zero-VM utilities). |
+| [`lisp-std`](crates/lisp-std/README.md) | `[lib]` | 100% pure-Rust (`#![forbid(unsafe_code)]`, zero `cc`/C `-sys`) standard library (`22` `std/*` modules: HTTP/TLS, `redb` KV &amp; SQL, JSON/TOML/CSV/YAML, archives, crypto, time, FS/glob, regex, proc, CLI, log). |
+| [`lisp-vm`](crates/lisp-vm/README.md) | `[lib]` | Low-level headless VM, GC, bytecode engine, `HostExtFn` callbacks, `.pdmp` dump/restore, and opt-in `isolate_vm` isolation. |
+| [`femacs`](crates/femacs/README.md) | `[[bin]]` | macOS command-line launchers (`femacs` and `fe`) for `Fe.app` / `Femacs.app`. |
+
+### Repository Layout
+
+| Directory | Contents |
+| --- | --- |
+| `crates/` | Workspace Rust crates: the five published crates above plus `femacs-build`, `fe-packaging`, `femacs-host`, `femacs-tools`, `femacs-runtime-backends`, `femacs-render-abi`, `femacs-tty`, `femacs-x`, and `http-host`. |
+| `platform/` | Native platform shells (macOS Swift Cocoa, Linux, Windows, Android). |
+| `editor/` | 1:1 raw Lisp, data, input-method, manual, generator, and test trees (`lisp/`, `etc/`, `leim/`, `doc/`, `admin/`, `test/`). |
+| `packaging/` | Distribution recipes for Homebrew (`packaging/homebrew/`) and npm (`packaging/npm/femacs/`). |
+| `build-support/` | Maintained target and build-recipe descriptions. |
+| `tools/` | Build, verification, boundary, and benchmark scripts (`.el`). |
+| `docs/` | Project documentation ([index](docs/README.md)), installation guide, design specs, and [femacs.com](https://femacs.com/) website source. |
+
+Generated directories (`build/`, `target/`, `.femacs-cache/`, `dist/macos/`) are ignored by Git.
+
+## Build from Source (Fe Editor)
+
+Prerequisites on macOS: Xcode command-line tools, Rust via rustup (`rust-toolchain.toml` selects the compiler), `elisp` (for repo task gates), and GNU awk (`brew install gawk`). `x.toml` and `crates/femacs-x` pin `cargo-x = "=0.4.2"` (`cargo x --list`).
+
+From the repository root:
+
+```sh
+# Terminal editor
 cargo x build-terminal
 build/terminal/port/src/emacs -Q -nw
+
+# Native Rust/Swift Cocoa app
 cargo x build-macos
 dist/macos/Femacs.app/Contents/MacOS/Femacs -Q
 ```
 
-Both build entries bootstrap resources from this repository. They do not require an installed
-editor, an `emacs/` checkout, configure, reference objects, or previous build output. Compiler
-and runtime workloads should run under your resource controller. The Cocoa build is native
-Rust/Swift; terminal and GUI outputs are separate.
+Both commands bootstrap resources directly from committed repository inputs — no installed editor, `emacs/` checkout, `configure`, or prior build cache is required. Terminal and GUI outputs stay separate.
 
-To regenerate resources after a source/data change:
+Common follow-up tasks:
 
 ```sh
+# Regenerate resources after a source/data change (`--family bytecode --all-bytecode` compiles optional Lisp libraries)
 cargo x driver -- generate-resources --program build/terminal/port/src/emacs
-```
 
-`--family bytecode --all-bytecode` also compiles optional Lisp libraries. See
-[bootstrap design and acceptance](docs/repository-bootstrap.md) for the generation stages,
-requirements, clean-export evidence and optional reference-audit boundary.
+# Install `femacs` and `fe` launchers from this checkout
+cargo install --locked --path crates/femacs
 
-### macOS command-line launchers
-
-After building or installing the Cocoa app, run `cargo install --locked --path crates/femacs`
-from the repository root. The `femacs` package installs two commands:
-
-- `femacs notes.org` forwards arguments directly to the editor. Use `femacs -nw notes.org` for native terminal startup.
-- `fe notes.org` uses the clean terminal preset. Use `fe -1 a.txt b.txt` to open files one at a time or `fe -R -nw notes.org` to discard the preset and use native terminal startup.
-
-Both launchers require the Cocoa app. Set `FEMACS_APP` to its bundle path if it
-is outside the standard Applications folders. See the [launcher guide](crates/femacs/README.md).
-
-## Local acceptance
-
-Current construction and ordered modernization scope: [docs/modernization.md](docs/modernization.md).
-Build terminal and Cocoa products first, then run the runtime acceptance under your resource
-controller. This command does not build or contact a remote CI service:
-
-```sh
-elisp --batch -Q --script tools/local-acceptance.el -- --out build/acceptance/local-run
-```
-
-The evidence directory must be new. The report identifies the exact existing binaries,
-dumps and configuration, includes per-check results, and explicitly distinguishes artifact
-identity from build provenance. Real native key/file and IME checks are opt-in with
-`--gui --ime --sender <event-helper> --sources <input-source-helper>`; missing requested
-dependencies fail rather than silently skip. IME scenarios split steady-source and repeated
-source-switch composition, require exact expected text and preserve failed attempts. Native
-callback tracing is normally off; `FEMACS_INPUT_TRACE` opts one process into a bounded private
-trace file (up to 1 MiB), which may contain typed text and belongs in ignored local evidence.
-App publication builds and verifies a separate staged bundle before replacing an existing app.
-Obsolete bring-up aggregators have been retired; see [the retirement ledger](docs/retired-scaffolding.md).
-Differential ERT remains an optional audit: `check-ert.py` is strict by default and
-`--collect-only` explicitly records known debt without claiming a passing gate.
-
-## Source layout
-
-Workspace Rust crates live under `crates/` (`lisp-vm`, `lisp-std`, `lisp`, `elisp`, `femacs`, `femacs-build`, `fe-packaging`, `femacs-host`, `femacs-tools`, `femacs-runtime-backends`, `femacs-render-abi`, `femacs-tty`, `femacs-x`, `http-host`), native platform shells live under `platform/`, and packaging/distribution recipes live under `packaging/`.
-`editor/` holds the 1:1 raw Lisp, data, input-method, manual, generator, and test trees (`lisp/`, `etc/`, `leim/`, `doc/`, `admin/`, `test/`), while `docs/` is project documentation.
-`build-support/` contains maintained target/recipe descriptions. `build/`, `target/`,
-`.femacs-cache/` and `dist/macos/` are generated and ignored.
-
-## Documentation
-
-- [Project website](https://femacs.com/) ([source](docs/index.html) · [Standalone Lisp page](https://femacs.com/pages/lisp.html) · [Shell installer](docs/install.sh)) — overview, standalone `elisp` / `lisp` guide, macOS build guide, architecture, and documentation hub.
-- [Standalone Lisp & `elisp` architecture](docs/design/lisp-core.md) — 4-crate design, `isolate_vm` No-GIL model, pure-Rust `lisp-std`, and release checklist.
-- [Multi-channel release process](docs/release-process.md) — `femacs-build release` programmatic workflow covering `lisp-vm`, `lisp-std`, `femacs`, `lisp`, `elisp`, prebuilt GitHub Release archives, [npm `femacs`](packaging/npm/femacs/README.md), [Homebrew tap](packaging/homebrew/femacs.rb), and `install.sh`.
-- [Support matrix](docs/support-matrix.md) — verified runtime and cross-compile boundaries across platforms.
-- [docs/i18n](docs/i18n/README.md) — language index. Translated documents live under
-  `docs/i18n/<locale>/`, mirroring the paths of their English originals.
-
-## License
-
-femacs is distributed under the **GNU General Public License, version 3 or later**
-(`GPL-3.0-or-later`). The full text is in [LICENSE](LICENSE).
-
-## Runtime measurements and optional reference audits
-
-After building, run these commands under the resource controller. No reference program
-is needed to measure the current editor, and no command invokes a remote CI service.
-
-```sh
-elisp --batch -Q --script tools/bench-vs-reference-vm.el -- --jit-only
-# Optional 3-axis JIT / GC / AOT benchmark:
-elisp --batch -Q --script tools/bench-phase3-3axis.el
-```
-
-The measurement records all round samples, median/MAD/IQR and program/dump/corpus hashes.
-Ten in-process cases retain the explicitly named minimum-of-five metric; startup is a
-separate process-wall measurement. `--save FILE` creates a new baseline when the host is
-quiet (`--force` explicitly overrides that guard); `--gate FILE` rejects incompatible old
-minimum-only tables. It is a regression check against the candidate's own recorded
-median, not proof that it is faster than another implementation. `--ref` alternates
-program order across rounds. Existing `bench.sh`, `smoke.sh` and `differential.sh` remain
-small argument-forwarding launchers. Differential comparison requires both processes to
-exit normally; equal crashes or an empty corpus fail. Every output directory must be new.
-
-Explicit translation-unit lists use `cargo x driver -- check-units [list]`,
-with the same configured normal and checking compiler as full builds. The legacy
-`check-all-units.sh` only forwards arguments; it no longer deletes shared unit trees.
-
-Default resource generation also compiles the core Lisp compiler libraries, so a
-clean checkout does not rely on old ignored bytecode for compiler loading. Explicit
-bytecode scopes remain scoped. Runtime research, the rejected shared-tail dispatch
-experiment and bounded measurements are recorded in [the runtime report](docs/runtime-modernization.md).
-
-## Release packages
-
-The independent [`fe-packaging`](crates/fe-packaging/README.md) workspace crate owns artwork and
-native app packaging alongside Homebrew/npm recipes in `packaging/`. On macOS, package an already built native app with:
-
-```sh
+# Package a built macOS app into a branded `Fe.app`, DMG, and SHA-256 manifest (ad-hoc signed, not notarized)
 cargo run -p fe-packaging -- macos --app dist/macos/Femacs.app --out dist/releases/local
 ```
 
-This produces a branded `Fe.app`, a verified disk image and SHA-256 manifest. The
-local package is ad-hoc signed, not notarized. Windows and Linux packaging are planned.
+<details>
+<summary>Local acceptance, benchmarks, and unit checks</summary>
+
+Build terminal and Cocoa products first, and run compiler/runtime workloads under your resource controller. Every output directory must be new:
+
+```sh
+# Local runtime acceptance (no remote CI calls)
+elisp --batch -Q --script tools/local-acceptance.el -- --out build/acceptance/local-run
+
+# Optional native key/file and IME checks (missing helpers fail rather than skip)
+elisp --batch -Q --script tools/local-acceptance.el -- --out build/acceptance/gui-run \
+  --gui --ime --sender <event-helper> --sources <input-source-helper>
+
+# Runtime measurements (records median/MAD/IQR and hashes; regression check, not a cross-implementation claim)
+elisp --batch -Q --script tools/bench-vs-reference-vm.el -- --jit-only
+elisp --batch -Q --script tools/bench-phase3-3axis.el
+
+# Optional strict ERT audit (`--collect-only` records known debt without claiming a pass)
+elisp --batch -Q --script tools/check-ert.el -- --collect-only
+
+# Check explicit translation-unit lists
+cargo x driver -- check-units [list]
+```
+
+`FEMACS_INPUT_TRACE` opts one process into a bounded private input trace (up to 1 MiB); keep traces in ignored local evidence. See [bootstrap design](docs/repository-bootstrap.md), [modernization scope](docs/modernization.md), [runtime report](docs/runtime-modernization.md), and [retired scaffolding](docs/retired-scaffolding.md).
+
+</details>
+
+## Documentation
+
+| What you want to do | Where to go |
+| --- | --- |
+| Install `elisp`, `femacs`, `fe`, or `lisp` (Homebrew, shell, npm, Cargo) | [Installation Guide](docs/install.md) · [`femacs/homebrew-tap`](https://github.com/femacs/homebrew-tap) |
+| Browse all repository documentation | [Documentation Index](docs/README.md) · [femacs.com](https://femacs.com/) |
+| Understand the 4-crate standalone Lisp &amp; No-GIL design | [docs/design/lisp-core.md](docs/design/lisp-core.md) · [femacs.com/pages/lisp.html](https://femacs.com/pages/lisp.html) |
+| Use the `elisp` CLI, `lisp` Rust API, or `femacs`/`fe` launchers | [elisp](crates/elisp/README.md) · [lisp](crates/lisp/README.md) · [lisp-std](crates/lisp-std/README.md) · [lisp-vm](crates/lisp-vm/README.md) · [femacs](crates/femacs/README.md) |
+| Build and bootstrap the Fe editor from source | [docs/repository-bootstrap.md](docs/repository-bootstrap.md) · [crates/fe-packaging/README.md](crates/fe-packaging/README.md) |
+| Check testing strategy, current status, and platform limits | [docs/testing-strategy.md](docs/testing-strategy.md) · [docs/support-matrix.md](docs/support-matrix.md) · [docs/current-state.md](docs/current-state.md) |
+| Run multi-channel releases (`femacs-build release`) | [docs/release-process.md](docs/release-process.md) · [npm package README](packaging/npm/femacs/README.md) |
+| Read translated documentation | [docs/i18n/README.md](docs/i18n/README.md) · [简体中文 README](docs/i18n/zh-CN/README.md) |
+
+## Goals &amp; Status
+
+- Rewrite the editor core in Rust while preserving Lisp extensibility, the package ecosystem, and familiar Emacs habits.
+- Treat text editing as a systems problem: incremental parsing, asynchronous I/O, native rendering, and real multi-core threads.
+- Keep standalone Lisp builds free of C compiler toolchains and keep editor binaries isolated from HTTP, TLS, and DB dependencies.
+
+Today, the translated Rust core and native Swift Cocoa frontend run on Apple Silicon macOS (functional acceptance is tracked separately from performance targets; no speedup is claimed). The standalone No-GIL Lisp runtime and CLI (`v0.0.4`) are published across crates.io, npm, GitHub Releases, `femacs.com/install.sh`, and [`femacs/homebrew-tap`](https://github.com/femacs/homebrew-tap). Windows and Linux desktop packaging remain planned.
+
+## The Name
+
+`Fe` is the chemical symbol for iron, and `Rust` is what iron becomes — two faces of the same metal. Forging a trusted editor again in Rust is what this project is about.
+
+## License
+
+femacs is distributed under the **GNU General Public License, version 3 or later** (`GPL-3.0-or-later`). The full text is in [LICENSE](LICENSE).

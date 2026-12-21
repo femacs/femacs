@@ -20,6 +20,36 @@ A standalone, zero-C-dependency, general-purpose Elisp-compatible Lisp CLI, scri
 
 ## Installation
 
+### Homebrew (macOS &amp; Linux)
+
+Install from the official **[`femacs/homebrew-tap`](https://github.com/femacs/homebrew-tap)** repository (split separately from the macOS `femacs` editor launchers):
+
+```sh
+brew install femacs/tap/elisp
+
+# Or tap once, then install
+brew tap femacs/tap
+brew install elisp
+```
+
+### Shell Installer (macOS &amp; Linux)
+
+Downloads the SHA-256-verified release archive into `~/.local/bin` by default (`FEMACS_INSTALL_DIR` overrides):
+
+```sh
+curl -fsSL https://femacs.com/install.sh | sh -s -- --only elisp
+```
+
+### npm (macOS &amp; Linux)
+
+Zero runtime npm dependencies; installs `elisp`, `femacs`, and `fe` (does not bundle `Fe.app`):
+
+```sh
+npm install -g femacs
+```
+
+### Cargo / From Source (All Platforms)
+
 Install from [crates.io](https://crates.io/crates/elisp):
 
 ```sh
@@ -37,6 +67,8 @@ From source in the repository:
 cargo build --release -p elisp
 ./target/release/elisp --version
 ```
+
+See the full [Installation Guide](https://github.com/femacs/femacs/blob/master/docs/install.md) for all options and troubleshooting.
 
 ## CLI Quickstart
 

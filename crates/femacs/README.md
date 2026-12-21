@@ -2,10 +2,50 @@
 
 The `femacs` package provides the `femacs` and `fe` commands for an existing
 Fe installation on macOS. It requires the Fe application bundle. Follow the
-[Fe build guide](https://femacs.com/pages/start.html) to build the editor.
+[Fe build guide](https://femacs.com/pages/start.html) to build the editor, or see
+the full [Installation Guide](https://github.com/femacs/femacs/blob/master/docs/install.md).
+
+## Installation
+
+### Homebrew (macOS &amp; Linux)
+
+Install from the official **[`femacs/homebrew-tap`](https://github.com/femacs/homebrew-tap)** repository:
+
+```sh
+brew install femacs/tap/femacs
+
+# Or tap once, then install
+brew tap femacs/tap
+brew install femacs
+```
+
+### Shell Installer (macOS &amp; Linux)
+
+```sh
+curl -fsSL https://femacs.com/install.sh | sh -s -- --only femacs
+```
+
+### npm (macOS &amp; Linux)
+
+```sh
+npm install -g femacs
+```
+
+### Cargo / From Source
 
 ```sh
 cargo install femacs --locked
+
+# Only the long command name
+cargo install femacs --locked --bin femacs
+
+# From a source checkout
+cargo install --locked --path crates/femacs
+```
+
+## Quick Start
+
+```sh
 fe notes.org
 fe -1 first.txt second.txt
 femacs notes.org
@@ -26,9 +66,6 @@ or `femacs:`) when invoked.
 
 `--version` reports the editor version. Cargo reports the launcher version
 in `cargo install --list`.
-To install only the long command name, use `cargo install femacs --locked --bin femacs`.
-
-From a source checkout, use `cargo install --locked --path cli` instead.
 
 ### Shortcut options for `fe`
 
@@ -67,5 +104,9 @@ FEMACS_APP="$PWD/dist/macos/Femacs.app" femacs
 Maintainers can check for launcher option conflicts before publishing:
 
 ```sh
-python3 tools/check-cli-options.py --upstream
+elisp --batch -Q --script tools/check-cli-options.el -- --upstream
 ```
+
+## License
+
+Licensed under `GPL-3.0-or-later`. See [LICENSE](https://github.com/femacs/femacs/blob/master/LICENSE).

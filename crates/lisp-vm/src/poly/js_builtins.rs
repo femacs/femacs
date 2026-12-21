@@ -1605,6 +1605,29 @@ pub fn call_builtin(heap: &mut PolyHeap, name: &str, args: &[PolyValue]) -> Resu
             let _ = heap.set_prop(&PolyValue::Object(id), "message", PolyValue::Str(PolyString::flat(msg)));
             Ok(PolyValue::Object(id))
         }
+        "Promise.resolve" => {
+            let val = args
+                .first()
+                .cloned()
+                .unwrap_or(PolyValue::Imm(ImmKind::JsUndefined, 0));
+            let pid = heap.event_loop.resolved_promise(val);
+            Ok(PolyValue::Promise(pid))
+        }
+        "Promise.reject" => {
+            let reason = args
+                .first()
+                .cloned()
+                .unwrap_or(PolyValue::Imm(ImmKind::JsUndefined, 0));
+            let pid = heap.event_loop.rejected_promise(reason);
+            Ok(PolyValue::Promise(pid))
+        }
+        "queueMicrotask" => {
+            if let Some(cb) = args.first().cloned() {
+                heap.event_loop.queue_microtask_cb("queueMicrotask", cb);
+                super::notify_pending_async_work(1);
+            }
+            Ok(PolyValue::Imm(ImmKind::JsUndefined, 0))
+        }
         other => Err(format!("ReferenceError: unknown builtin `{other}`")),
     }
 }
@@ -2028,6 +2051,44 @@ pub fn call_method(
                 }
             }
             other => Err(format!("TypeError: RegExp.prototype.{other} is not a function")),
+        },
+        PolyValue::Promise(pid) => match method {
+            "then" => {
+                let on_fulfilled = args.first().cloned().filter(|v| matches!(v, PolyValue::Closure(_)));
+                let on_rejected = args.get(1).cloned().filter(|v| matches!(v, PolyValue::Closure(_)));
+                let child = heap.event_loop.then_values(
+                    *pid,
+                    None,
+                    None,
+                    on_fulfilled,
+                    on_rejected,
+                    false,
+                );
+                super::notify_pending_async_work(1);
+                Ok(PolyValue::Promise(child))
+            }
+            "catch" => {
+                let on_rejected = args.first().cloned().filter(|v| matches!(v, PolyValue::Closure(_)));
+                let child = heap
+                    .event_loop
+                    .then_values(*pid, None, None, None, on_rejected, false);
+                super::notify_pending_async_work(1);
+                Ok(PolyValue::Promise(child))
+            }
+            "finally" => {
+                let on_finally = args.first().cloned().filter(|v| matches!(v, PolyValue::Closure(_)));
+                let child = heap.event_loop.then_values(
+                    *pid,
+                    None,
+                    None,
+                    on_finally.clone(),
+                    on_finally,
+                    true,
+                );
+                super::notify_pending_async_work(1);
+                Ok(PolyValue::Promise(child))
+            }
+            other => Err(format!("TypeError: Promise.prototype.{other} is not a function")),
         },
         _ => call_builtin(heap, method, args),
     }

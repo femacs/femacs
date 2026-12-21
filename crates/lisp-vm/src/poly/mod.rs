@@ -107,14 +107,11 @@ pub struct IsolatePolyState {
     pub strings: StringInterner,
     pub pvec_arena: HashMap<u64, PolyArenaEntry>,
     pub next_pvec_handle: u64,
-    pub gc: gc::scavenger::PolyGcState,
-    pub card_table: gc::card_table::CardTable,
-    pub shared_space: Arc<SharedImmutableSpace>,
     pub sparkplug: sparkplug::SparkplugCache,
     pub maglev: maglev::lower_cranelift::MaglevCache,
-    pub event_loop: event_loop::EventLoopState,
     pub engine_mode: EngineMode,
     pub stats: EngineStats,
+    pub elc_proto_cache: HashMap<usize, (u64, Option<Arc<BytecodeProto>>)>,
 }
 
 impl Default for IsolatePolyState {
@@ -133,18 +130,15 @@ impl IsolatePolyState {
     pub fn with_shared(shared_space: Arc<SharedImmutableSpace>) -> Self {
         let engine_mode = engine_switch::engine_mode_from_env();
         Self {
-            heap: PolyHeap::new(),
+            heap: PolyHeap::new().with_shared_space(shared_space),
             strings: StringInterner::new(),
             pvec_arena: HashMap::new(),
             next_pvec_handle: 1,
-            gc: gc::scavenger::PolyGcState::new(),
-            card_table: gc::card_table::CardTable::new(4096),
-            shared_space,
             sparkplug: sparkplug::SparkplugCache::new(),
             maglev: maglev::lower_cranelift::MaglevCache::new(),
-            event_loop: event_loop::EventLoopState::new(),
             engine_mode,
             stats: EngineStats::default(),
+            elc_proto_cache: HashMap::new(),
         }
     }
 
@@ -171,11 +165,43 @@ impl IsolatePolyState {
 
 std::thread_local! {
     static FALLBACK_POLY_STATE: RefCell<IsolatePolyState> = RefCell::new(IsolatePolyState::new());
+    static POLY_STATE_DEPTH: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static DEFERRED_PVEC_REMOVALS: RefCell<Vec<u64>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Return `true` if the current thread is already executing inside [`with_poly_state`].
+#[inline]
+pub fn is_in_poly_state() -> bool {
+    POLY_STATE_DEPTH.with(|d| d.get() > 0)
+}
+
+struct PolyStateDepthGuard;
+
+impl Drop for PolyStateDepthGuard {
+    fn drop(&mut self) {
+        POLY_STATE_DEPTH.with(|d| d.set(d.get().saturating_sub(1)));
+    }
+}
+
+fn drain_deferred_pvec_removals(state: &mut IsolatePolyState) {
+    DEFERRED_PVEC_REMOVALS.with(|q| {
+        if let Ok(mut list) = q.try_borrow_mut() {
+            for id in list.drain(..) {
+                let _ = state.remove_pvec(id);
+            }
+        }
+    });
 }
 
 /// Execute `f` against the active isolate's [`IsolatePolyState`], falling back to a
 /// thread-local instance when invoked from standalone unit tests outside an isolate.
 pub fn with_poly_state<R>(f: impl FnOnce(&mut IsolatePolyState) -> R) -> R {
+    let outer_depth = POLY_STATE_DEPTH.with(|d| {
+        let prev = d.get();
+        d.set(prev + 1);
+        prev
+    });
+    let _guard = PolyStateDepthGuard;
     #[cfg(feature = "isolate_vm")]
     {
         let ctx_ptr = crate::sys::isolate::current_isolate_ptr();
@@ -183,10 +209,27 @@ pub fn with_poly_state<R>(f: impl FnOnce(&mut IsolatePolyState) -> R) -> R {
             // SAFETY: `ctx_ptr` is the live, uniquely bound `IsolateContext` on the current thread
             // (guaranteed by `IsolateScopeGuard`); `poly` is an owned `Box<IsolatePolyState>`.
             let state = unsafe { &mut *(*ctx_ptr).poly };
-            return f(state);
+            if outer_depth == 0 {
+                drain_deferred_pvec_removals(state);
+            }
+            let res = f(state);
+            if outer_depth == 0 {
+                drain_deferred_pvec_removals(state);
+            }
+            return res;
         }
     }
-    FALLBACK_POLY_STATE.with(|cell| f(&mut cell.borrow_mut()))
+    FALLBACK_POLY_STATE.with(|cell| {
+        let mut state = cell.borrow_mut();
+        if outer_depth == 0 {
+            drain_deferred_pvec_removals(&mut state);
+        }
+        let res = f(&mut state);
+        if outer_depth == 0 {
+            drain_deferred_pvec_removals(&mut state);
+        }
+        res
+    })
 }
 
 /// Check whether `obj` carries a valid `ImmKind` tag in `Lisp_Type_Unused0` (`0b001`).
@@ -286,6 +329,14 @@ pub unsafe fn read_poly_pvec(obj: Lisp_Object) -> Option<PolyValue> {
 pub unsafe fn finalize_poly_pvec(vector: *mut Lisp_Vector) {
     // SAFETY: Caller is `finalize_one_vector` operating on a live unmarked poly pseudovector.
     let handle_id = unsafe { (*(vector as *const Lisp_Poly_Handle)).handle_id };
+    if is_in_poly_state() {
+        DEFERRED_PVEC_REMOVALS.with(|q| {
+            if let Ok(mut list) = q.try_borrow_mut() {
+                list.push(handle_id);
+            }
+        });
+        return;
+    }
     with_poly_state(|s| {
         let _ = s.remove_pvec(handle_id);
     });
@@ -483,6 +534,192 @@ pub fn eval_eli_ir_active(name: &str, bundle: &str) -> Result<PolyValue, String>
             &[],
         )
     })
+}
+
+/// Cooperate with the host VM's `(garbage-collect)` by scavenging dead `PolyHeap`
+/// objects (keeping all live `pvec_arena` handles rooted) and advancing one bounded
+/// incremental Major GC slice.
+pub fn on_host_gc_collect() {
+    if is_in_poly_state() {
+        return;
+    }
+    with_poly_state(|s| {
+        let extra: Vec<PolyValue> = s.pvec_arena.values().map(|e| e.value.clone()).collect();
+        let refs: Vec<&PolyValue> = extra.iter().collect();
+        let _ = s.heap.run_minor_gc(&[], &refs);
+        let _ = s
+            .heap
+            .gc
+            .major_collect_slice(gc::scavenger::MAJOR_GC_SLICE_BUDGET_US);
+        // Prevent pointer-reuse ABA across host GC cycles.
+        s.elc_proto_cache.clear();
+    });
+}
+
+/// Global lock-free hint counter for pending JS/TS Promise microtasks or timers.
+static PENDING_ASYNC_WORK: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
+/// Notify the host event-loop pump that async work is queued on an isolate.
+#[inline]
+pub fn notify_pending_async_work(delta: usize) {
+    PENDING_ASYNC_WORK.fetch_add(delta, std::sync::atomic::Ordering::Release);
+}
+
+/// Drain up to `max_steps` cooperative microtasks / due timers on the active isolate.
+/// Returns `0` in a single relaxed atomic load when no async work is pending.
+pub fn drain_active_microtasks_bounded(max_steps: usize) -> usize {
+    if is_in_poly_state() {
+        return 0;
+    }
+    if PENDING_ASYNC_WORK.load(std::sync::atomic::Ordering::Relaxed) == 0 {
+        return 0;
+    }
+    with_poly_state(|s| {
+        let drained = interp::drain_microtasks_exec(&mut s.heap, max_steps);
+        if s.heap.event_loop.microtasks.is_empty() {
+            PENDING_ASYNC_WORK.store(0, std::sync::atomic::Ordering::Release);
+        }
+        drained
+    })
+}
+
+/// Attempt to execute a pure fixed-arity `.elc` closure on the unified polyglot engine
+/// (`Tier 0 -> Tier 1 Sparkplug -> Tier 2 Maglev + Cranelift`).
+///
+/// Returns `None` immediately when `engine_mode == EngineMode::Legacy` or when the closure
+/// uses any side-effecting / dynamic-binding / non-scalar opcode, falling back seamlessly
+/// to the ported bytecode interpreter with zero semantic drift.
+///
+/// # Safety
+/// Caller is `exec_byte_code` on the active Lisp thread holding a valid `CLOSUREP(fun)`
+/// and `nargs` live arguments at `args`.
+pub unsafe fn try_exec_elc_closure(
+    fun: Lisp_Object,
+    args_template: ptrdiff_t,
+    nargs: ptrdiff_t,
+    args: *mut Lisp_Object,
+    bytestr_epoch: u64,
+) -> Option<Lisp_Object> {
+    if is_in_poly_state() || nargs < 0 || args_template < 0 {
+        return None;
+    }
+    // Only intercept fixed-arity closures: min == max == nargs, no &rest (bit 7 == 0).
+    let raw_t = args_template as usize;
+    let min_args = raw_t & 0x7f;
+    let max_args = raw_t >> 8;
+    let has_rest = (raw_t & 0x80) != 0;
+    if has_rest || min_args != max_args || min_args != (nargs as usize) {
+        return None;
+    }
+    // Fast mode check before touching closure internals.
+    let mode = with_poly_state(|s| s.engine_mode);
+    if mode == EngineMode::Legacy {
+        return None;
+    }
+    // SAFETY: `fun` is verified `CLOSUREP(fun)` by `exec_byte_code`.
+    let (bs_obj, vec_obj) = unsafe {
+        (
+            AREF(fun, CLOSURE_CODE as isize),
+            AREF(fun, CLOSURE_CONSTANTS as isize),
+        )
+    };
+    if !STRINGP(bs_obj) || STRING_MULTIBYTE(bs_obj) || !VECTORP(vec_obj) {
+        return None;
+    }
+    // Convert arguments strictly: only fixnum/bool/nil enter the fast pure-.elc path.
+    let mut poly_args = Vec::with_capacity(nargs as usize);
+    for i in 0..nargs {
+        // SAFETY: `args` has `nargs` valid `Lisp_Object` slots per `exec_byte_code` contract.
+        let a = unsafe { *args.offset(i) };
+        if FIXNUMP(a) {
+            poly_args.push(PolyValue::Int(XFIXNUM(a) as i64));
+        } else if NILP(a) {
+            poly_args.push(PolyValue::Nil);
+        } else if EQ(a, Qt()) {
+            poly_args.push(PolyValue::Bool(true));
+        } else {
+            return None;
+        }
+    }
+
+    let fun_key = fun as usize;
+    let result = with_poly_state(|s| {
+        let cached = s
+            .elc_proto_cache
+            .get(&fun_key)
+            .and_then(|(ep, opt)| if *ep == bytestr_epoch { Some(opt.clone()) } else { None });
+        let proto_opt = match cached {
+            Some(opt) => opt,
+            None => {
+                if s.elc_proto_cache.contains_key(&fun_key) {
+                    s.stats.elc_watchpoint_invalidations =
+                        s.stats.elc_watchpoint_invalidations.saturating_add(1);
+                }
+                // SAFETY: `bs_obj` is verified unibyte string and `vec_obj` is verified vector.
+                let compiled = unsafe {
+                    let code = core::slice::from_raw_parts(
+                        SDATA(bs_obj) as *const u8,
+                        SBYTES(bs_obj).max(0) as usize,
+                    );
+                    let vlen = ASIZE(vec_obj).max(0) as usize;
+                    let mut consts = Vec::with_capacity(vlen);
+                    let mut pure = true;
+                    for ci in 0..vlen {
+                        let cv = AREF(vec_obj, ci as isize);
+                        if FIXNUMP(cv) {
+                            consts.push(Constant::Int(XFIXNUM(cv) as i64));
+                        } else if NILP(cv) {
+                            consts.push(Constant::Nil);
+                        } else if EQ(cv, Qt()) {
+                            consts.push(Constant::Bool(true));
+                        } else {
+                            pure = false;
+                            break;
+                        }
+                    }
+                    if pure {
+                        let id = s.heap.alloc_id();
+                        elc_transpile::transpile_elc_strict(
+                            id,
+                            "<elc-closure>",
+                            min_args as u16,
+                            code,
+                            &consts,
+                        )
+                        .map(Arc::new)
+                    } else {
+                        None
+                    }
+                };
+                if compiled.is_some() {
+                    s.stats.elc_poly_compiles = s.stats.elc_poly_compiles.saturating_add(1);
+                }
+                s.elc_proto_cache
+                    .insert(fun_key, (bytestr_epoch, compiled.clone()));
+                compiled
+            }
+        };
+        let proto = proto_opt?;
+        match engine_switch::dispatch_proto(
+            s.engine_mode,
+            &mut s.heap,
+            &mut s.sparkplug,
+            &mut s.maglev,
+            &mut s.stats,
+            proto,
+            &poly_args,
+            &[],
+        ) {
+            Ok(val) => {
+                s.stats.elc_poly_runs = s.stats.elc_poly_runs.saturating_add(1);
+                Some(val)
+            }
+            Err(_) => None,
+        }
+    })?;
+    // SAFETY: Called on the owning Lisp thread holding the VM lock.
+    Some(unsafe { poly_value_to_lisp(&result) })
 }
 
 /// Bridge a [`PolyValue`] into a tagged `Lisp_Object` (primitives & persistent handles).

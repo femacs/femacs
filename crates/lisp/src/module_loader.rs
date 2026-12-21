@@ -104,6 +104,33 @@ impl ModuleLoader {
             ));
         }
 
+        if specifier.starts_with('#') {
+            let mut cursor = Some(referrer_dir);
+            while let Some(dir) = cursor {
+                let pkg_json = dir.join("package.json");
+                if pkg_json.is_file() {
+                    if let Ok(raw) = fs::read_to_string(&pkg_json) {
+                        if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) {
+                            if let Some(imports) = val.get("imports") {
+                                if let Some(target) = lookup_exports_target(imports, specifier) {
+                                    let resolved = dir.join(target.trim_start_matches("./"));
+                                    if resolved.is_file() {
+                                        return Ok(resolved);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    break;
+                }
+                cursor = dir.parent();
+            }
+            return Err(ModuleError::new(
+                "ERR_PACKAGE_IMPORT_NOT_DEFINED",
+                format!("cannot resolve subpath import `{specifier}` from `{}`", referrer_dir.display()),
+            ));
+        }
+
         if specifier.starts_with("./") || specifier.starts_with("../") || Path::new(specifier).is_absolute() {
             let base = if Path::new(specifier).is_absolute() {
                 PathBuf::from(specifier)

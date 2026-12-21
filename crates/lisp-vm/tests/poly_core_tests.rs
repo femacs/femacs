@@ -617,3 +617,162 @@ fn round2_maglev_5pass_and_deopt_circuit_breaker() {
     assert!(cb.record_deopt(42));
     assert!(cb.is_pinned_sparkplug(42));
 }
+
+#[test]
+fn round3_polyheap_auto_moving_gc_and_card_table_barrier() {
+    let mut heap = PolyHeap::new();
+    let root_id = heap.alloc_object(None);
+    let child_id = heap.alloc_object(None);
+    let _ = heap.set_prop(&PolyValue::Object(root_id), "child", PolyValue::Object(child_id));
+
+    // Allocate 300 unreachable temporary objects.
+    for _ in 0..300 {
+        let _ = heap.alloc_object(None);
+    }
+    assert!(heap.objects.len() >= 302);
+
+    // Run exact moving GC keeping only `root_id` rooted.
+    let root_val = PolyValue::Object(root_id);
+    let reclaimed = heap.run_minor_gc(&[], &[&root_val]);
+    assert_eq!(reclaimed, 300);
+    assert!(heap.objects.contains_key(&root_id));
+    assert!(heap.objects.contains_key(&child_id));
+    assert!(heap.gc.stats.minor_collections >= 1);
+
+    // Promote `root_id` to OldSpace and attach a brand-new young object to verify CardTable barrier.
+    let _ = heap.run_minor_gc(&[], &[&root_val]);
+    let young_id = heap.alloc_object(None);
+    let _ = heap.set_prop(&PolyValue::Object(root_id), "young", PolyValue::Object(young_id));
+    let _ = heap.run_minor_gc(&[], &[&root_val]);
+    assert!(heap.objects.contains_key(&young_id));
+
+    // Verify SharedImmutableSpace zero-copy freezing path.
+    let pv = PersistentVec::from_iter_items(vec![PolyValue::Int(1), PolyValue::Int(2), PolyValue::Int(3)]);
+    assert!(heap.freeze_into_shared("frozen_vec", &PolyValue::PVec(pv)));
+    assert!(heap.shared_space.get_i64_vec("frozen_vec").is_some());
+}
+
+#[test]
+fn round3_sparkplug_polyglot_native_code_ptr_and_loop_osr() {
+    use lisp_vm::poly::sparkplug::SparkplugMode;
+
+    // Build a mixed-type loop function (uses Op::NewObject + Op::SetProp + Op::LoopHeader).
+    let mut b = BytecodeBuilder::new(9301, "sparkplug_mixed_osr", FrontendLang::JavaScript, 1);
+    let obj = b.alloc_reg();
+    b.emit(Op::NewObject { dst: obj });
+    let sum = b.alloc_reg();
+    let zero_c = b.add_const(Constant::Int(0));
+    let one_c = b.add_const(Constant::Int(1));
+    let key_c = b.add_const(Constant::Str("sum".to_string()));
+    b.emit(Op::LoadConst { dst: sum, idx: zero_c });
+    let loop_pc = b.emit(Op::LoopHeader { backedge_ic: 0 });
+    let one = b.alloc_reg();
+    b.emit(Op::LoadConst { dst: one, idx: one_c });
+    b.emit(Op::Add { dst: sum, lhs: sum, rhs: one, ic: 0 });
+    b.emit(Op::SetProp { obj, name_idx: key_c, val: sum, ic: 1 });
+    b.emit(Op::Sub { dst: 0, lhs: 0, rhs: one, ic: 2 });
+    let cond = b.alloc_reg();
+    let z2 = b.alloc_reg();
+    b.emit(Op::LoadConst { dst: z2, idx: zero_c });
+    b.emit(Op::Gt { dst: cond, lhs: 0, rhs: z2 });
+    b.emit(Op::JumpIfTrue { cond, target: loop_pc });
+    let out = b.alloc_reg();
+    b.emit(Op::GetProp { dst: out, obj, name_idx: key_c, ic: 3 });
+    b.emit(Op::Return { src: out });
+    let proto = Arc::new(b.finish());
+
+    let mut cache = SparkplugCache::new();
+    let compiled = cache.compile(&proto).expect("compile mixed polyglot sparkplug");
+    assert_eq!(compiled.mode, SparkplugMode::PolyglotAssisted);
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    assert_ne!(compiled.code_ptr, 0, "native polyglot sparkplug code_ptr must be non-zero");
+
+    let mut heap = PolyHeap::new();
+    let res = cache
+        .execute_polyglot(&mut heap, Arc::clone(&proto), &[PolyValue::Int(25)], None)
+        .expect("execute native polyglot sparkplug");
+    assert!(res.strict_eq(&PolyValue::Int(25)));
+    assert_eq!(cache.polyglot_native_runs, 1);
+
+    // True Loop OSR entry directly at `loop_pc`.
+    let osr_res = cache
+        .execute_polyglot(&mut heap, Arc::clone(&proto), &[PolyValue::Int(5)], Some(loop_pc))
+        .expect("execute sparkplug loop OSR");
+    assert!(osr_res.strict_eq(&PolyValue::Int(5)));
+    assert_eq!(cache.osr_entries_taken, 1);
+}
+
+#[test]
+fn round3_maglev_cranelift_cfg_loop_epoch_and_overflow_deopt() {
+    use lisp_vm::poly::maglev::ir::build_maglev_graph;
+    use lisp_vm::poly::maglev::lower_cranelift::{MaglevCache, MaglevRunOutcome};
+    use lisp_vm::poly::watchpoint::notify_symbol_fn_ptr;
+
+    // 1. Multi-block CFG loop: sum(1..=n) lowered via Cranelift SSA Variables.
+    let mut b = BytecodeBuilder::new(9401, "cfg_sum", FrontendLang::JavaScript, 1);
+    let acc = b.alloc_reg();
+    let zero_c = b.add_const(Constant::Int(0));
+    let one_c = b.add_const(Constant::Int(1));
+    b.emit(Op::LoadConst { dst: acc, idx: zero_c });
+    let loop_pc = b.emit(Op::LoopHeader { backedge_ic: 0 });
+    let z = b.alloc_reg();
+    b.emit(Op::LoadConst { dst: z, idx: zero_c });
+    let cond = b.alloc_reg();
+    b.emit(Op::Gt { dst: cond, lhs: 0, rhs: z });
+    let exit_j = b.emit(Op::JumpIfFalse { cond, target: 0 });
+    b.emit(Op::Add { dst: acc, lhs: acc, rhs: 0, ic: 0 });
+    let one = b.alloc_reg();
+    b.emit(Op::LoadConst { dst: one, idx: one_c });
+    b.emit(Op::Sub { dst: 0, lhs: 0, rhs: one, ic: 1 });
+    b.emit(Op::Jump { target: loop_pc });
+    let end_pc = b.emit(Op::Return { src: acc });
+    b.patch_jump(exit_j, end_pc);
+    let loop_proto = b.finish();
+
+    let mut cache = MaglevCache::new();
+    let g_loop = build_maglev_graph(&loop_proto, None, &[]);
+    let compiled_loop = cache.compile(&g_loop).expect("compile CFG loop");
+    #[cfg(feature = "cranelift_jit")]
+    assert_eq!(compiled_loop.backend, "cranelift");
+    assert!(matches!(
+        cache.execute_int_with_deopt(&compiled_loop, &[PolyValue::Int(10)]),
+        MaglevRunOutcome::Value(v) if v.strict_eq(&PolyValue::Int(55))
+    ));
+
+    // 2. Inline atomic Watchpoint epoch guard triggers real native Deopt.
+    let mut b2 = BytecodeBuilder::new(9402, "wp_guarded", FrontendLang::JavaScript, 1);
+    let dst = b2.alloc_reg();
+    b2.emit(Op::Add { dst, lhs: 0, rhs: 0, ic: 0 });
+    b2.emit(Op::Return { src: dst });
+    let wp_proto = b2.finish();
+    let wp_id = lisp_vm::poly::watchpoint::WatchpointId(77);
+    let g_wp = build_maglev_graph(&wp_proto, None, &[wp_id]);
+    let compiled_wp = cache.compile(&g_wp).expect("compile wp guarded");
+    assert!(matches!(
+        cache.execute_int_with_deopt(&compiled_wp, &[PolyValue::Int(21)]),
+        MaglevRunOutcome::Value(v) if v.strict_eq(&PolyValue::Int(42))
+    ));
+    // Bump the exact atomic slot mapped to wp_id (77) -> native code MUST deopt!
+    lisp_vm::poly::watchpoint::bump_epoch_slot(wp_id);
+    match cache.execute_int_with_deopt(&compiled_wp, &[PolyValue::Int(21)]) {
+        MaglevRunOutcome::Deopt { .. } => {}
+        other => panic!("expected native Watchpoint epoch Deopt, got {other:?}"),
+    }
+
+    // 3. Hardware i64 overflow triggers real native Deopt with exact originating bc_pc.
+    let _ = notify_symbol_fn_ptr;
+    let mut b3 = BytecodeBuilder::new(9403, "ovf_guarded", FrontendLang::JavaScript, 1);
+    let ovf_dst = b3.alloc_reg();
+    b3.emit(Op::Add { dst: ovf_dst, lhs: 0, rhs: 0, ic: 0 });
+    b3.emit(Op::Return { src: ovf_dst });
+    let ovf_proto = b3.finish();
+    let g_ovf = build_maglev_graph(&ovf_proto, None, &[]);
+    let compiled_ovf = cache.compile(&g_ovf).expect("compile overflow guarded");
+    match cache.execute_int_with_deopt(&compiled_ovf, &[PolyValue::Int(i64::MAX)]) {
+        #[cfg(feature = "cranelift_jit")]
+        MaglevRunOutcome::Deopt { bc_pc } => assert_eq!(bc_pc, 0),
+        #[cfg(not(feature = "cranelift_jit"))]
+        MaglevRunOutcome::Unsupported => {}
+        other => panic!("expected hardware overflow Deopt, got {other:?}"),
+    }
+}

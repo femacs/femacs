@@ -75,6 +75,10 @@ pub fn try_run_polyglot(raw_args: &[OsString]) -> Option<i32> {
             }
             other => {
                 if target_file.is_none() && !other.starts_with('-') {
+                    if other == "run" && raw_args.get(i + 1).is_some_and(|next| !next.to_string_lossy().starts_with('-')) {
+                        i += 1;
+                        continue;
+                    }
                     target_file = Some(other.to_string());
                 }
                 remaining.push(raw_args[i].clone());
@@ -98,11 +102,19 @@ pub fn try_run_polyglot(raw_args: &[OsString]) -> Option<i32> {
         _ => return None,
     };
 
-    let source = if let Some(code) = eval_code {
-        code
+    let (module_name, base_dir, source) = if let Some(code) = eval_code {
+        let cwd = std::env::current_dir().unwrap_or_else(|_| Path::new(".").to_path_buf());
+        let name = format!("<cli-{}>", poly_lang.as_str());
+        (name, cwd, code)
     } else if let Some(file) = target_file {
+        let file_path = Path::new(&file);
+        let dir = file_path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| Path::new(".").to_path_buf()));
         match fs::read_to_string(&file) {
-            Ok(s) => s,
+            Ok(s) => (file, dir, s),
             Err(e) => {
                 eprintln!("error: cannot read `{file}`: {e}");
                 return Some(1);
@@ -113,21 +125,26 @@ pub fn try_run_polyglot(raw_args: &[OsString]) -> Option<i32> {
         return Some(2);
     };
 
+    // Install full safe platform bridge (`module_loader`, `wintercg`, 16 `node:*` modules).
+    lisp::vm::poly::install_platform_bridge(Arc::new(
+        lisp::platform_bridge::LispPlatformBridge::new(base_dir),
+    ));
+
     let _ = remaining;
     let res = with_poly_state(|s| {
         let id = s.heap.alloc_id();
         let proto = match poly_lang {
-            InputLang::Eliscript => compile_eli_sexpr(id, "<cli-eli>", &source)?,
+            InputLang::Eliscript => compile_eli_sexpr(id, &module_name, &source)?,
             InputLang::JavaScript => {
-                lisp::vm::poly::compile_js_source(id, "<cli-js>", &source)?
+                lisp::vm::poly::compile_js_source(id, &module_name, &source)?
             }
             InputLang::TypeScript => {
-                lisp::vm::poly::compile_ts_source(id, "<cli-ts>", &source)?
+                lisp::vm::poly::compile_ts_source(id, &module_name, &source)?
             }
             InputLang::Elisp => unreachable!(),
         };
         let arc = Arc::new(proto);
-        dispatch_proto(
+        let out = dispatch_proto(
             s.engine_mode,
             &mut s.heap,
             &mut s.sparkplug,
@@ -136,8 +153,9 @@ pub fn try_run_polyglot(raw_args: &[OsString]) -> Option<i32> {
             arc,
             &[],
             &[],
-        )
-        .map(|val| (val.to_display_string(), std::mem::take(&mut s.heap.output)))
+        );
+        lisp::vm::poly::interp::drain_microtasks_exec(&mut s.heap, 1024);
+        out.map(|val| (val.to_display_string(), std::mem::take(&mut s.heap.output)))
     });
 
     match res {

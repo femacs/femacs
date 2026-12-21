@@ -15,6 +15,85 @@ static ACTIVE_WATCHPOINTS: AtomicU64 = AtomicU64::new(0);
 /// Global monotonic invalidation epoch bumped whenever any VM watchpoint fires.
 static GLOBAL_INVALIDATION_EPOCH: AtomicU64 = AtomicU64::new(1);
 
+/// Lock-free fixed epoch slot table read directly by Cranelift-compiled Maglev code.
+/// Zero `static mut`, zero locks: inline native code emits a single `load(I64, addr)` + `cmp`.
+const WP_EPOCH_SLOTS: usize = 1024;
+#[allow(clippy::declare_interior_mutable_const)]
+const ZERO_ATOMIC_U64: AtomicU64 = AtomicU64::new(0);
+static WP_EPOCHS: [AtomicU64; WP_EPOCH_SLOTS] = [ZERO_ATOMIC_U64; WP_EPOCH_SLOTS];
+
+#[inline]
+fn wp_epoch_slot(raw: usize) -> usize {
+    raw.wrapping_mul(0x9E37_79B9_7F4A_7C15_usize) % WP_EPOCH_SLOTS
+}
+
+/// Return `(slot_addr, expected_epoch)` for a [`WatchpointId`] suitable for inline JIT guards.
+#[inline]
+pub fn epoch_slot_addr(id: WatchpointId) -> (usize, u64) {
+    let slot = wp_epoch_slot(id.0 as usize);
+    let atomic = &WP_EPOCHS[slot];
+    (atomic as *const AtomicU64 as usize, atomic.load(Ordering::Acquire))
+}
+
+/// Return `(slot_addr, expected_epoch)` for a [`WatchpointKey`] suitable for inline JIT guards.
+#[inline]
+pub fn epoch_slot_addr_for_key(key: &WatchpointKey) -> (usize, u64) {
+    let raw = match key {
+        WatchpointKey::SymbolFnPtr(p) => *p,
+        WatchpointKey::SymbolFn(s) => {
+            s.bytes().fold(0xcbf2_9ce4_8422_2325_usize, |h, b| {
+                (h ^ (b as usize)).wrapping_mul(0x100_0000_01b3)
+            })
+        }
+        WatchpointKey::ModuleBinding { module: m, name: e } => {
+            m.bytes().chain(e.bytes()).fold(0x811c_9dc5_usize, |h, b| {
+                (h ^ (b as usize)).wrapping_mul(0x0100_0193)
+            })
+        }
+        WatchpointKey::ShapeProto(sid) => (*sid as usize).wrapping_add(0x5000_0001),
+        WatchpointKey::BytecodeMutation(bid) => (*bid as usize).wrapping_add(0x7000_0001),
+        WatchpointKey::GlobalConst(s) => s
+            .bytes()
+            .fold(0x9e37_79b9_usize, |h, b| (h ^ (b as usize)).wrapping_mul(0x0100_0193)),
+    };
+    let slot = wp_epoch_slot(raw);
+    let atomic = &WP_EPOCHS[slot];
+    (atomic as *const AtomicU64 as usize, atomic.load(Ordering::Acquire))
+}
+
+/// Bump the lock-free atomic epoch slot for a [`WatchpointId`].
+#[inline]
+pub fn bump_epoch_slot(id: WatchpointId) {
+    let slot = wp_epoch_slot(id.0 as usize);
+    WP_EPOCHS[slot].fetch_add(1, Ordering::Release);
+}
+
+/// Bump the lock-free atomic epoch slot for a [`WatchpointKey`].
+#[inline]
+pub fn bump_epoch_slot_for_key(key: &WatchpointKey) {
+    let (addr, _) = epoch_slot_addr_for_key(key);
+    let _ = addr;
+    let raw = match key {
+        WatchpointKey::SymbolFnPtr(p) => *p,
+        WatchpointKey::SymbolFn(s) => {
+            s.bytes().fold(0xcbf2_9ce4_8422_2325_usize, |h, b| {
+                (h ^ (b as usize)).wrapping_mul(0x100_0000_01b3)
+            })
+        }
+        WatchpointKey::ModuleBinding { module: m, name: e } => {
+            m.bytes().chain(e.bytes()).fold(0x811c_9dc5_usize, |h, b| {
+                (h ^ (b as usize)).wrapping_mul(0x0100_0193)
+            })
+        }
+        WatchpointKey::ShapeProto(sid) => (*sid as usize).wrapping_add(0x5000_0001),
+        WatchpointKey::BytecodeMutation(bid) => (*bid as usize).wrapping_add(0x7000_0001),
+        WatchpointKey::GlobalConst(s) => s
+            .bytes()
+            .fold(0x9e37_79b9_usize, |h, b| (h ^ (b as usize)).wrapping_mul(0x0100_0193)),
+    };
+    WP_EPOCHS[wp_epoch_slot(raw)].fetch_add(1, Ordering::Release);
+}
+
 /// Monotonic invalidation log for cross-hook VM symbol/bytecode/shape invalidation.
 struct GlobalInvalidationHub {
     symbol_fn_versions: HashMap<usize, u64>,
@@ -52,6 +131,7 @@ fn global_hub() -> &'static Mutex<GlobalInvalidationHub> {
 /// Fast-path hook invoked from `lisp-vm`'s `set_symbol_function`.
 #[inline]
 pub fn notify_symbol_fn_ptr(sym_ptr: usize) {
+    WP_EPOCHS[wp_epoch_slot(sym_ptr)].fetch_add(1, Ordering::Release);
     if ACTIVE_WATCHPOINTS.load(Ordering::Relaxed) == 0 {
         return;
     }
@@ -67,6 +147,8 @@ pub fn notify_symbol_fn_ptr(sym_ptr: usize) {
 /// Fast-path hook invoked when a bytecode object or its constant vector mutates.
 #[inline]
 pub fn notify_bytecode_mutation(bytecode_id: u32) {
+    WP_EPOCHS[wp_epoch_slot((bytecode_id as usize).wrapping_add(0x7000_0001))]
+        .fetch_add(1, Ordering::Release);
     if ACTIVE_WATCHPOINTS.load(Ordering::Relaxed) == 0 {
         return;
     }
@@ -82,6 +164,8 @@ pub fn notify_bytecode_mutation(bytecode_id: u32) {
 /// Fast-path hook invoked when a shape prototype chain mutates.
 #[inline]
 pub fn notify_shape_proto_mutation(shape_id: u32) {
+    WP_EPOCHS[wp_epoch_slot((shape_id as usize).wrapping_add(0x5000_0001))]
+        .fetch_add(1, Ordering::Release);
     if ACTIVE_WATCHPOINTS.load(Ordering::Relaxed) == 0 {
         return;
     }

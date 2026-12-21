@@ -1519,6 +1519,14 @@ DEFUN! ("load", Fload, Sload, 1, 5, 0,
 
 	 let no_native: bool = suffix_p (file, c".elc".as_ptr ());
 
+	 if suffix_p (file, c".js".as_ptr ())
+	   || suffix_p (file, c".mjs".as_ptr ())
+	   || suffix_p (file, c".cjs".as_ptr ())
+	   || suffix_p (file, c".ts".as_ptr ())
+	   || suffix_p (file, c".mts".as_ptr ())
+	   || suffix_p (file, c".eli".as_ptr ())
+	   { return crate::poly::subrs::load_poly_file_from_lisp (file, noerror); }
+
 	 /* Avoid weird lossage with null string as arg,
 	    since it would try to load a directory as a Lisp file.  */
 	 if SCHARS (file) == 0

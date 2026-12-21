@@ -223,6 +223,7 @@ pub fn optimize_graph(graph: &mut MaglevGraph) -> OptStats {
             MaglevOp::Nop => false,
             MaglevOp::CheckSmi(_)
             | MaglevOp::CheckShape { .. }
+            | MaglevOp::GuardEpoch { .. }
             | MaglevOp::DeoptIf { .. }
             | MaglevOp::Branch { .. }
             | MaglevOp::Jump(_)

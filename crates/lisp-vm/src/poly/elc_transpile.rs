@@ -248,6 +248,80 @@ fn read_idx_operand(
     }
 }
 
+/// Transpile an `.elc` bytecode stream strictly: returns `Some(proto)` ONLY when every
+/// opcode is a pure register/stack/integer/comparison/branch/constant/return instruction
+/// guaranteed to have 100% identical semantics to GNU/FEmacs bytecode (zero `specpdl`,
+/// dynamic-variable, buffer, or arbitrary call side effects).
+pub fn transpile_elc_strict(
+    id: u64,
+    name: &str,
+    param_count: u16,
+    code: &[u8],
+    consts: &[Constant],
+) -> Option<BytecodeProto> {
+    if code.is_empty() {
+        return None;
+    }
+    // Pre-scan bytecode stream strictly so only 100% pure ops enter the poly pipeline.
+    let mut pc = 0usize;
+    while pc < code.len() {
+        let b = code[pc];
+        pc += 1;
+        match b {
+            0o00..=0o07 => {
+                let off = b - elc_op::STACK_REF;
+                if off == 6 {
+                    pc = pc.checked_add(1)?;
+                } else if off == 7 {
+                    pc = pc.checked_add(2)?;
+                }
+            }
+            elc_op::CONSTANT2
+            | elc_op::GOTO
+            | elc_op::GOTO_IF_NIL
+            | elc_op::GOTO_IF_NOT_NIL
+            | elc_op::GOTO_IF_NIL_ELSE_POP
+            | elc_op::GOTO_IF_NOT_NIL_ELSE_POP => {
+                pc = pc.checked_add(2)?;
+            }
+            elc_op::STACK_SET | elc_op::DISCARDN => {
+                pc = pc.checked_add(1)?;
+            }
+            elc_op::STACK_SET2 => {
+                pc = pc.checked_add(2)?;
+            }
+            elc_op::DUP
+            | elc_op::DISCARD
+            | elc_op::PLUS
+            | elc_op::DIFF
+            | elc_op::MULT
+            | elc_op::ADD1
+            | elc_op::SUB1
+            | elc_op::NEGATE
+            | elc_op::EQLSIGN
+            | elc_op::LSS
+            | elc_op::GTR
+            | elc_op::LEQ
+            | elc_op::GEQ
+            | elc_op::NOT
+            | elc_op::RETURN
+            | 0o300..=0o377 => {}
+            _ => return None,
+        }
+        if pc > code.len() {
+            return None;
+        }
+    }
+    // Constants must be pure immediate/scalar values so return values match without conversion drift.
+    if !consts
+        .iter()
+        .all(|c| matches!(c, Constant::Nil | Constant::Bool(_) | Constant::Int(_)))
+    {
+        return None;
+    }
+    transpile_elc(id, name, param_count, code, consts).ok()
+}
+
 /// Transpile a raw Elisp bytecode stream and constants pool into a [`BytecodeProto`].
 pub fn transpile_elc(
     id: u64,

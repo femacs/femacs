@@ -28,9 +28,19 @@
     (- (femacs-bench--now-ms) t0)))
 
 (defun femacs-bench-polyglot-run (&optional iterations)
-  "Run polyglot micro-benchmarks and return JSON string."
+  "Run polyglot micro-benchmarks (including byte-compiled Elisp hot loop) and return JSON string."
   (let* ((iters (or iterations 200))
          (has-poly (fboundp 'poly-eval-js))
+         (bc-fn (byte-compile
+                 (lambda (a b)
+                   (+ (* a 3) (- b 1)))))
+         (elc-ms (femacs-bench--measure-loop
+                  iters
+                  (lambda ()
+                    (let ((s 0) (k 0))
+                      (while (< k 50)
+                        (setq s (+ s (funcall bc-fn k 7)) k (1+ k)))
+                      s))))
          (elisp-ms (femacs-bench--measure-loop
                     iters
                     (lambda ()
@@ -53,9 +63,10 @@
          (stats (if (fboundp 'poly-stats)
                     (poly-stats)
                   "{}")))
-    (format "{\"iterations\":%d,\"has_poly\":%s,\"elisp_loop_ms\":%.3f,\"poly_js_eval_ms\":%.3f,\"pvec_push_ms\":%.3f,\"stats\":%s}"
+    (format "{\"iterations\":%d,\"has_poly\":%s,\"elc_hot_ms\":%.3f,\"elisp_loop_ms\":%.3f,\"poly_js_eval_ms\":%.3f,\"pvec_push_ms\":%.3f,\"stats\":%s}"
             iters
             (if has-poly "true" "false")
+            elc-ms
             elisp-ms
             poly-ms
             pvec-ms

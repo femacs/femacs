@@ -873,6 +873,8 @@ impl JsCompiler {
                                 | "String.fromCharCode"
                                 | "String.fromCodePoint"
                                 | "Symbol.for"
+                                | "Promise.resolve"
+                                | "Promise.reject"
                         ) {
                             let c_reg = self.builder.alloc_reg();
                             let c_idx = self.builder.add_const(Constant::Builtin(full));

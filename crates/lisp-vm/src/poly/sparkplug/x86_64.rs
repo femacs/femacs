@@ -325,3 +325,127 @@ pub fn emit_x86_64(proto: &BytecodeProto) -> X86_64Buffer {
     buf.emit_epilogue();
     buf
 }
+
+/// Emit native x86_64 machine code for ANY mixed-type polyglot [`BytecodeProto`]
+/// using the helper-assisted ABI:
+/// `extern "C" fn(ctx: *mut SparkplugRuntimeCtx, helpers: *const SparkplugHelperTable) -> i32`.
+///
+/// Guarantees:
+/// - `ctx.osr_entry_pc` at offset `0` enables true direct Loop/PC OSR re-entry.
+/// - Direct native `jmp` / `jz` / `jnz` branches for intra-function control flow.
+/// - Live calls into `SparkplugHelperTable` (`[r12 + 0/8/16/24]`) for mixed-type ops,
+///   IC updates, calls, closures, allocations, and loop backedge auto-GC.
+/// - 16-byte stack alignment at every `call` site (System V AMD64 ABI).
+pub fn emit_x86_64_polyglot(proto: &BytecodeProto) -> X86_64Buffer {
+    let mut buf = X86_64Buffer::new();
+    let op_count = proto.ops.len();
+    let mut pc_offsets: Vec<usize> = Vec::with_capacity(op_count + 1);
+    let mut jumps: Vec<(usize, u32)> = Vec::new();
+    let mut osr_jumps: Vec<(usize, u32)> = Vec::new();
+    let mut exit_jumps: Vec<usize> = Vec::new();
+
+    // Prologue: push rbp; mov rbp, rsp; push rbx; push r12 (32B below entry => 16B aligned).
+    buf.emit_u8(0x55);
+    buf.bytes.extend_from_slice(&[0x48, 0x89, 0xE5]);
+    buf.emit_u8(0x53);
+    buf.bytes.extend_from_slice(&[0x41, 0x54]);
+    // mov rbx, rdi (ctx); mov r12, rsi (helpers)
+    buf.bytes.extend_from_slice(&[0x48, 0x89, 0xFB]);
+    buf.bytes.extend_from_slice(&[0x49, 0x89, 0xF4]);
+
+    // OSR / dynamic resume dispatch table on ctx.osr_entry_pc (offset 0).
+    // If osr_entry_pc != 0, jump directly into matching native PC offset.
+    buf.bytes.extend_from_slice(&[0x8B, 0x03]); // mov eax, [rbx]
+    buf.bytes.extend_from_slice(&[0x85, 0xC0]); // test eax, eax
+    let skip_osr = buf.emit_jz_placeholder();
+    for pc in 0..op_count {
+        if pc > 0 {
+            buf.emit_u8(0x3D); // cmp eax, imm32
+            buf.emit_i32(pc as i32);
+            let p = buf.emit_jz_placeholder();
+            osr_jumps.push((p, pc as u32));
+        }
+    }
+    let start_off = buf.len();
+    buf.patch_rel32(skip_osr, start_off);
+
+    for (pc, op) in proto.ops.iter().enumerate() {
+        pc_offsets.push(buf.len());
+        match op {
+            Op::Nop => {}
+            Op::Jump { target } => {
+                let p = buf.emit_jmp_placeholder();
+                jumps.push((p, *target));
+            }
+            Op::JumpIfFalse { cond, target } => {
+                // call helpers->sp_is_truthy(ctx, cond) ([r12 + 16])
+                buf.bytes.extend_from_slice(&[0x48, 0x89, 0xDF]); // mov rdi, rbx
+                buf.emit_u8(0xBE);
+                buf.emit_i32(*cond as i32); // mov esi, cond
+                buf.bytes.extend_from_slice(&[0x41, 0xFF, 0x54, 0x24, 0x10]); // call [r12 + 16]
+                buf.bytes.extend_from_slice(&[0x85, 0xC0]); // test eax, eax
+                let p = buf.emit_jz_placeholder();
+                jumps.push((p, *target));
+            }
+            Op::JumpIfTrue { cond, target } => {
+                buf.bytes.extend_from_slice(&[0x48, 0x89, 0xDF]);
+                buf.emit_u8(0xBE);
+                buf.emit_i32(*cond as i32);
+                buf.bytes.extend_from_slice(&[0x41, 0xFF, 0x54, 0x24, 0x10]); // call [r12 + 16]
+                buf.bytes.extend_from_slice(&[0x85, 0xC0]);
+                let p = buf.emit_jnz_placeholder();
+                jumps.push((p, *target));
+            }
+            Op::LoopHeader { .. } => {
+                buf.safepoints.push(SparkplugSafepoint {
+                    bc_pc: pc as u32,
+                    code_offset: buf.len() as u32,
+                    live_reg_bitmap: 0,
+                });
+                buf.bytes.extend_from_slice(&[0x48, 0x89, 0xDF]);
+                buf.emit_u8(0xBE);
+                buf.emit_i32(pc as i32);
+                buf.bytes.extend_from_slice(&[0x41, 0xFF, 0x54, 0x24, 0x08]); // call [r12 + 8]
+                buf.bytes.extend_from_slice(&[0x85, 0xC0]);
+                exit_jumps.push(buf.emit_jnz_placeholder());
+            }
+            Op::Return { src } => {
+                buf.bytes.extend_from_slice(&[0x48, 0x89, 0xDF]);
+                buf.emit_u8(0xBE);
+                buf.emit_i32(*src as i32);
+                buf.bytes.extend_from_slice(&[0x41, 0xFF, 0x54, 0x24, 0x18]); // call [r12 + 24]
+                buf.bytes.extend_from_slice(&[0x31, 0xC0]); // xor eax, eax
+                exit_jumps.push(buf.emit_jmp_placeholder());
+            }
+            _ => {
+                buf.bytes.extend_from_slice(&[0x48, 0x89, 0xDF]);
+                buf.emit_u8(0xBE);
+                buf.emit_i32(pc as i32);
+                buf.bytes.extend_from_slice(&[0x41, 0xFF, 0x14, 0x24]); // call [r12 + 0]
+                buf.bytes.extend_from_slice(&[0x85, 0xC0]);
+                exit_jumps.push(buf.emit_jnz_placeholder());
+            }
+        }
+    }
+
+    let end_off = buf.len();
+    pc_offsets.push(end_off);
+    buf.bytes.extend_from_slice(&[0x31, 0xC0]); // xor eax, eax (normal fallthrough return)
+
+    let epilogue_off = buf.len();
+    // Epilogue: pop r12; pop rbx; pop rbp; ret
+    buf.bytes.extend_from_slice(&[0x41, 0x5C, 0x5B, 0x5D, 0xC3]);
+
+    for (patch_off, target_bc) in jumps.into_iter().chain(osr_jumps.into_iter()) {
+        let tgt = pc_offsets
+            .get(target_bc as usize)
+            .copied()
+            .unwrap_or(end_off);
+        buf.patch_rel32(patch_off, tgt);
+    }
+    for patch_off in exit_jumps {
+        buf.patch_rel32(patch_off, epilogue_off);
+    }
+    buf.supported_all = true;
+    buf
+}

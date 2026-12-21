@@ -8,7 +8,7 @@ use super::feedback::{MAGLEV_THRESHOLD, SPARKPLUG_THRESHOLD};
 use super::interp::{PolyHeap, PolyValue, execute_proto};
 use super::maglev::deopt::{DeoptFrameState, DeoptReason};
 use super::maglev::ir::build_maglev_graph;
-use super::maglev::lower_cranelift::MaglevCache;
+use super::maglev::lower_cranelift::{MaglevCache, MaglevRunOutcome};
 use super::maglev::optimize::optimize_graph;
 use super::sparkplug::SparkplugCache;
 use super::watchpoint::WatchpointId;
@@ -66,6 +66,9 @@ pub struct EngineStats {
     pub maglev_runs: u64,
     pub deopts: u64,
     pub legacy_fallbacks: u64,
+    pub elc_poly_runs: u64,
+    pub elc_poly_compiles: u64,
+    pub elc_watchpoint_invalidations: u64,
 }
 
 /// Dispatch a [`BytecodeProto`] through the configured tiered pipeline.
@@ -118,15 +121,31 @@ pub fn dispatch_proto(
             }
         }
         if let Some(compiled) = maglev.get(proto.id).cloned() {
-            if let Some(res) = maglev.execute_int(&compiled, args) {
-                stats.maglev_runs += 1;
-                heap.feedback_for(&proto).record_invocation();
-                return Ok(res);
+            match maglev.execute_int_with_deopt(&compiled, args) {
+                MaglevRunOutcome::Value(res) => {
+                    stats.maglev_runs += 1;
+                    heap.feedback_for(&proto).record_invocation();
+                    return Ok(res);
+                }
+                MaglevRunOutcome::Deopt { bc_pc } => {
+                    maglev.invalidate(proto.id);
+                    maglev.circuit_breaker.record_deopt(proto.id);
+                    stats.deopts += 1;
+                    let deopt = DeoptFrameState {
+                        proto: Arc::clone(&proto),
+                        resume_pc: bc_pc as usize,
+                        saved_regs: args.to_vec(),
+                        saved_upvalues: Vec::new(),
+                        reason: DeoptReason::Overflow,
+                    };
+                    return deopt.execute_fallback(heap);
+                }
+                MaglevRunOutcome::Unsupported => {}
             }
         }
     }
 
-    // Tier 1: Sparkplug when warm and enabled.
+    // Tier 1: Sparkplug when warm and enabled (covers both NativeInt64 AND PolyglotAssisted).
     if matches!(mode, EngineMode::PolySparkplug | EngineMode::PolyFull)
         && invocations >= SPARKPLUG_THRESHOLD
     {
@@ -136,6 +155,11 @@ pub fn dispatch_proto(
                 stats.sparkplug_runs += 1;
                 heap.feedback_for(&proto).record_invocation();
                 return Ok(res);
+            }
+            if c.code_ptr != 0 {
+                stats.sparkplug_runs += 1;
+                heap.feedback_for(&proto).record_invocation();
+                return sparkplug.execute_polyglot(heap, proto, args, None);
             }
         }
     }

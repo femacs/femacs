@@ -11,6 +11,12 @@ pub struct CardTable {
     dirty_count: usize,
 }
 
+impl Default for CardTable {
+    fn default() -> Self {
+        Self::new(4096)
+    }
+}
+
 impl CardTable {
     /// Allocate a clean card table covering `card_count * 512` bytes.
     pub fn new(card_count: usize) -> Self {

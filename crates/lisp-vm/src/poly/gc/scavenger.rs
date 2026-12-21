@@ -216,6 +216,7 @@ pub struct PolyGcState {
     pub nursery_count: usize,
     pub gc_every_alloc: bool,
     pub stats: PolyGcStats,
+    pub heap_id_map: HashMap<u32, u64>,
     old_gray: Vec<u32>,
     old_marking: bool,
 }
@@ -239,9 +240,92 @@ impl PolyGcState {
             nursery_count: 0,
             gc_every_alloc: false,
             stats: PolyGcStats::default(),
+            heap_id_map: HashMap::new(),
             old_gray: Vec::new(),
             old_marking: false,
         }
+    }
+
+    /// Bump-allocate a nursery cell bound to a `PolyHeap` allocation ID.
+    pub fn alloc_heap_cell(&mut self, tag: u16, heap_id: u64) -> GcObjRef {
+        let id = self.next_id;
+        self.next_id = self.next_id.wrapping_add(1);
+        if id == u32::MAX {
+            self.next_id = 1;
+        }
+        let payload = heap_id.to_le_bytes();
+        let nursery_offset = self.nursery.bump_alloc(tag, 0, 0, &payload);
+        self.objects.insert(
+            id,
+            GcHeapObject {
+                age: 0,
+                in_old_space: nursery_offset.is_none(),
+                tag: tag as u32,
+                nursery_offset,
+                fields: Vec::new(),
+                weak_target: None,
+                payload_bytes: payload.to_vec(),
+                forward: None,
+                marked: false,
+            },
+        );
+        self.heap_id_map.insert(id, heap_id);
+        self.nursery_count = self.nursery_count.saturating_add(1);
+        GcObjRef(id)
+    }
+
+    /// Fire the 512-byte CardTable write barrier when an old-space owner points to a young child.
+    #[inline]
+    pub fn card_write_barrier(
+        &mut self,
+        card_table: &mut CardTable,
+        owner: GcObjRef,
+        child: GcObjRef,
+    ) {
+        let child_young = self.objects.get(&child.0).is_some_and(|o| !o.in_old_space);
+        if let Some(obj) = self.objects.get_mut(&owner.0) {
+            if !obj.fields.contains(&child) {
+                obj.fields.push(child);
+            }
+            if obj.in_old_space && child_young {
+                let byte_addr = (owner.0 as usize) * 8;
+                card_table.mark_dirty(byte_addr);
+                self.cards.mark_dirty(byte_addr);
+            }
+        }
+    }
+
+    /// Run an exact copying Cheney semi-space minor scavenge using `live_refs` as the exact
+    /// root set and returning all surviving `PolyHeap` allocation IDs (Nursery + OldSpace).
+    pub fn collect_minor_with_roots(
+        &mut self,
+        card_table: &mut CardTable,
+        live_refs: &[GcObjRef],
+    ) -> HashSet<u64> {
+        let _mark = self.handles.enter_scope();
+        for &r in live_refs {
+            if !r.is_null() {
+                let _ = self.handles.create_local(r);
+            }
+        }
+        // Merge external card-table dirties into the GC card table before scavenging.
+        for card_idx in card_table.drain_dirty() {
+            self.cards.mark_dirty(card_idx * super::card_table::CARD_SIZE);
+        }
+        self.minor_scavenge();
+        self.handles.exit_scope();
+
+        // Keep `heap_id_map` synced with surviving objects and return live heap IDs.
+        let mut live_heap_ids = HashSet::with_capacity(self.objects.len());
+        self.heap_id_map.retain(|gc_id, heap_id| {
+            if self.objects.contains_key(gc_id) {
+                live_heap_ids.insert(*heap_id);
+                true
+            } else {
+                false
+            }
+        });
+        live_heap_ids
     }
 
     /// Allocate a new object in the contiguous bump-pointer nursery.
@@ -556,6 +640,12 @@ impl PolyGcState {
     #[inline]
     pub fn major_collect_full(&mut self) {
         self.full_major_gc();
+    }
+
+    /// Alias matching `major_gc_slice` for `poly/mod.rs`.
+    #[inline]
+    pub fn major_collect_slice(&mut self, budget_us: u64) -> bool {
+        self.major_gc_slice(budget_us)
     }
 
     #[inline]

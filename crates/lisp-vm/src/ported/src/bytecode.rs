@@ -940,6 +940,9 @@ pub unsafe extern "C-unwind" fn exec_byte_code (mut fun: Lisp_Object, mut args_t
   if CLOSUREP (fun)
     {
       let jit_state = crate::jit::current_jit_ptr ();
+      let poly_epoch: u64 = if !jit_state.is_null () { (*jit_state).bytestr_mutation_epoch } else { 0 };
+      if let Some (poly_res) = crate::poly::try_exec_elc_closure (fun, args_template, nargs, args, poly_epoch)
+        { return poly_res; }
       if crate::jit::is_jit_enabled_with_state (jit_state)
         {
       let tmpl_obj: Lisp_Object = AREF (fun, CLOSURE_ARGLIST as isize);

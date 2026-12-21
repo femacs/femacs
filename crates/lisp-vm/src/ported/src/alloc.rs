@@ -7895,6 +7895,7 @@ DEFUN! ("garbage-collect", Fgarbage_collect, Sgarbage_collect, 0, 0, "",
   let count: specpdl_ref = SPECPDL_INDEX ();
   specbind (Qsymbols_with_pos_enabled (), Qnil ());
   garbage_collect ();
+  crate::poly::on_host_gc_collect ();
   unbind_to (count, Qnil ());
   return Fgarbage_collect_heapsize ();
 });

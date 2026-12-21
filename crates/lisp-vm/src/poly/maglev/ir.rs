@@ -36,6 +36,8 @@ pub enum MaglevOp {
     CheckSmi(NodeId),
     CheckShape { obj: NodeId, expected: ShapeId, slot: u32 },
     GuardWatchpoint(WatchpointId),
+    /// Real inline atomic epoch check lowered to a native load + cmp + deopt branch.
+    GuardEpoch { addr: usize, expected: u64 },
     LoadField { obj: NodeId, slot: u32 },
     DeoptIf { cond: NodeId, bc_pc: u32, reason: String },
     Branch { cond: NodeId, then_bb: u32, else_bb: u32 },
@@ -66,9 +68,12 @@ pub struct MaglevGraph {
     pub param_count: u16,
     pub blocks: Vec<BasicBlock>,
     pub watchpoints: Vec<WatchpointId>,
+    pub epoch_guards: Vec<(usize, u64)>,
     pub osr_header: Option<u32>,
     pub deopt_supported: bool,
     pub fully_lowerable: bool,
+    /// Original bytecode for multi-block CFG loop lowering via Cranelift SSA `Variable`s.
+    pub cfg_proto: Option<BytecodeProto>,
     next_node_id: u32,
 }
 
@@ -82,9 +87,11 @@ impl MaglevGraph {
                 nodes: Vec::new(),
             }],
             watchpoints: Vec::new(),
+            epoch_guards: Vec::new(),
             osr_header: None,
             deopt_supported: true,
             fully_lowerable: true,
+            cfg_proto: None,
             next_node_id: 0,
         }
     }
@@ -124,6 +131,55 @@ pub fn build_maglev_graph(
 
     for &wp in watchpoints {
         g.push_node(0, 0, MaglevOp::GuardWatchpoint(wp));
+        let (addr, expected) = super::super::watchpoint::epoch_slot_addr(wp);
+        g.epoch_guards.push((addr, expected));
+        g.push_node(0, 0, MaglevOp::GuardEpoch { addr, expected });
+    }
+
+    // Check whether the bytecode contains structured CFG branches/loops eligible for
+    // direct Cranelift multi-block SSA lowering (`declare_var` / `def_var` / `use_var`).
+    let has_cfg = proto.ops.iter().any(|op| {
+        matches!(
+            op,
+            Op::Jump { .. } | Op::JumpIfFalse { .. } | Op::JumpIfTrue { .. } | Op::LoopHeader { .. }
+        )
+    });
+    if has_cfg {
+        let cfg_ok = proto.ops.iter().all(|op| match op {
+            Op::LoadConst { idx, .. } => matches!(
+                proto.consts.get(*idx as usize),
+                Some(Constant::Int(_) | Constant::Bool(_) | Constant::Nil)
+            ),
+            Op::Move { .. }
+            | Op::Add { .. }
+            | Op::Sub { .. }
+            | Op::Mul { .. }
+            | Op::Neg { .. }
+            | Op::Eq { .. }
+            | Op::StrictEq { .. }
+            | Op::Neq { .. }
+            | Op::StrictNeq { .. }
+            | Op::Lt { .. }
+            | Op::Le { .. }
+            | Op::Gt { .. }
+            | Op::Ge { .. }
+            | Op::Jump { .. }
+            | Op::JumpIfFalse { .. }
+            | Op::JumpIfTrue { .. }
+            | Op::LoopHeader { .. }
+            | Op::Return { .. }
+            | Op::Nop => true,
+            _ => false,
+        });
+        if cfg_ok {
+            g.osr_header = proto.ops.iter().enumerate().find_map(|(pc, op)| match op {
+                Op::LoopHeader { .. } => Some(pc as u32),
+                _ => None,
+            });
+            g.cfg_proto = Some(proto.clone());
+            g.fully_lowerable = true;
+            return g;
+        }
     }
 
     let mut reg_map: Vec<Option<NodeId>> = vec![None; (proto.register_count as usize).max(proto.param_count as usize).max(1)];

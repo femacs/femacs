@@ -243,3 +243,106 @@ fn round2_loopback_http_fetch_zlib_and_js_node_imports() {
         .expect("js import node:crypto");
     assert!(sha_out.contains("ba7816bf8f01cfea"));
 }
+
+#[cfg(feature = "vm")]
+#[test]
+fn round3_default_elc_poly_exec_and_fload_ts_sdk_commands_hooks() {
+    use lisp::Value;
+    let mut engine = lisp::Engine::new().expect("boot full VM");
+
+    // 1. Default `.elc` poly execution hook fires for pure fixed-arity byte-compiled closures.
+    let elc_val = engine
+        .eval("(let ((f (byte-compile (lambda (a b) (+ (* a 3) (- b 1))))) (i 0) (s 0)) (while (< i 50) (setq s (+ s (funcall f i 7)) i (1+ i))) s)")
+        .expect("eval byte-compiled loop");
+    assert_eq!(elc_val, Value::Int(3975));
+    let stats_json = engine.eval("(poly-stats)").expect("poly-stats");
+    match stats_json {
+        Value::String(s) => {
+            let needle = "\"elc_poly_runs\":";
+            let start = s
+                .find(needle)
+                .map(|i| i + needle.len())
+                .unwrap_or_else(|| panic!("missing elc_poly_runs in {s}"));
+            let digits: String = s[start..].chars().take_while(|c| c.is_ascii_digit()).collect();
+            let runs: u64 = digits.parse().unwrap_or(0);
+            assert!(runs >= 50, "expected elc_poly_runs >= 50, got {runs} in {s}");
+        }
+        other => panic!("expected stats string, got {other:?}"),
+    }
+
+    // 2. Real `(load "plugin.ts")` inside FEmacs VM: registers command + hook + edits buffer.
+    let tmp_dir = std::env::temp_dir().join(format!("femacs-round3-sdk-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let plugin = tmp_dir.join("plugin.ts");
+    std::fs::write(
+        &plugin,
+        r#"
+const greeting: string = "hello-from-ts";
+femacs.buffer.insert(greeting);
+femacs.commands.register("round3-ts-cmd", () => {
+    femacs.buffer.insert(":cmd");
+});
+femacs.hooks.add("round3-ts-hook", () => {
+    femacs.buffer.insert(":hook");
+});
+"#,
+    )
+    .unwrap();
+    let load_expr = format!(
+        "(let ((b (get-buffer-create \" *round3-ts*\"))) (set-buffer b) (setq buffer-undo-list t) (load \"{}\") (garbage-collect) (call-interactively 'round3-ts-cmd) (run-hooks 'round3-ts-hook) (buffer-string))",
+        plugin.display()
+    );
+    let buf_text = engine.eval(&load_expr).expect("load plugin.ts & invoke command/hook");
+    assert_eq!(buf_text, Value::String("hello-from-ts:cmd:hook".to_string()));
+
+    // 3. Bidirectional exception: Elisp error caught by JS try/catch, JS throw caught by condition-case.
+    let js_caught = engine
+        .eval("(poly-eval-js \"let out = 'none'; try { femacs.evalElisp('(signal (quote error) (list 123))'); } catch (e) { out = 'caught'; } out;\")")
+        .expect("JS catches Elisp error");
+    assert_eq!(js_caught, Value::String("caught".to_string()));
+
+    let elisp_caught = engine
+        .eval("(condition-case _err (poly-eval-js \"throw 'boom';\") (error 'caught-in-elisp))")
+        .expect("Elisp catches JS throw");
+    assert_eq!(elisp_caught, Value::Symbol("caught-in-elisp".to_string()));
+
+    // 4. Cooperative event-loop drain subr works cleanly.
+    let drained = engine.eval("(poly-drain-event-loop 16)").expect("drain event loop");
+    assert!(matches!(drained, Value::Int(_)));
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[cfg(feature = "vm")]
+#[test]
+fn round3_multifile_esm_package_exports_and_node_modules() {
+    use lisp::module_loader::ModuleLoader;
+    let tmp_dir = std::env::temp_dir().join(format!("femacs-round3-pkg-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    let app_dir = tmp_dir.join("app");
+    let pkg_dir = app_dir.join("node_modules/pure-math");
+    std::fs::create_dir_all(&pkg_dir).unwrap();
+    std::fs::create_dir_all(app_dir.join("src")).unwrap();
+
+    std::fs::write(
+        app_dir.join("package.json"),
+        r##"{"name":"app","type":"module","imports":{"#util":"./src/util.js"}}"##,
+    )
+    .unwrap();
+    std::fs::write(app_dir.join("src/util.js"), "export const magic = 7;\n").unwrap();
+    std::fs::write(
+        pkg_dir.join("package.json"),
+        r#"{"name":"pure-math","type":"module","exports":{".":{"import":"./index.js"}}}"#,
+    )
+    .unwrap();
+    std::fs::write(pkg_dir.join("index.js"), "export const answer = 42;\n").unwrap();
+
+    let loader = ModuleLoader::new();
+    let resolved_pkg = loader.resolve("pure-math", &app_dir).expect("resolve package.json exports");
+    assert_eq!(resolved_pkg.file_name().and_then(|s| s.to_str()), Some("index.js"));
+    let resolved_imp = loader.resolve("#util", &app_dir.join("src")).expect("resolve #util imports");
+    assert_eq!(resolved_imp.file_name().and_then(|s| s.to_str()), Some("util.js"));
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}

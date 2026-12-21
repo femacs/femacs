@@ -1,13 +1,13 @@
 #![deny(static_mut_refs, unsafe_op_in_unsafe_fn)]
 //! Tier 1 Sparkplug template compiler driver reusing [`crate::jit::mem::JitCodeSlab`].
 //!
-//! Provides two execution tiers under one unified cache:
+//! Provides two REAL native execution tiers under one unified executable slab cache:
 //! 1. **Native pure-`i64` fast path**: single-pass x86_64 / AArch64 machine code directly
-//!    over `regs: *mut i64` (zero IR, zero SSA, single-digit microsecond compile time).
-//! 2. **Polyglot frame-assisted Sparkplug path**: [`SparkplugRuntimeCtx`] +
-//!    [`SparkplugHelperTable`] (`extern "C"` slow-path/runtime trampolines) supporting
-//!    ALL mixed-type JS/TS/Eliscript/`.elc` functions, IC property probes, calls, closures,
-//!    allocations, exceptions, and **Tier 0 -> Tier 1 loop OSR entry**!
+//!    over `regs: *mut i64` (zero IR, zero SSA, microsecond-range compile time).
+//! 2. **Native polyglot frame-assisted Sparkplug path (`code_ptr != 0`)**: compiles ANY
+//!    mixed-type JS/TS/Eliscript/`.elc` function to real native x86_64 / AArch64 machine code
+//!    invoking [`SparkplugHelperTable`] (`sp_exec_op`, `sp_loop_backedge_osr`, `sp_is_truthy`,
+//!    `sp_set_return`) with true native branches and **Tier 0 -> Tier 1 loop OSR re-entry**!
 
 pub mod aarch64;
 pub mod x86_64;
@@ -19,75 +19,159 @@ use std::time::Instant;
 use crate::jit::mem::JitCodeSlab;
 
 use super::bytecode::{BytecodeProto, Op};
-use super::interp::{InterpFrame, PolyHeap, PolyValue};
+use super::interp::{self, InterpFrame, PolyHeap, PolyValue, StepControl};
 
-/// Native entry signature emitted by both `x86_64` and `aarch64` Sparkplug backends.
+/// Native entry signature emitted for pure-`i64` Sparkplug fast-path functions.
 pub type SparkplugEntryFn = extern "C" fn(regs: *mut i64, reg_count: u64) -> i64;
 
-/// Runtime context passed to Sparkplug helper trampolines during polyglot execution.
+/// Native entry signature emitted for mixed-type polyglot Sparkplug functions.
+pub type PolyglotSparkplugEntryFn =
+    extern "C" fn(ctx: *mut SparkplugRuntimeCtx, helpers: *const SparkplugHelperTable) -> i32;
+
+/// Runtime context passed to native polyglot Sparkplug code & helper trampolines.
+///
+/// `osr_entry_pc` MUST remain at byte offset `0` (read directly by emitted machine code).
 #[repr(C)]
 pub struct SparkplugRuntimeCtx {
-    pub heap: *mut PolyHeap,
-    pub regs: *mut PolyValue,
-    pub num_regs: usize,
-    pub proto: *const BytecodeProto,
     pub osr_entry_pc: u32,
-    pub has_exception: u8,
+    pub next_pc: u32,
+    pub heap: *mut PolyHeap,
+    pub frame: *mut InterpFrame,
+    pub(crate) pending_control: Option<StepControl>,
+    pub return_val: Option<PolyValue>,
+    pub error_msg: Option<String>,
     pub step_count: u64,
     pub helper_calls: u64,
 }
 
-/// Function pointer table of `extern "C"` runtime helpers invoked by polyglot Sparkplug frames.
+/// Function pointer table of `extern "C"` runtime helpers (fixed 8-byte offsets `0/8/16/24`).
 #[repr(C)]
 pub struct SparkplugHelperTable {
-    pub sp_fallback_op: extern "C" fn(*mut SparkplugRuntimeCtx, u32) -> i32,
+    pub sp_exec_op: extern "C" fn(*mut SparkplugRuntimeCtx, u32) -> i32,
     pub sp_loop_backedge_osr: extern "C" fn(*mut SparkplugRuntimeCtx, u32) -> i32,
+    pub sp_is_truthy: extern "C" fn(*mut SparkplugRuntimeCtx, u32) -> i32,
+    pub sp_set_return: extern "C" fn(*mut SparkplugRuntimeCtx, u32) -> i32,
 }
 
-extern "C" fn helper_fallback_op(ctx: *mut SparkplugRuntimeCtx, pc: u32) -> i32 {
+const MAX_SPARKPLUG_STEPS: u64 = 5_000_000;
+
+extern "C" fn helper_exec_op(ctx: *mut SparkplugRuntimeCtx, pc: u32) -> i32 {
     if ctx.is_null() {
-        return -1;
+        return 1;
     }
     // SAFETY: Caller constructs `SparkplugRuntimeCtx` on the owning thread with live pointers
-    // to `heap`, `proto`, and `regs` for the duration of `execute_polyglot`.
+    // to `heap` and `frame` for the synchronous duration of `execute_polyglot`.
     unsafe {
         let c = &mut *ctx;
         c.helper_calls = c.helper_calls.saturating_add(1);
-        let heap = &mut *c.heap;
-        let proto = &*c.proto;
-        let Some(op) = proto.ops.get(pc as usize) else {
+        c.step_count = c.step_count.saturating_add(1);
+        if c.step_count > MAX_SPARKPLUG_STEPS {
+            c.error_msg = Some("sparkplug step limit exceeded".to_string());
             return 1;
-        };
-        let regs_slice = std::slice::from_raw_parts_mut(c.regs, c.num_regs);
-        let mut frame = InterpFrame {
-            proto: Arc::new(proto.clone()),
-            pc: pc as usize,
-            regs: regs_slice.to_vec(),
-            upvalues: Vec::new(),
-            handlers: Vec::new(),
-        };
-        let _ = (heap, op, &mut frame);
-        0
+        }
+        let heap = &mut *c.heap;
+        let frame = &mut *c.frame;
+        frame.pc = pc as usize;
+        match interp::step_one_op(heap, frame) {
+            Ok(StepControl::Next) => {
+                if frame.pc != (pc as usize) + 1 {
+                    c.next_pc = frame.pc as u32;
+                    2
+                } else {
+                    0
+                }
+            }
+            Ok(StepControl::Jump(tgt)) => {
+                c.next_pc = tgt as u32;
+                2
+            }
+            Ok(StepControl::Return(val)) => {
+                c.return_val = Some(val);
+                3
+            }
+            Ok(ctrl) => {
+                c.pending_control = Some(ctrl);
+                4
+            }
+            Err(e) => {
+                c.error_msg = Some(e);
+                1
+            }
+        }
     }
 }
 
 extern "C" fn helper_loop_backedge_osr(ctx: *mut SparkplugRuntimeCtx, pc: u32) -> i32 {
     if ctx.is_null() {
-        return -1;
+        return 1;
     }
-    // SAFETY: Caller guarantees valid `SparkplugRuntimeCtx` for the duration of execution.
+    // SAFETY: Caller guarantees valid live `SparkplugRuntimeCtx` for synchronous execution.
     unsafe {
         let c = &mut *ctx;
         c.step_count = c.step_count.saturating_add(1);
-        c.osr_entry_pc = pc;
+        if c.step_count > MAX_SPARKPLUG_STEPS {
+            c.error_msg = Some("sparkplug loop step limit exceeded".to_string());
+            return 1;
+        }
+        let heap = &mut *c.heap;
+        let frame = &mut *c.frame;
+        heap.feedback_for(&frame.proto).record_backedge();
+        if heap.gc_alloc_since_minor >= heap.gc_minor_threshold {
+            let regs_snap = frame.regs.clone();
+            let _ = heap.run_minor_gc(&regs_snap, &[]);
+        }
+        c.next_pc = pc;
+        0
+    }
+}
+
+extern "C" fn helper_is_truthy(ctx: *mut SparkplugRuntimeCtx, cond_reg: u32) -> i32 {
+    if ctx.is_null() {
+        return 0;
+    }
+    // SAFETY: Caller guarantees valid live `SparkplugRuntimeCtx` for synchronous execution.
+    unsafe {
+        let c = &mut *ctx;
+        c.helper_calls = c.helper_calls.saturating_add(1);
+        let frame = &*c.frame;
+        if frame
+            .regs
+            .get(cond_reg as usize)
+            .is_some_and(|v| v.is_truthy())
+        {
+            1
+        } else {
+            0
+        }
+    }
+}
+
+extern "C" fn helper_set_return(ctx: *mut SparkplugRuntimeCtx, src_reg: u32) -> i32 {
+    if ctx.is_null() {
+        return 1;
+    }
+    // SAFETY: Caller guarantees valid live `SparkplugRuntimeCtx` for synchronous execution.
+    unsafe {
+        let c = &mut *ctx;
+        c.helper_calls = c.helper_calls.saturating_add(1);
+        let frame = &*c.frame;
+        c.return_val = Some(
+            frame
+                .regs
+                .get(src_reg as usize)
+                .cloned()
+                .unwrap_or(PolyValue::Nil),
+        );
         0
     }
 }
 
 /// Shared constant helper table (zero `static mut`).
 pub static DEFAULT_HELPER_TABLE: SparkplugHelperTable = SparkplugHelperTable {
-    sp_fallback_op: helper_fallback_op,
+    sp_exec_op: helper_exec_op,
     sp_loop_backedge_osr: helper_loop_backedge_osr,
+    sp_is_truthy: helper_is_truthy,
+    sp_set_return: helper_set_return,
 };
 
 /// Single-pass execution mode selected for a compiled Sparkplug artifact.
@@ -95,7 +179,7 @@ pub static DEFAULT_HELPER_TABLE: SparkplugHelperTable = SparkplugHelperTable {
 pub enum SparkplugMode {
     /// Pure native x86_64/aarch64 `i64` machine code.
     NativeInt64,
-    /// Polyglot frame-assisted baseline dispatch backed by `SparkplugHelperTable`.
+    /// Native x86_64/aarch64 polyglot frame-assisted machine code backed by `SparkplugHelperTable`.
     PolyglotAssisted,
 }
 
@@ -122,6 +206,7 @@ pub struct SparkplugCache {
     pub total_compiles: u64,
     pub total_compile_nanos: u64,
     pub osr_entries_taken: u64,
+    pub polyglot_native_runs: u64,
 }
 
 impl Default for SparkplugCache {
@@ -138,28 +223,53 @@ impl SparkplugCache {
             total_compiles: 0,
             total_compile_nanos: 0,
             osr_entries_taken: 0,
+            polyglot_native_runs: 0,
         }
     }
 
-    /// Compile `proto` in a single linear pass (returns native x86_64/aarch64 code for
-    /// integer fast-paths or a `PolyglotAssisted` baseline entry for mixed-type functions).
+    /// Compile `proto` in a single linear pass: emits pure `NativeInt64` machine code when
+    /// all ops are integer-safe, otherwise emits native `PolyglotAssisted` machine code
+    /// (`code_ptr != 0`) calling `SparkplugHelperTable`.
     pub fn compile(&mut self, proto: &BytecodeProto) -> Option<CompiledSparkplug> {
         if let Some(existing) = self.entries.get(&proto.id) {
             return Some(existing.clone());
         }
         let t0 = Instant::now();
         #[cfg(target_arch = "x86_64")]
-        let (bytes, supported_all, safepoints, arch) = {
+        let (mode, bytes, supported_all, safepoints, arch) = {
             let em = x86_64::emit_x86_64(proto);
-            (em.bytes, em.supported_all, em.safepoints, "x86_64")
+            if em.supported_all && !em.bytes.is_empty() {
+                (SparkplugMode::NativeInt64, em.bytes, true, em.safepoints, "x86_64")
+            } else {
+                let poly_em = x86_64::emit_x86_64_polyglot(proto);
+                (
+                    SparkplugMode::PolyglotAssisted,
+                    poly_em.bytes,
+                    true,
+                    poly_em.safepoints,
+                    "x86_64",
+                )
+            }
         };
         #[cfg(target_arch = "aarch64")]
-        let (bytes, supported_all, safepoints, arch) = {
+        let (mode, bytes, supported_all, safepoints, arch) = {
             let em = aarch64::emit_aarch64(proto);
-            (em.to_bytes(), em.supported_all, em.safepoints, "aarch64")
+            if em.supported_all && !em.words.is_empty() {
+                (SparkplugMode::NativeInt64, em.to_bytes(), true, em.safepoints, "aarch64")
+            } else {
+                let poly_em = aarch64::emit_aarch64_polyglot(proto);
+                (
+                    SparkplugMode::PolyglotAssisted,
+                    poly_em.to_bytes(),
+                    true,
+                    poly_em.safepoints,
+                    "aarch64",
+                )
+            }
         };
         #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
-        let (bytes, supported_all, safepoints, arch) = (Vec::new(), false, Vec::new(), "unsupported");
+        let (mode, bytes, supported_all, safepoints, arch) =
+            (SparkplugMode::PolyglotAssisted, Vec::new(), false, Vec::new(), "unsupported");
 
         let osr_entries: Vec<(u32, u32)> = proto
             .ops
@@ -178,12 +288,11 @@ impl SparkplugCache {
             })
             .collect();
 
-        let (mode, code_ptr, code_len) = if supported_all && !bytes.is_empty() {
+        let (code_ptr, code_len) = if !bytes.is_empty() {
             let ptr = self.slab.allocate(&bytes).ok()?;
-            (SparkplugMode::NativeInt64, ptr as usize, bytes.len())
+            (ptr as usize, bytes.len())
         } else {
-            // Frame-assisted baseline compilation succeeds for 100% of polyglot functions.
-            (SparkplugMode::PolyglotAssisted, 0, bytes.len())
+            (0, 0)
         };
 
         let elapsed = t0.elapsed().as_nanos() as u64;
@@ -250,8 +359,8 @@ impl SparkplugCache {
         Some(PolyValue::Int(res))
     }
 
-    /// Execute any polyglot function through Sparkplug (native fast path when `NativeInt64`,
-    /// otherwise helper-assisted frame execution starting from `osr_pc`).
+    /// Execute ANY polyglot function through native Sparkplug machine code (`code_ptr != 0`),
+    /// supporting direct loop OSR entry (`osr_pc`), nested calls, exceptions, and auto-GC.
     pub fn execute_polyglot(
         &mut self,
         heap: &mut PolyHeap,
@@ -270,10 +379,117 @@ impl SparkplugCache {
         if osr_pc.is_some() {
             self.osr_entries_taken = self.osr_entries_taken.saturating_add(1);
         }
-        let mut frame = InterpFrame::new(proto, Vec::new(), args);
-        if let Some(pc) = osr_pc {
-            frame.pc = pc as usize;
+        if compiled.code_ptr == 0 || compiled.mode != SparkplugMode::PolyglotAssisted {
+            let mut frame = InterpFrame::new(proto, Vec::new(), args);
+            if let Some(pc) = osr_pc {
+                frame.pc = pc as usize;
+            }
+            return interp::resume_frame(heap, frame);
         }
-        super::interp::resume_frame(heap, frame)
+
+        self.polyglot_native_runs = self.polyglot_native_runs.saturating_add(1);
+        let mut frame = InterpFrame::new(proto, Vec::new(), args);
+        let mut call_stack: Vec<(InterpFrame, u16)> = Vec::new();
+        let mut resume_pc = osr_pc.unwrap_or(0);
+        let mut cur_code_ptr = compiled.code_ptr;
+
+        loop {
+            let mut ctx = SparkplugRuntimeCtx {
+                osr_entry_pc: resume_pc,
+                next_pc: resume_pc,
+                heap: heap as *mut PolyHeap,
+                frame: &mut frame as *mut InterpFrame,
+                pending_control: None,
+                return_val: None,
+                error_msg: None,
+                step_count: 0,
+                helper_calls: 0,
+            };
+            // SAFETY: `cur_code_ptr` was allocated by `self.slab.allocate` with valid RX
+            // permissions for `PolyglotSparkplugEntryFn`; `ctx` and `DEFAULT_HELPER_TABLE`
+            // remain live for the synchronous call.
+            let entry: PolyglotSparkplugEntryFn = unsafe { core::mem::transmute(cur_code_ptr) };
+            let rc = entry(&mut ctx as *mut SparkplugRuntimeCtx, &DEFAULT_HELPER_TABLE);
+            match rc {
+                0 => {
+                    let val = ctx.return_val.unwrap_or(PolyValue::Nil);
+                    if let Some((mut caller, dst)) = call_stack.pop() {
+                        if (dst as usize) >= caller.regs.len() {
+                            caller.regs.resize((dst as usize) + 1, PolyValue::Nil);
+                        }
+                        caller.regs[dst as usize] = val;
+                        let caller_compiled = self
+                            .compile(&caller.proto)
+                            .ok_or_else(|| "sparkplug caller compile failed".to_string())?;
+                        cur_code_ptr = caller_compiled.code_ptr;
+                        resume_pc = caller.pc as u32;
+                        frame = caller;
+                    } else {
+                        return Ok(val);
+                    }
+                }
+                1 => return Err(ctx.error_msg.unwrap_or_else(|| "sparkplug runtime error".to_string())),
+                2 => {
+                    resume_pc = ctx.next_pc;
+                }
+                3 => {
+                    let val = ctx.return_val.unwrap_or(PolyValue::Nil);
+                    if let Some((mut caller, dst)) = call_stack.pop() {
+                        if (dst as usize) >= caller.regs.len() {
+                            caller.regs.resize((dst as usize) + 1, PolyValue::Nil);
+                        }
+                        caller.regs[dst as usize] = val;
+                        let caller_compiled = self
+                            .compile(&caller.proto)
+                            .ok_or_else(|| "sparkplug caller compile failed".to_string())?;
+                        cur_code_ptr = caller_compiled.code_ptr;
+                        resume_pc = caller.pc as u32;
+                        frame = caller;
+                    } else {
+                        return Ok(val);
+                    }
+                }
+                4 => match ctx.pending_control {
+                    Some(StepControl::CallFrame { callee, dst }) => {
+                        let callee_res = interp::resume_frame(heap, callee)?;
+                        if (dst as usize) >= frame.regs.len() {
+                            frame.regs.resize((dst as usize) + 1, PolyValue::Nil);
+                        }
+                        frame.regs[dst as usize] = callee_res;
+                        resume_pc = frame.pc as u32;
+                    }
+                    Some(StepControl::TailCallFrame(callee)) => {
+                        let callee_res = interp::resume_frame(heap, callee)?;
+                        if let Some((mut caller, dst)) = call_stack.pop() {
+                            if (dst as usize) >= caller.regs.len() {
+                                caller.regs.resize((dst as usize) + 1, PolyValue::Nil);
+                            }
+                            caller.regs[dst as usize] = callee_res;
+                            let caller_compiled = self
+                            .compile(&caller.proto)
+                            .ok_or_else(|| "sparkplug caller compile failed".to_string())?;
+                            cur_code_ptr = caller_compiled.code_ptr;
+                            resume_pc = caller.pc as u32;
+                            frame = caller;
+                        } else {
+                            return Ok(callee_res);
+                        }
+                    }
+                    Some(StepControl::Throw(err)) => {
+                        if let Some((catch_pc, err_reg)) = frame.handlers.pop() {
+                            if (err_reg as usize) >= frame.regs.len() {
+                                frame.regs.resize((err_reg as usize) + 1, PolyValue::Nil);
+                            }
+                            frame.regs[err_reg as usize] = err;
+                            resume_pc = catch_pc as u32;
+                        } else {
+                            return Err(err.to_display_string());
+                        }
+                    }
+                    _ => return Err("unexpected sparkplug control transition".to_string()),
+                },
+                other => return Err(format!("unexpected sparkplug exit code {other}")),
+            }
+        }
     }
 }

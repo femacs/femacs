@@ -305,3 +305,103 @@ pub fn emit_aarch64(proto: &BytecodeProto) -> AArch64Buffer {
     buf.emit_epilogue();
     buf
 }
+
+/// Emit valid 4-byte-aligned AAPCS64 machine code for ANY mixed-type polyglot [`BytecodeProto`]
+/// using the helper-assisted ABI:
+/// `extern "C" fn(ctx: *mut SparkplugRuntimeCtx, helpers: *const SparkplugHelperTable) -> i32`.
+pub fn emit_aarch64_polyglot(proto: &BytecodeProto) -> AArch64Buffer {
+    let mut buf = AArch64Buffer::new();
+    let op_count = proto.ops.len();
+    let mut pc_words: Vec<usize> = Vec::with_capacity(op_count + 1);
+    let mut jumps: Vec<(usize, u32, bool)> = Vec::new();
+    let mut exit_jumps: Vec<(usize, bool)> = Vec::new();
+
+    // stp x29, x30, [sp, #-16]!; mov x29, sp; stp x19, x20, [sp, #-16]!
+    buf.words.push(0xA9BF_7BFD);
+    buf.words.push(0x9100_03FD);
+    buf.words.push(0xA9BF_53F3);
+    // mov x19, x0 (ctx); mov x20, x1 (helpers)
+    buf.words.push(0xAA00_03F3);
+    buf.words.push(0xAA01_03F4);
+
+    for (pc, op) in proto.ops.iter().enumerate() {
+        pc_words.push(buf.words.len());
+        match op {
+            Op::Nop => {}
+            Op::Jump { target } => {
+                let p = buf.emit_b_placeholder();
+                jumps.push((p, *target, false));
+            }
+            Op::JumpIfFalse { cond, target } => {
+                buf.words.push(0xAA13_03E0); // mov x0, x19
+                buf.words.push(0x5280_0001 | (((*cond as u32) & 0xFFFF) << 5)); // mov w1, #cond
+                buf.words.push(0xF940_0A90); // ldr x16, [x20, #16]
+                buf.words.push(0xD63F_0200); // blr x16
+                buf.words.push(0xAA00_03E9); // mov x9, x0
+                let p = buf.emit_cbz_x9_placeholder();
+                jumps.push((p, *target, true));
+            }
+            Op::JumpIfTrue { cond, target } => {
+                buf.words.push(0xAA13_03E0);
+                buf.words.push(0x5280_0001 | (((*cond as u32) & 0xFFFF) << 5));
+                buf.words.push(0xF940_0A90); // ldr x16, [x20, #16]
+                buf.words.push(0xD63F_0200); // blr x16
+                buf.words.push(0xAA00_03E9);
+                let p = buf.emit_cbnz_x9_placeholder();
+                jumps.push((p, *target, true));
+            }
+            Op::LoopHeader { .. } => {
+                buf.safepoints.push(SparkplugSafepoint {
+                    bc_pc: pc as u32,
+                    code_offset: (buf.words.len() * 4) as u32,
+                    live_reg_bitmap: 0,
+                });
+                buf.words.push(0xAA13_03E0);
+                buf.words.push(0x5280_0001 | (((pc as u32) & 0xFFFF) << 5));
+                buf.words.push(0xF940_0690); // ldr x16, [x20, #8]
+                buf.words.push(0xD63F_0200); // blr x16
+                buf.words.push(0xAA00_03E9);
+                exit_jumps.push((buf.emit_cbnz_x9_placeholder(), true));
+            }
+            Op::Return { src } => {
+                buf.words.push(0xAA13_03E0);
+                buf.words.push(0x5280_0001 | (((*src as u32) & 0xFFFF) << 5));
+                buf.words.push(0xF940_0E90); // ldr x16, [x20, #24]
+                buf.words.push(0xD63F_0200); // blr x16
+                buf.words.push(0x5280_0000); // mov w0, #0
+                exit_jumps.push((buf.emit_b_placeholder(), false));
+            }
+            _ => {
+                buf.words.push(0xAA13_03E0);
+                buf.words.push(0x5280_0001 | (((pc as u32) & 0xFFFF) << 5));
+                buf.words.push(0xF940_0290); // ldr x16, [x20, #0]
+                buf.words.push(0xD63F_0200); // blr x16
+                buf.words.push(0xAA00_03E9);
+                exit_jumps.push((buf.emit_cbnz_x9_placeholder(), true));
+            }
+        }
+    }
+
+    let end_word = buf.words.len();
+    pc_words.push(end_word);
+    buf.words.push(0x5280_0000); // mov w0, #0
+
+    let epilogue_word = buf.words.len();
+    // ldp x19, x20, [sp], #16; ldp x29, x30, [sp], #16; ret
+    buf.words.push(0xA8C1_53F3);
+    buf.words.push(0xA8C1_7BFD);
+    buf.words.push(0xD65F_03C0);
+
+    for (patch_idx, target_bc, is_cb) in jumps {
+        let tgt = pc_words
+            .get(target_bc as usize)
+            .copied()
+            .unwrap_or(end_word);
+        buf.patch_branch(patch_idx, tgt, is_cb);
+    }
+    for (patch_idx, is_cb) in exit_jumps {
+        buf.patch_branch(patch_idx, epilogue_word, is_cb);
+    }
+    buf.supported_all = true;
+    buf
+}

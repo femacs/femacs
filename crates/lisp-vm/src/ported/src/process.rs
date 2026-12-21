@@ -6136,6 +6136,7 @@ pub unsafe fn wait_reading_process_output (time_limit: i64, nsecs: c_int, read_k
   let mut retry_for_async: bool;
   let count: specpdl_ref = SPECPDL_INDEX ();
   let mut time_limit: i64 = time_limit;
+  let _ = crate::poly::drain_active_microtasks_bounded (16);
 
   eassert! (wait_proc.is_null ()
 	    || NILP ((*wait_proc).thread)

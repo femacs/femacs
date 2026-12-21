@@ -10,6 +10,10 @@ use super::collections::{
 };
 use super::event_loop::EventLoopState;
 use super::feedback::{FeedbackVector, TypeFeedback};
+use super::gc::card_table::CardTable;
+use super::gc::handles::GcObjRef;
+use super::gc::scavenger::PolyGcState;
+use super::gc::shared_space::SharedImmutableSpace;
 use super::imm::ImmKind;
 use super::js_builtins::{self, JsArrayData, JsRegExp};
 use super::shape::{PolyObjectData, PropAttr, ShapeId, ShapeTable};
@@ -349,7 +353,10 @@ impl InterpFrame {
     }
 }
 
-/// Self-contained execution heap for Tier 0 interpretation and Tier 2 deopt fallback.
+/// Self-contained execution heap for Tier 0 interpretation, Sparkplug, and Tier 2 deopt fallback.
+///
+/// Backed directly by [`PolyGcState`] (contiguous semi-space moving nursery + incremental
+/// tri-color old space), [`CardTable`] (512-byte write barrier), and [`SharedImmutableSpace`].
 #[derive(Clone, Default)]
 pub struct PolyHeap {
     pub shapes: ShapeTable,
@@ -371,6 +378,15 @@ pub struct PolyHeap {
     pub output: Vec<String>,
     pub platform_bridge: Option<Arc<dyn PolyPlatformBridge>>,
     pub vm_bridge: Option<Arc<dyn PolyVmBridge>>,
+    pub gc: PolyGcState,
+    pub card_table: CardTable,
+    pub shared_space: Arc<SharedImmutableSpace>,
+    pub obj_gc_refs: HashMap<u64, GcObjRef>,
+    pub arr_gc_refs: HashMap<u64, GcObjRef>,
+    pub gc_alloc_since_minor: usize,
+    pub gc_minor_threshold: usize,
+    pub sdk_callbacks: HashMap<u64, PolyValue>,
+    pub next_callback_id: u64,
     next_id: u64,
     next_cell_id: u32,
 }
@@ -382,6 +398,7 @@ impl std::fmt::Debug for PolyHeap {
             .field("objects_len", &self.objects.len())
             .field("arrays_len", &self.arrays.len())
             .field("cells_len", &self.cells.len())
+            .field("gc_live", &self.gc.live_object_count())
             .field("has_platform_bridge", &self.platform_bridge.is_some())
             .field("has_vm_bridge", &self.vm_bridge.is_some())
             .finish()
@@ -410,8 +427,209 @@ impl PolyHeap {
             output: Vec::new(),
             platform_bridge: None,
             vm_bridge: None,
+            gc: PolyGcState::new(),
+            card_table: CardTable::new(4096),
+            shared_space: Arc::new(SharedImmutableSpace::new()),
+            obj_gc_refs: HashMap::new(),
+            arr_gc_refs: HashMap::new(),
+            gc_alloc_since_minor: 0,
+            gc_minor_threshold: 256,
+            sdk_callbacks: HashMap::new(),
+            next_callback_id: 1,
             next_id: 1,
             next_cell_id: 1,
+        }
+    }
+
+    pub fn with_shared_space(mut self, shared: Arc<SharedImmutableSpace>) -> Self {
+        self.shared_space = shared;
+        self
+    }
+
+    /// Freeze an immutable persistent collection into [`SharedImmutableSpace`] for zero-copy
+    /// cross-isolate sharing.
+    pub fn freeze_into_shared(&mut self, key: &str, val: &PolyValue) -> bool {
+        match val {
+            PolyValue::PVec(v) => {
+                let items: Vec<i64> = (0..v.len())
+                    .filter_map(|i| match v.get(i) {
+                        Some(PolyValue::Int(n)) => Some(*n),
+                        _ => None,
+                    })
+                    .collect();
+                if items.len() == v.len() {
+                    self.shared_space
+                        .publish_i64_vec(key.to_string(), PersistentVec::from_iter_items(items));
+                    return true;
+                }
+                false
+            }
+            PolyValue::PHamt(m) => {
+                let mut map: PersistentHamt<String, i64> = PersistentHamt::new();
+                let mut all_int = true;
+                for (k, v) in m.entries() {
+                    if let PolyValue::Int(n) = v {
+                        map = map.insert(k, n);
+                    } else {
+                        all_int = false;
+                        break;
+                    }
+                }
+                if all_int {
+                    self.shared_space.publish_i64_map(key.to_string(), map);
+                    return true;
+                }
+                false
+            }
+            _ => false,
+        }
+    }
+
+    /// Register a JS/TS SDK callback closure rooted directly on this [`PolyHeap`].
+    pub fn register_sdk_callback(&mut self, cb: PolyValue) -> u64 {
+        let id = self.next_callback_id;
+        self.next_callback_id = self.next_callback_id.wrapping_add(1).max(1);
+        self.sdk_callbacks.insert(id, cb);
+        id
+    }
+
+    /// Look up a previously registered JS/TS SDK callback closure.
+    #[inline]
+    pub fn get_sdk_callback(&self, id: u64) -> Option<PolyValue> {
+        self.sdk_callbacks.get(&id).cloned()
+    }
+
+    /// Recursively collect exact [`GcObjRef`] roots for all reachable heap objects/arrays.
+    pub fn collect_exact_roots(
+        &self,
+        frame_regs: &[PolyValue],
+        extra_roots: &[&PolyValue],
+    ) -> Vec<GcObjRef> {
+        let mut refs = Vec::new();
+        let mut visited_objs = std::collections::HashSet::new();
+        let mut visited_arrs = std::collections::HashSet::new();
+        let mut work: Vec<PolyValue> = Vec::with_capacity(
+            frame_regs.len()
+                + extra_roots.len()
+                + self.globals.len()
+                + self.module_exports.len()
+                + self.sdk_callbacks.len(),
+        );
+        work.extend(frame_regs.iter().cloned());
+        for r in extra_roots {
+            work.push((*r).clone());
+        }
+        work.extend(self.globals.values().cloned());
+        work.extend(self.module_exports.values().cloned());
+        work.extend(self.cells.values().cloned());
+        work.extend(self.sdk_callbacks.values().cloned());
+        for (g, s) in self.accessors.values() {
+            if let Some(v) = g {
+                work.push(v.clone());
+            }
+            if let Some(v) = s {
+                work.push(v.clone());
+            }
+        }
+        while let Some(v) = work.pop() {
+            match v {
+                PolyValue::Object(id) => {
+                    if !visited_objs.insert(id) {
+                        continue;
+                    }
+                    if let Some(&r) = self.obj_gc_refs.get(&id) {
+                        refs.push(r);
+                    }
+                    if let Some(o) = self.objects.get(&id) {
+                        if let Some(pid) = o.proto_id {
+                            work.push(PolyValue::Object(pid));
+                        }
+                        for sv in &o.slots {
+                            work.push(sv.clone());
+                        }
+                        if let Some(dict) = &o.dict {
+                            for (dv, _) in dict.values() {
+                                work.push(dv.clone());
+                            }
+                        }
+                    }
+                }
+                PolyValue::Array(id) => {
+                    if !visited_arrs.insert(id) {
+                        continue;
+                    }
+                    if let Some(&r) = self.arr_gc_refs.get(&id) {
+                        refs.push(r);
+                    }
+                    if let Some(a) = self.arrays.get(&id) {
+                        for elem in a.to_vec() {
+                            work.push(elem);
+                        }
+                    }
+                }
+                PolyValue::Cons(pair) => {
+                    work.push(pair.0.clone());
+                    work.push(pair.1.clone());
+                }
+                PolyValue::Closure(cl) => {
+                    for uv in &cl.upvalues {
+                        work.push(uv.clone());
+                    }
+                }
+                PolyValue::PVec(pv) => {
+                    for elem in pv.to_vec() {
+                        work.push(elem);
+                    }
+                }
+                PolyValue::PHamt(hm) => {
+                    for (_, hv) in hm.entries() {
+                        work.push(hv);
+                    }
+                }
+                PolyValue::PList(pl) => {
+                    for elem in pl.to_vec() {
+                        work.push(elem);
+                    }
+                }
+                _ => {}
+            }
+        }
+        refs
+    }
+
+    /// Execute an exact semi-space Cheney minor scavenge backed by [`PolyGcState`],
+    /// retaining only live objects/arrays and returning the number of reclaimed entries.
+    pub fn run_minor_gc(&mut self, frame_regs: &[PolyValue], extra_roots: &[&PolyValue]) -> usize {
+        let roots = self.collect_exact_roots(frame_regs, extra_roots);
+        let live_heap_ids = self.gc.collect_minor_with_roots(&mut self.card_table, &roots);
+        let before = self.objects.len() + self.arrays.len();
+        self.objects
+            .retain(|id, _| !self.obj_gc_refs.contains_key(id) || live_heap_ids.contains(id));
+        self.arrays
+            .retain(|id, _| !self.arr_gc_refs.contains_key(id) || live_heap_ids.contains(id));
+        self.obj_gc_refs.retain(|id, _| live_heap_ids.contains(id));
+        self.arr_gc_refs.retain(|id, _| live_heap_ids.contains(id));
+        self.gc_alloc_since_minor = 0;
+        before.saturating_sub(self.objects.len() + self.arrays.len())
+    }
+
+    #[inline]
+    fn record_write_barrier(&mut self, owner_id: u64, owner_is_array: bool, value: &PolyValue) {
+        let owner_ref = if owner_is_array {
+            self.arr_gc_refs.get(&owner_id).copied()
+        } else {
+            self.obj_gc_refs.get(&owner_id).copied()
+        };
+        let Some(owner) = owner_ref else {
+            return;
+        };
+        let child_ref = match value {
+            PolyValue::Object(cid) => self.obj_gc_refs.get(cid).copied(),
+            PolyValue::Array(cid) => self.arr_gc_refs.get(cid).copied(),
+            _ => None,
+        };
+        if let Some(child) = child_ref {
+            self.gc.card_write_barrier(&mut self.card_table, owner, child);
         }
     }
 
@@ -446,12 +664,21 @@ impl PolyHeap {
         let id = self.alloc_id();
         let shape_id = self.shapes.root_for_proto(proto_id);
         self.objects.insert(id, PolyObjectData::new(shape_id, proto_id));
+        let gc_ref = self.gc.alloc_heap_cell(36, id);
+        self.obj_gc_refs.insert(id, gc_ref);
+        self.gc_alloc_since_minor = self.gc_alloc_since_minor.saturating_add(1);
         id
     }
 
     pub fn alloc_array(&mut self, items: Vec<PolyValue>) -> u64 {
         let id = self.alloc_id();
-        self.arrays.insert(id, JsArrayData::from_values(items));
+        self.arrays.insert(id, JsArrayData::from_values(items.clone()));
+        let gc_ref = self.gc.alloc_heap_cell(50, id);
+        self.arr_gc_refs.insert(id, gc_ref);
+        for item in &items {
+            self.record_write_barrier(id, true, item);
+        }
+        self.gc_alloc_since_minor = self.gc_alloc_since_minor.saturating_add(1);
         id
     }
 
@@ -563,14 +790,19 @@ impl PolyHeap {
     ) -> Result<(ShapeId, u32), String> {
         match obj {
             PolyValue::Object(id) => {
-                let data = self
-                    .objects
-                    .get_mut(id)
-                    .ok_or_else(|| format!("unknown object #{id}"))?;
-                let slot = data
-                    .set(&mut self.shapes, name, value, PropAttr::DEFAULT)
-                    .map_err(|e| e.to_string())?;
-                Ok((data.shape_id, slot))
+                let value_clone = value.clone();
+                let (shape_id, slot) = {
+                    let data = self
+                        .objects
+                        .get_mut(id)
+                        .ok_or_else(|| format!("unknown object #{id}"))?;
+                    let slot = data
+                        .set(&mut self.shapes, name, value, PropAttr::DEFAULT)
+                        .map_err(|e| e.to_string())?;
+                    (data.shape_id, slot)
+                };
+                self.record_write_barrier(*id, false, &value_clone);
+                Ok((shape_id, slot))
             }
             _ => Err(format!("cannot set property `{name}` on non-object")),
         }
@@ -590,6 +822,17 @@ pub fn execute_proto(
     resume_frame(heap, frame)
 }
 
+/// Control-flow outcome of executing a single [`Op`] inside `step_one_op`
+/// (shared identically by Tier 0 interpreter and Tier 1 Sparkplug frame helpers).
+pub(crate) enum StepControl {
+    Next,
+    Jump(usize),
+    CallFrame { callee: InterpFrame, dst: u16 },
+    TailCallFrame(InterpFrame),
+    Return(PolyValue),
+    Throw(PolyValue),
+}
+
 /// Resume execution from a reconstructed [`InterpFrame`] (used by Tier 2 deopt).
 pub fn resume_frame(heap: &mut PolyHeap, mut frame: InterpFrame) -> Result<PolyValue, String> {
     heap.feedback_for(&frame.proto).record_invocation();
@@ -601,20 +844,53 @@ pub fn resume_frame(heap: &mut PolyHeap, mut frame: InterpFrame) -> Result<PolyV
         if steps > MAX_INTERP_STEPS {
             return Err("interpreter step limit exceeded".to_string());
         }
-        let op = match frame.proto.ops.get(frame.pc).cloned() {
-            Some(op) => op,
-            None => {
-                if let Some((mut caller, dst)) = call_stack.pop() {
-                    set_reg(&mut caller.regs, dst, PolyValue::Nil);
-                    frame = caller;
-                    continue;
-                }
-                return Ok(PolyValue::Nil);
+        if frame.pc >= frame.proto.ops.len() {
+            if let Some((mut caller, dst)) = call_stack.pop() {
+                set_reg(&mut caller.regs, dst, PolyValue::Nil);
+                frame = caller;
+                continue;
             }
-        };
-        frame.pc += 1;
+            return Ok(PolyValue::Nil);
+        }
+        match step_one_op(heap, &mut frame)? {
+            StepControl::Next => {}
+            StepControl::Jump(target) => frame.pc = target,
+            StepControl::CallFrame { callee, dst } => {
+                call_stack.push((frame, dst));
+                frame = callee;
+            }
+            StepControl::TailCallFrame(callee) => {
+                frame = callee;
+            }
+            StepControl::Return(val) => {
+                if let Some((mut caller, dst)) = call_stack.pop() {
+                    set_reg(&mut caller.regs, dst, val);
+                    frame = caller;
+                } else {
+                    return Ok(val);
+                }
+            }
+            StepControl::Throw(err) => {
+                if !unwind_exception(&mut frame, &mut call_stack, err.clone()) {
+                    return Err(err.to_display_string());
+                }
+            }
+        }
+    }
+}
 
-        match op {
+/// Execute a single bytecode instruction at `frame.pc` and advance `frame.pc`.
+pub(crate) fn step_one_op(
+    heap: &mut PolyHeap,
+    frame: &mut InterpFrame,
+) -> Result<StepControl, String> {
+    let op = match frame.proto.ops.get(frame.pc).cloned() {
+        Some(op) => op,
+        None => return Ok(StepControl::Return(PolyValue::Nil)),
+    };
+    frame.pc += 1;
+
+    match op {
             Op::LoadConst { dst, idx } => {
                 let val = match frame.proto.consts.get(idx as usize) {
                     Some(Constant::Nil) | None => PolyValue::Nil,
@@ -859,6 +1135,10 @@ pub fn resume_frame(heap: &mut PolyHeap, mut frame: InterpFrame) -> Result<PolyV
             }
             Op::LoopHeader { .. } => {
                 heap.feedback_for(&frame.proto).record_backedge();
+                if heap.gc_alloc_since_minor >= heap.gc_minor_threshold {
+                    let regs_snapshot = frame.regs.clone();
+                    let _ = heap.run_minor_gc(&regs_snapshot, &[]);
+                }
             }
             Op::MakeClosure {
                 dst,
@@ -906,10 +1186,22 @@ pub fn resume_frame(heap: &mut PolyHeap, mut frame: InterpFrame) -> Result<PolyV
                         heap.feedback_for(&closure.proto).record_invocation();
                         let next_frame =
                             InterpFrame::new(Arc::clone(&closure.proto), closure.upvalues.clone(), &args);
-                        call_stack.push((frame, dst));
-                        frame = next_frame;
+                        return Ok(StepControl::CallFrame {
+                            callee: next_frame,
+                            dst,
+                        });
                     }
                     PolyValue::Builtin(name) => {
+                        match call_femacs_sdk_builtin(heap, &name, &args) {
+                            Ok(Some(res)) => {
+                                set_reg(&mut frame.regs, dst, res);
+                                return Ok(StepControl::Next);
+                            }
+                            Ok(None) => {}
+                            Err(err) => {
+                                return Ok(StepControl::Throw(PolyValue::Str(PolyString::flat(err))));
+                            }
+                        }
                         let bridge_opt = heap
                             .platform_bridge
                             .clone()
@@ -926,12 +1218,10 @@ pub fn resume_frame(heap: &mut PolyHeap, mut frame: InterpFrame) -> Result<PolyV
                     }
                     other => {
                         let err = PolyValue::Str(PolyString::flat(format!(
-                            "value is not callable: {}",
+                            "TypeError: {} is not a function",
                             other.to_display_string()
                         )));
-                        if !unwind_exception(&mut frame, &mut call_stack, err) {
-                            return Err(format!("TypeError: {} is not a function", other.to_display_string()));
-                        }
+                        return Ok(StepControl::Throw(err));
                     }
                 }
             }
@@ -947,13 +1237,22 @@ pub fn resume_frame(heap: &mut PolyHeap, mut frame: InterpFrame) -> Result<PolyV
                 match fn_val {
                     PolyValue::Closure(closure) => {
                         heap.feedback_for(&closure.proto).record_invocation();
-                        frame = InterpFrame::new(
+                        return Ok(StepControl::TailCallFrame(InterpFrame::new(
                             Arc::clone(&closure.proto),
                             closure.upvalues.clone(),
                             &args,
-                        );
+                        )));
                     }
                     PolyValue::Builtin(name) => {
+                        match call_femacs_sdk_builtin(heap, &name, &args) {
+                            Ok(Some(res)) => {
+                                return Ok(StepControl::Return(res));
+                            }
+                            Ok(None) => {}
+                            Err(err) => {
+                                return Ok(StepControl::Throw(PolyValue::Str(PolyString::flat(err))));
+                            }
+                        }
                         let bridge_opt = heap
                             .platform_bridge
                             .clone()
@@ -966,12 +1265,7 @@ pub fn resume_frame(heap: &mut PolyHeap, mut frame: InterpFrame) -> Result<PolyV
                         } else {
                             js_builtins::call_builtin(heap, &name, &args)?
                         };
-                        if let Some((mut caller, dst)) = call_stack.pop() {
-                            set_reg(&mut caller.regs, dst, res);
-                            frame = caller;
-                        } else {
-                            return Ok(res);
-                        }
+                        return Ok(StepControl::Return(res));
                     }
                     other => {
                         return Err(format!("TypeError: {} is not a function", other.to_display_string()));
@@ -999,9 +1293,25 @@ pub fn resume_frame(heap: &mut PolyHeap, mut frame: InterpFrame) -> Result<PolyV
                             closure.upvalues.clone(),
                             &args,
                         );
-                        call_stack.push((frame, dst));
-                        frame = next_frame;
-                        continue;
+                        return Ok(StepControl::CallFrame {
+                            callee: next_frame,
+                            dst,
+                        });
+                    }
+                    if let PolyValue::Builtin(bname) = prop {
+                        match call_femacs_sdk_builtin(heap, &bname, &args) {
+                            Ok(Some(res)) => {
+                                set_reg(&mut frame.regs, dst, res);
+                                return Ok(StepControl::Next);
+                            }
+                            Ok(None) => {}
+                            Err(err) => {
+                                return Ok(StepControl::Throw(PolyValue::Str(PolyString::flat(err))));
+                            }
+                        }
+                        let res = js_builtins::call_builtin(heap, &bname, &args)?;
+                        set_reg(&mut frame.regs, dst, res);
+                        return Ok(StepControl::Next);
                     }
                 }
                 let res = js_builtins::call_method(heap, &receiver, &name, &args)?;
@@ -1054,10 +1364,22 @@ pub fn resume_frame(heap: &mut PolyHeap, mut frame: InterpFrame) -> Result<PolyV
                             closure.upvalues.clone(),
                             &args,
                         );
-                        call_stack.push((frame, dst));
-                        frame = next_frame;
+                        return Ok(StepControl::CallFrame {
+                            callee: next_frame,
+                            dst,
+                        });
                     }
                     PolyValue::Builtin(name) => {
+                        match call_femacs_sdk_builtin(heap, &name, &args) {
+                            Ok(Some(res)) => {
+                                set_reg(&mut frame.regs, dst, res);
+                                return Ok(StepControl::Next);
+                            }
+                            Ok(None) => {}
+                            Err(err) => {
+                                return Ok(StepControl::Throw(PolyValue::Str(PolyString::flat(err))));
+                            }
+                        }
                         let bridge_opt = heap
                             .platform_bridge
                             .clone()
@@ -1077,12 +1399,7 @@ pub fn resume_frame(heap: &mut PolyHeap, mut frame: InterpFrame) -> Result<PolyV
             }
             Op::Return { src } => {
                 let val = get_reg(&frame.regs, src);
-                if let Some((mut caller, dst)) = call_stack.pop() {
-                    set_reg(&mut caller.regs, dst, val);
-                    frame = caller;
-                } else {
-                    return Ok(val);
-                }
+                return Ok(StepControl::Return(val));
             }
             Op::NewObject { dst } => {
                 let id = heap.alloc_object(None);
@@ -1116,7 +1433,7 @@ pub fn resume_frame(heap: &mut PolyHeap, mut frame: InterpFrame) -> Result<PolyV
                                 heap.feedback_for(&frame.proto)
                                     .record_ic(ic, shape, slot, true);
                                 set_reg(&mut frame.regs, dst, val);
-                                continue;
+                                return Ok(StepControl::Next);
                             }
                         }
                         if let Some(slot) = heap.shapes.lookup_slot(shape, &name) {
@@ -1186,9 +1503,11 @@ pub fn resume_frame(heap: &mut PolyHeap, mut frame: InterpFrame) -> Result<PolyV
                 let v = get_reg(&frame.regs, val);
                 match (&target, &k) {
                     (PolyValue::Array(id), PolyValue::Int(idx)) if *idx >= 0 => {
+                        let v_clone = v.clone();
                         if let Some(arr) = heap.arrays.get_mut(id) {
                             arr.set(*idx as usize, v);
                         }
+                        heap.record_write_barrier(*id, true, &v_clone);
                     }
                     (PolyValue::TypedArray(id), PolyValue::Int(idx)) if *idx >= 0 => {
                         js_builtins::typed_array_set(heap, *id, *idx as usize, v);
@@ -1458,9 +1777,7 @@ pub fn resume_frame(heap: &mut PolyHeap, mut frame: InterpFrame) -> Result<PolyV
                     },
                 );
                 set_reg(&mut frame.regs, dst, v.clone());
-                if call_stack.is_empty() {
-                    return Ok(v);
-                }
+                return Ok(StepControl::Return(v));
             }
             Op::YieldDelegate { dst, iterable } => {
                 let v = get_reg(&frame.regs, iterable);
@@ -1534,7 +1851,12 @@ pub fn resume_frame(heap: &mut PolyHeap, mut frame: InterpFrame) -> Result<PolyV
                 let name = const_str(&frame.proto, name_idx)?;
                 let args: Vec<PolyValue> = (0..argc).map(|i| get_reg(&frame.regs, arg_base + i)).collect();
                 let res = if let Some(bridge) = heap.vm_bridge.clone() {
-                    bridge.call_elisp(heap, &name, &args)?
+                    match bridge.call_elisp(heap, &name, &args) {
+                        Ok(v) => v,
+                        Err(err) => {
+                            return Ok(StepControl::Throw(PolyValue::Str(PolyString::flat(err))));
+                        }
+                    }
                 } else {
                     return Err(format!("vm bridge not attached for Elisp call `{name}`"));
                 };
@@ -1554,9 +1876,7 @@ pub fn resume_frame(heap: &mut PolyHeap, mut frame: InterpFrame) -> Result<PolyV
             }
             Op::Throw { src } => {
                 let err = get_reg(&frame.regs, src);
-                if !unwind_exception(&mut frame, &mut call_stack, err.clone()) {
-                    return Err(err.to_display_string());
-                }
+                return Ok(StepControl::Throw(err));
             }
             Op::Await { dst, src } => {
                 let v = get_reg(&frame.regs, src);
@@ -1567,10 +1887,7 @@ pub fn resume_frame(heap: &mut PolyHeap, mut frame: InterpFrame) -> Result<PolyV
                             Some(val) => val,
                             None => match heap.event_loop.promise_reason(pid) {
                                 Some(reason) => {
-                                    if !unwind_exception(&mut frame, &mut call_stack, reason.clone()) {
-                                        return Err(reason.to_display_string());
-                                    }
-                                    continue;
+                                    return Ok(StepControl::Throw(reason));
                                 }
                                 None => PolyValue::Promise(pid),
                             },
@@ -1586,7 +1903,60 @@ pub fn resume_frame(heap: &mut PolyHeap, mut frame: InterpFrame) -> Result<PolyV
             }
             Op::Nop => {}
         }
+    Ok(StepControl::Next)
+}
+
+/// Drain up to `max_steps` queued microtasks, executing attached JS/TS closure callbacks
+/// on the Tier 0 interpreter and settling chained `Promise` targets.
+pub fn drain_microtasks_exec(heap: &mut PolyHeap, max_steps: usize) -> usize {
+    let mut drained = 0usize;
+    while drained < max_steps {
+        let Some(task) = heap.event_loop.pop_microtask() else {
+            break;
+        };
+        drained += 1;
+        match task.callback {
+            Some(PolyValue::Closure(cl)) => {
+                let args: Vec<PolyValue> = if task.is_finally {
+                    Vec::new()
+                } else {
+                    vec![task.payload.clone()]
+                };
+                let frame = InterpFrame::new(Arc::clone(&cl.proto), cl.upvalues.clone(), &args);
+                match resume_frame(heap, frame) {
+                    Ok(val) => {
+                        if let Some(target_id) = task.target_promise {
+                            if task.is_finally {
+                                if task.is_reject {
+                                    heap.event_loop.reject_promise(target_id, task.payload);
+                                } else {
+                                    heap.event_loop.resolve_promise(target_id, task.payload);
+                                }
+                            } else {
+                                heap.event_loop.resolve_promise(target_id, val);
+                            }
+                        }
+                    }
+                    Err(msg) => {
+                        if let Some(target_id) = task.target_promise {
+                            heap.event_loop
+                                .reject_promise(target_id, PolyValue::Str(PolyString::flat(msg)));
+                        }
+                    }
+                }
+            }
+            _ => {
+                if let Some(target_id) = task.target_promise {
+                    if task.is_reject {
+                        heap.event_loop.reject_promise(target_id, task.payload);
+                    } else {
+                        heap.event_loop.resolve_promise(target_id, task.payload);
+                    }
+                }
+            }
+        }
     }
+    drained
 }
 
 fn unwind_exception(
@@ -1620,6 +1990,52 @@ fn set_reg(regs: &mut Vec<PolyValue>, idx: u16, val: PolyValue) {
         regs.resize(i + 1, PolyValue::Nil);
     }
     regs[i] = val;
+}
+
+fn call_femacs_sdk_builtin(
+    heap: &mut PolyHeap,
+    name: &str,
+    args: &[PolyValue],
+) -> Result<Option<PolyValue>, String> {
+    if !name.starts_with("femacs.") {
+        return Ok(None);
+    }
+    if name == "femacs.version" {
+        return Ok(Some(PolyValue::Str(PolyString::flat(
+            super::femacs_sdk::sdk_version(),
+        ))));
+    }
+    let Some(bridge) = heap.vm_bridge.clone() else {
+        return Err(format!("vm bridge not attached for SDK call `{name}`"));
+    };
+    let res = match name {
+        "femacs.evalElisp" => {
+            let code = args.first().map(|v| v.to_display_string()).unwrap_or_default();
+            bridge.eval_elisp(heap, &code)?
+        }
+        "femacs.callElisp" => {
+            let fn_name = args.first().map(|v| v.to_display_string()).unwrap_or_default();
+            bridge.call_elisp(heap, &fn_name, args.get(1..).unwrap_or(&[]))?
+        }
+        "femacs.buffer.insert" => bridge.call_elisp(heap, "insert", args)?,
+        "femacs.buffer.text" => bridge.call_elisp(heap, "buffer-string", &[])?,
+        "femacs.buffer.point" => bridge.call_elisp(heap, "point", &[])?,
+        "femacs.buffer.pointMin" => bridge.call_elisp(heap, "point-min", &[])?,
+        "femacs.buffer.pointMax" => bridge.call_elisp(heap, "point-max", &[])?,
+        "femacs.buffer.gotoChar" => bridge.call_elisp(heap, "goto-char", args)?,
+        "femacs.buffer.erase" => bridge.call_elisp(heap, "erase-buffer", &[])?,
+        "femacs.buffer.name" => bridge.call_elisp(heap, "buffer-name", &[])?,
+        "femacs.buffer.create" => bridge.call_elisp(heap, "get-buffer-create", args)?,
+        "femacs.buffer.switchTo" => bridge.call_elisp(heap, "set-buffer", args)?,
+        "femacs.markers.create" => bridge.call_elisp(heap, "point-marker", &[])?,
+        "femacs.overlays.create" => bridge.call_elisp(heap, "make-overlay", args)?,
+        "femacs.commands.register" | "femacs.command.register" => {
+            bridge.call_elisp(heap, "__poly_register_command__", args)?
+        }
+        "femacs.hooks.add" => bridge.call_elisp(heap, "__poly_add_hook__", args)?,
+        other => bridge.call_elisp(heap, other, args)?,
+    };
+    Ok(Some(res))
 }
 
 fn const_str(proto: &BytecodeProto, idx: u16) -> Result<String, String> {

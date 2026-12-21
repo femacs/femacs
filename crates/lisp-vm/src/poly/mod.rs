@@ -100,6 +100,16 @@ pub struct PolyArenaEntry {
     pub value: PolyValue,
 }
 
+/// Cached `.elc` transpilation validated against live closure bytecode & constant slots.
+#[derive(Clone, Debug)]
+pub struct ElcCacheEntry {
+    pub epoch: u64,
+    pub min_args: u16,
+    pub code: Vec<u8>,
+    pub consts: Vec<i64>,
+    pub proto: Option<Arc<BytecodeProto>>,
+}
+
 /// Per-isolate state owned exclusively by `IsolateContext.poly` (or thread-local fallback
 /// when standalone Rust tests run without booting the ported VM isolate).
 pub struct IsolatePolyState {
@@ -111,7 +121,7 @@ pub struct IsolatePolyState {
     pub maglev: maglev::lower_cranelift::MaglevCache,
     pub engine_mode: EngineMode,
     pub stats: EngineStats,
-    pub elc_proto_cache: HashMap<usize, (u64, Option<Arc<BytecodeProto>>)>,
+    pub elc_proto_cache: HashMap<usize, ElcCacheEntry>,
 }
 
 impl Default for IsolatePolyState {
@@ -645,12 +655,52 @@ pub unsafe fn try_exec_elc_closure(
         }
     }
 
+    // Snapshot live bytecode bytes and bounded fixnum constants so in-place `aset`
+    // mutations to either `CLOSURE_CODE` or `CLOSURE_CONSTANTS` (and post-GC ABA
+    // address reuse) never hit a stale cached `BytecodeProto`.
+    const MAX_STRICT_CONSTS: usize = 64;
+    // SAFETY: `bs_obj` is verified unibyte string and `vec_obj` is verified vector.
+    let (live_code, consts_buf, vlen) = unsafe {
+        let code = core::slice::from_raw_parts(
+            SDATA(bs_obj) as *const u8,
+            SBYTES(bs_obj).max(0) as usize,
+        );
+        let vlen = ASIZE(vec_obj).max(0) as usize;
+        if vlen > MAX_STRICT_CONSTS {
+            return None;
+        }
+        let mut buf = [0i64; MAX_STRICT_CONSTS];
+        for ci in 0..vlen {
+            let cv = AREF(vec_obj, ci as isize);
+            if FIXNUMP(cv) {
+                let v = XFIXNUM(cv) as i64;
+                if (-MAX_STRICT_INT..=MAX_STRICT_INT).contains(&v) {
+                    buf[ci] = v;
+                } else {
+                    return None;
+                }
+            } else {
+                return None;
+            }
+        }
+        (code, buf, vlen)
+    };
+    let live_consts = &consts_buf[..vlen];
+
     let fun_key = fun as usize;
+    let arity = min_args as u16;
     let result = with_poly_state(|s| {
-        let cached = s
-            .elc_proto_cache
-            .get(&fun_key)
-            .and_then(|(ep, opt)| if *ep == bytestr_epoch { Some(opt.clone()) } else { None });
+        let cached = s.elc_proto_cache.get(&fun_key).and_then(|entry| {
+            if entry.epoch == bytestr_epoch
+                && entry.min_args == arity
+                && entry.code.as_slice() == live_code
+                && entry.consts.as_slice() == live_consts
+            {
+                Some(entry.proto.clone())
+            } else {
+                None
+            }
+        });
         let proto_opt = match cached {
             Some(opt) => opt,
             None => {
@@ -658,49 +708,29 @@ pub unsafe fn try_exec_elc_closure(
                     s.stats.elc_watchpoint_invalidations =
                         s.stats.elc_watchpoint_invalidations.saturating_add(1);
                 }
-                // SAFETY: `bs_obj` is verified unibyte string and `vec_obj` is verified vector.
-                let compiled = unsafe {
-                    let code = core::slice::from_raw_parts(
-                        SDATA(bs_obj) as *const u8,
-                        SBYTES(bs_obj).max(0) as usize,
-                    );
-                    let vlen = ASIZE(vec_obj).max(0) as usize;
-                    let mut consts = Vec::with_capacity(vlen);
-                    let mut pure = true;
-                    for ci in 0..vlen {
-                        let cv = AREF(vec_obj, ci as isize);
-                        if FIXNUMP(cv) {
-                            let v = XFIXNUM(cv) as i64;
-                            if (-MAX_STRICT_INT..=MAX_STRICT_INT).contains(&v) {
-                                consts.push(Constant::Int(v));
-                            } else {
-                                pure = false;
-                                break;
-                            }
-                        } else {
-                            pure = false;
-                            break;
-                        }
-                    }
-                    if pure {
-                        let id = s.heap.alloc_id();
-                        elc_transpile::transpile_elc_strict(
-                            id,
-                            "<elc-closure>",
-                            min_args as u16,
-                            code,
-                            &consts,
-                        )
-                        .map(Arc::new)
-                    } else {
-                        None
-                    }
-                };
+                let consts: Vec<Constant> = live_consts.iter().copied().map(Constant::Int).collect();
+                let id = s.heap.alloc_id();
+                let compiled = elc_transpile::transpile_elc_strict(
+                    id,
+                    "<elc-closure>",
+                    arity,
+                    live_code,
+                    &consts,
+                )
+                .map(Arc::new);
                 if compiled.is_some() {
                     s.stats.elc_poly_compiles = s.stats.elc_poly_compiles.saturating_add(1);
                 }
-                s.elc_proto_cache
-                    .insert(fun_key, (bytestr_epoch, compiled.clone()));
+                s.elc_proto_cache.insert(
+                    fun_key,
+                    ElcCacheEntry {
+                        epoch: bytestr_epoch,
+                        min_args: arity,
+                        code: live_code.to_vec(),
+                        consts: live_consts.to_vec(),
+                        proto: compiled.clone(),
+                    },
+                );
                 compiled
             }
         };

@@ -68,7 +68,7 @@
     (when (or (equal abs-out emacs-ref) (file-in-directory-p abs-out emacs-ref))
       (gen-macos-runtime--die "reference source is read-only"))
     (std-fs-mkdir-p abs-out)
-    (let* ((rows (gen-macos-runtime--read-tsv (std-path-join (list abs-repo "docs" "baseline" "globals" "symbols.tsv"))))
+    (let* ((rows (gen-macos-runtime--read-tsv (std-path-join (list abs-repo "build-support" "baseline" "globals" "symbols.tsv"))))
            (meta (std-json-parse (std-fs-read-string (std-path-join (list abs-repo "build-support" "macos" "cocoa" "symbols.json")))))
            (extra (gethash "extra_symbols" meta))
            (overrides (gethash "target_name_overrides" meta))

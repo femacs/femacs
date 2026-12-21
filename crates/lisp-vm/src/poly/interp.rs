@@ -132,7 +132,29 @@ impl PolyValue {
             Self::Bool(false) | Self::Imm(ImmKind::JsFalse, _) | Self::Imm(ImmKind::JsNull, _) => {
                 0.0
             }
-            Self::Str(s) => s.to_owned_string().trim().parse::<f64>().unwrap_or(f64::NAN),
+            Self::Str(s) => {
+                let raw = s.to_owned_string();
+                let t = raw.trim();
+                if t.is_empty() {
+                    return 0.0;
+                }
+                if t == "Infinity" || t == "+Infinity" {
+                    return f64::INFINITY;
+                }
+                if t == "-Infinity" {
+                    return f64::NEG_INFINITY;
+                }
+                if let Some(hex) = t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")) {
+                    return i64::from_str_radix(hex, 16).map(|n| n as f64).unwrap_or(f64::NAN);
+                }
+                if let Some(bin) = t.strip_prefix("0b").or_else(|| t.strip_prefix("0B")) {
+                    return i64::from_str_radix(bin, 2).map(|n| n as f64).unwrap_or(f64::NAN);
+                }
+                if let Some(oct) = t.strip_prefix("0o").or_else(|| t.strip_prefix("0O")) {
+                    return i64::from_str_radix(oct, 8).map(|n| n as f64).unwrap_or(f64::NAN);
+                }
+                t.parse::<f64>().unwrap_or(f64::NAN)
+            }
             _ => f64::NAN,
         }
     }
@@ -195,7 +217,9 @@ impl PolyValue {
     /// JavaScript strict equality (`===`).
     pub fn strict_eq(&self, other: &Self) -> bool {
         match (self, other) {
-            (Self::Nil, Self::Nil) => true,
+            (Self::Nil, Self::Nil)
+            | (Self::Nil, Self::Imm(ImmKind::JsUndefined, _))
+            | (Self::Imm(ImmKind::JsUndefined, _), Self::Nil) => true,
             (Self::Imm(a, pa), Self::Imm(b, pb)) => a == b && pa == pb,
             (Self::Bool(a), Self::Bool(b)) => a == b,
             (Self::Bool(a), Self::Imm(ImmKind::JsTrue, _))
@@ -331,11 +355,26 @@ pub struct InterpFrame {
     pub pc: usize,
     pub regs: Vec<PolyValue>,
     pub upvalues: Vec<PolyValue>,
+    pub this_val: PolyValue,
     pub handlers: Vec<(usize, u16)>,
 }
 
 impl InterpFrame {
     pub fn new(proto: Arc<BytecodeProto>, upvalues: Vec<PolyValue>, args: &[PolyValue]) -> Self {
+        Self::with_this(
+            proto,
+            upvalues,
+            args,
+            PolyValue::Imm(ImmKind::JsUndefined, 0),
+        )
+    }
+
+    pub fn with_this(
+        proto: Arc<BytecodeProto>,
+        upvalues: Vec<PolyValue>,
+        args: &[PolyValue],
+        this_val: PolyValue,
+    ) -> Self {
         let count = (proto.register_count as usize).max(args.len()).max(1);
         let mut regs = vec![PolyValue::Nil; count];
         for (i, arg) in args.iter().enumerate() {
@@ -348,6 +387,7 @@ impl InterpFrame {
             pc: 0,
             regs,
             upvalues,
+            this_val,
             handlers: Vec::new(),
         }
     }
@@ -387,6 +427,9 @@ pub struct PolyHeap {
     pub gc_minor_threshold: usize,
     pub sdk_callbacks: HashMap<u64, PolyValue>,
     pub next_callback_id: u64,
+    pub fn_props: HashMap<u64, u64>,
+    pub builtin_props: HashMap<String, u64>,
+    pub array_props: HashMap<(u64, String), PolyValue>,
     next_id: u64,
     next_cell_id: u32,
 }
@@ -407,10 +450,46 @@ impl std::fmt::Debug for PolyHeap {
 
 impl PolyHeap {
     pub fn new() -> Self {
+        let mut globals = HashMap::new();
+        globals.insert("undefined".to_string(), PolyValue::Imm(ImmKind::JsUndefined, 0));
+        globals.insert("NaN".to_string(), PolyValue::Float(f64::NAN));
+        globals.insert("Infinity".to_string(), PolyValue::Float(f64::INFINITY));
+        for bname in [
+            "Object",
+            "Array",
+            "String",
+            "Number",
+            "Boolean",
+            "Function",
+            "Math",
+            "JSON",
+            "RegExp",
+            "Promise",
+            "Map",
+            "Set",
+            "ArrayBuffer",
+            "Uint8Array",
+            "Int32Array",
+            "Float64Array",
+            "Symbol",
+            "Error",
+            "TypeError",
+            "ReferenceError",
+            "RangeError",
+            "SyntaxError",
+            "URIError",
+            "EvalError",
+            "parseInt",
+            "parseFloat",
+            "isNaN",
+            "isFinite",
+        ] {
+            globals.insert(bname.to_string(), PolyValue::Builtin(bname.to_string()));
+        }
         Self {
             shapes: ShapeTable::new(),
             watchpoints: WatchpointRegistry::new(),
-            globals: HashMap::new(),
+            globals,
             global_wps: HashMap::new(),
             objects: HashMap::new(),
             arrays: HashMap::new(),
@@ -436,6 +515,9 @@ impl PolyHeap {
             gc_minor_threshold: 256,
             sdk_callbacks: HashMap::new(),
             next_callback_id: 1,
+            fn_props: HashMap::new(),
+            builtin_props: HashMap::new(),
+            array_props: HashMap::new(),
             next_id: 1,
             next_cell_id: 1,
         }
@@ -523,6 +605,13 @@ impl PolyHeap {
         work.extend(self.module_exports.values().cloned());
         work.extend(self.cells.values().cloned());
         work.extend(self.sdk_callbacks.values().cloned());
+        for &oid in self.fn_props.values() {
+            work.push(PolyValue::Object(oid));
+        }
+        for &oid in self.builtin_props.values() {
+            work.push(PolyValue::Object(oid));
+        }
+        work.extend(self.array_props.values().cloned());
         for (g, s) in self.accessors.values() {
             if let Some(v) = g {
                 work.push(v.clone());
@@ -719,8 +808,44 @@ impl PolyHeap {
             .or_insert_with(|| FeedbackVector::new(proto.id, proto.ic_slot_count as usize))
     }
 
+    pub fn ensure_fn_props(&mut self, closure: &PolyClosure) -> u64 {
+        let fid = closure.proto.id;
+        if let Some(&oid) = self.fn_props.get(&fid) {
+            return oid;
+        }
+        let oid = self.alloc_object(None);
+        let proto_obj = self.alloc_object(None);
+        self.fn_props.insert(fid, oid);
+        let _ = self.set_prop(&PolyValue::Object(proto_obj), "constructor", PolyValue::Closure(Arc::new(closure.clone())));
+        let _ = self.set_prop(&PolyValue::Object(oid), "prototype", PolyValue::Object(proto_obj));
+        let _ = self.set_prop(&PolyValue::Object(oid), "name", PolyValue::Str(PolyString::flat(closure.proto.name.as_str())));
+        let _ = self.set_prop(&PolyValue::Object(oid), "length", PolyValue::Int(closure.proto.param_count as i64));
+        oid
+    }
+
+    pub fn ensure_builtin_props(&mut self, bname: &str) -> u64 {
+        if let Some(&oid) = self.builtin_props.get(bname) {
+            return oid;
+        }
+        let oid = self.alloc_object(None);
+        let proto_obj = self.alloc_object(None);
+        self.builtin_props.insert(bname.to_string(), oid);
+        let _ = self.set_prop(&PolyValue::Object(proto_obj), "constructor", PolyValue::Builtin(bname.to_string()));
+        let _ = self.set_prop(&PolyValue::Object(oid), "prototype", PolyValue::Object(proto_obj));
+        let _ = self.set_prop(&PolyValue::Object(oid), "name", PolyValue::Str(PolyString::flat(bname)));
+        oid
+    }
+
     pub fn get_prop(&mut self, obj: &PolyValue, name: &str) -> PolyValue {
         match obj {
+            PolyValue::Closure(cl) => {
+                let oid = self.ensure_fn_props(cl);
+                self.get_prop(&PolyValue::Object(oid), name)
+            }
+            PolyValue::Builtin(bname) => {
+                let oid = self.ensure_builtin_props(bname);
+                self.get_prop(&PolyValue::Object(oid), name)
+            }
             PolyValue::Object(id) => {
                 let mut cur_id = Some(*id);
                 let mut depth = 0usize;
@@ -748,10 +873,30 @@ impl PolyHeap {
                 if name == "length" {
                     let len = self.arrays.get(id).map_or(0, |a| a.len()) as i64;
                     PolyValue::Int(len)
+                } else if let Some(v) = self.array_props.get(&(*id, name.to_string())) {
+                    v.clone()
                 } else {
                     PolyValue::Nil
                 }
             }
+            PolyValue::RegExp(id) => match name {
+                "lastIndex" => PolyValue::Int(
+                    self.regexps.get(id).map_or(0, |r| r.last_index as i64),
+                ),
+                "source" => self
+                    .regexps
+                    .get(id)
+                    .map_or(PolyValue::Nil, |r| PolyValue::Str(PolyString::flat(r.pattern.as_str()))),
+                "flags" => self
+                    .regexps
+                    .get(id)
+                    .map_or(PolyValue::Nil, |r| PolyValue::Str(PolyString::flat(r.flags.as_str()))),
+                "global" => PolyValue::Bool(self.regexps.get(id).is_some_and(|r| r.global)),
+                "ignoreCase" => PolyValue::Bool(self.regexps.get(id).is_some_and(|r| r.ignore_case)),
+                "multiline" => PolyValue::Bool(self.regexps.get(id).is_some_and(|r| r.multiline)),
+                "sticky" => PolyValue::Bool(self.regexps.get(id).is_some_and(|r| r.sticky)),
+                _ => PolyValue::Nil,
+            },
             PolyValue::Str(s) => {
                 if name == "length" {
                     PolyValue::Int(s.to_owned_string().chars().count() as i64)
@@ -789,6 +934,14 @@ impl PolyHeap {
         value: PolyValue,
     ) -> Result<(ShapeId, u32), String> {
         match obj {
+            PolyValue::Closure(cl) => {
+                let oid = self.ensure_fn_props(cl);
+                self.set_prop(&PolyValue::Object(oid), name, value)
+            }
+            PolyValue::Builtin(bname) => {
+                let oid = self.ensure_builtin_props(bname);
+                self.set_prop(&PolyValue::Object(oid), name, value)
+            }
             PolyValue::Object(id) => {
                 let value_clone = value.clone();
                 let (shape_id, slot) = {
@@ -803,6 +956,29 @@ impl PolyHeap {
                 };
                 self.record_write_barrier(*id, false, &value_clone);
                 Ok((shape_id, slot))
+            }
+            PolyValue::Array(id) => {
+                if name == "length" {
+                    if let Some(arr) = self.arrays.get_mut(id) {
+                        let new_len = value.to_f64().max(0.0) as usize;
+                        if new_len < 1_000_000 {
+                            while arr.len() > new_len {
+                                let _ = arr.pop();
+                            }
+                        }
+                    }
+                } else {
+                    self.array_props.insert((*id, name.to_string()), value);
+                }
+                Ok((ShapeId::EMPTY, 0))
+            }
+            PolyValue::RegExp(id) => {
+                if name == "lastIndex" {
+                    if let Some(re) = self.regexps.get_mut(id) {
+                        re.last_index = value.to_f64().max(0.0) as usize;
+                    }
+                }
+                Ok((ShapeId::EMPTY, 0))
             }
             _ => Err(format!("cannot set property `{name}` on non-object")),
         }
@@ -856,6 +1032,15 @@ pub fn resume_frame(heap: &mut PolyHeap, mut frame: InterpFrame) -> Result<PolyV
             StepControl::Next => {}
             StepControl::Jump(target) => frame.pc = target,
             StepControl::CallFrame { callee, dst } => {
+                if call_stack.len() >= 256 {
+                    let err = PolyValue::Str(PolyString::flat(
+                        "RangeError: Maximum call stack size exceeded",
+                    ));
+                    if !unwind_exception(&mut frame, &mut call_stack, err.clone()) {
+                        return Err(err.to_display_string());
+                    }
+                    continue;
+                }
                 call_stack.push((frame, dst));
                 frame = callee;
             }
@@ -872,7 +1057,7 @@ pub fn resume_frame(heap: &mut PolyHeap, mut frame: InterpFrame) -> Result<PolyV
             }
             StepControl::Throw(err) => {
                 if !unwind_exception(&mut frame, &mut call_stack, err.clone()) {
-                    return Err(err.to_display_string());
+                    return Err(format_thrown_error(heap, &err));
                 }
             }
         }
@@ -1021,7 +1206,11 @@ pub(crate) fn step_one_op(
             Op::Neg { dst, src } => {
                 let v = get_reg(&frame.regs, src);
                 let out = match v {
-                    PolyValue::Int(n) => PolyValue::Int(n.wrapping_neg()),
+                    PolyValue::Int(0) => PolyValue::Float(-0.0),
+                    PolyValue::Int(n) => match n.checked_neg() {
+                        Some(neg) => PolyValue::Int(neg),
+                        None => PolyValue::Float(-(n as f64)),
+                    },
                     other => PolyValue::Float(-other.to_f64()),
                 };
                 set_reg(&mut frame.regs, dst, out);
@@ -1285,13 +1474,182 @@ pub(crate) fn step_one_op(
                 let args: Vec<PolyValue> = (0..argc)
                     .map(|i| get_reg(&frame.regs, arg_base + i))
                     .collect();
-                if let PolyValue::Object(_) = &receiver {
+                if matches!(&receiver, PolyValue::Closure(_) | PolyValue::Builtin(_))
+                    && name == "bind"
+                {
+                    // Return the callable directly for simple bind() calls on builtins/closures.
+                    set_reg(&mut frame.regs, dst, receiver);
+                    return Ok(StepControl::Next);
+                }
+                if name == "hasOwnProperty" {
+                    let key = args.first().map_or_else(String::new, |v| v.to_display_string());
+                    let has = match &receiver {
+                        PolyValue::Object(oid) => heap
+                            .objects
+                            .get(oid)
+                            .is_some_and(|o| o.get(&heap.shapes, &key).is_some()),
+                        PolyValue::Array(aid) => {
+                            if key == "length" {
+                                true
+                            } else if let Ok(idx) = key.parse::<usize>() {
+                                heap.arrays.get(aid).is_some_and(|a| idx < a.len())
+                            } else {
+                                heap.array_props.contains_key(&(*aid, key))
+                            }
+                        }
+                        PolyValue::Closure(_) | PolyValue::Builtin(_) => {
+                            !matches!(heap.get_prop(&receiver, &key), PolyValue::Nil)
+                        }
+                        _ => false,
+                    };
+                    set_reg(&mut frame.regs, dst, PolyValue::Bool(has));
+                    return Ok(StepControl::Next);
+                }
+                if name == "isPrototypeOf" {
+                    let ok = match (&receiver, args.first()) {
+                        (PolyValue::Object(proto_id), Some(PolyValue::Object(start_oid))) => {
+                            let mut oid = *start_oid;
+                            let mut found = false;
+                            for _ in 0..32 {
+                                let next = heap.objects.get(&oid).and_then(|o| o.proto_id);
+                                if next == Some(*proto_id) {
+                                    found = true;
+                                    break;
+                                }
+                                match next {
+                                    Some(n) => oid = n,
+                                    None => break,
+                                }
+                            }
+                            found
+                        }
+                        _ => false,
+                    };
+                    set_reg(&mut frame.regs, dst, PolyValue::Bool(ok));
+                    return Ok(StepControl::Next);
+                }
+                if name == "valueOf" {
+                    set_reg(&mut frame.regs, dst, receiver);
+                    return Ok(StepControl::Next);
+                }
+                if name == "toString" && matches!(&receiver, PolyValue::Int(_) | PolyValue::Float(_) | PolyValue::Bool(_) | PolyValue::Symbol(_)) {
+                    let s = match (&receiver, args.first()) {
+                        (PolyValue::Int(n), Some(PolyValue::Int(radix))) if (2..=36).contains(radix) => {
+                            format_int_radix(*n, *radix as u32)
+                        }
+                        _ => receiver.to_display_string(),
+                    };
+                    set_reg(&mut frame.regs, dst, PolyValue::Str(PolyString::flat(s)));
+                    return Ok(StepControl::Next);
+                }
+                if name == "toFixed" || name == "toExponential" || name == "toPrecision" {
+                    let f = receiver.to_f64();
+                    let digits = args.first().map_or(0, |v| v.to_f64().clamp(0.0, 20.0) as usize);
+                    let s = if name == "toFixed" {
+                        format!("{f:.digits$}")
+                    } else if name == "toExponential" {
+                        format!("{f:.digits$e}")
+                    } else {
+                        format!("{f:.digits$}")
+                    };
+                    set_reg(&mut frame.regs, dst, PolyValue::Str(PolyString::flat(s)));
+                    return Ok(StepControl::Next);
+                }
+                if matches!(&receiver, PolyValue::Array(_))
+                    && matches!(name.as_str(), "forEach" | "map" | "filter" | "every" | "some")
+                {
+                    if let (PolyValue::Array(aid), Some(PolyValue::Closure(cb))) = (&receiver, args.first().cloned()) {
+                        let items = heap.arrays.get(aid).map(|a| a.to_vec()).unwrap_or_default();
+                        let mut out_items = Vec::new();
+                        let mut flag = name == "every";
+                        for (idx, item) in items.iter().enumerate() {
+                            let cframe = InterpFrame::with_this(
+                                Arc::clone(&cb.proto),
+                                cb.upvalues.clone(),
+                                &[item.clone(), PolyValue::Int(idx as i64), receiver.clone()],
+                                args.get(1).cloned().unwrap_or(PolyValue::Imm(ImmKind::JsUndefined, 0)),
+                            );
+                            let res = resume_frame(heap, cframe)?;
+                            match name.as_str() {
+                                "forEach" => {}
+                                "map" => out_items.push(res),
+                                "filter" => {
+                                    if res.is_truthy() {
+                                        out_items.push(item.clone());
+                                    }
+                                }
+                                "every" => {
+                                    if !res.is_truthy() {
+                                        flag = false;
+                                        break;
+                                    }
+                                }
+                                "some" => {
+                                    if res.is_truthy() {
+                                        flag = true;
+                                        break;
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                        let ret = match name.as_str() {
+                            "forEach" => PolyValue::Imm(ImmKind::JsUndefined, 0),
+                            "map" | "filter" => PolyValue::Array(heap.alloc_array(out_items)),
+                            _ => PolyValue::Bool(flag),
+                        };
+                        set_reg(&mut frame.regs, dst, ret);
+                        return Ok(StepControl::Next);
+                    }
+                }
+                if matches!(&receiver, PolyValue::Closure(_) | PolyValue::Builtin(_))
+                    && (name == "call" || name == "apply")
+                {
+                    let this_arg = args
+                        .first()
+                        .cloned()
+                        .unwrap_or(PolyValue::Imm(ImmKind::JsUndefined, 0));
+                    let call_args: Vec<PolyValue> = if name == "call" {
+                        args.iter().skip(1).cloned().collect()
+                    } else {
+                        match args.get(1) {
+                            Some(PolyValue::Array(aid)) => heap
+                                .arrays
+                                .get(aid)
+                                .map(|a| a.to_vec())
+                                .unwrap_or_default(),
+                            _ => Vec::new(),
+                        }
+                    };
+                    match receiver {
+                        PolyValue::Closure(closure) => {
+                            let next_frame = InterpFrame::with_this(
+                                Arc::clone(&closure.proto),
+                                closure.upvalues.clone(),
+                                &call_args,
+                                this_arg,
+                            );
+                            return Ok(StepControl::CallFrame {
+                                callee: next_frame,
+                                dst,
+                            });
+                        }
+                        PolyValue::Builtin(bname) => {
+                            let res = js_builtins::call_builtin(heap, &bname, &call_args)?;
+                            set_reg(&mut frame.regs, dst, res);
+                            return Ok(StepControl::Next);
+                        }
+                        _ => unreachable!(),
+                    }
+                }
+                if matches!(&receiver, PolyValue::Object(_) | PolyValue::Closure(_) | PolyValue::Builtin(_)) {
                     let prop = heap.get_prop(&receiver, &name);
                     if let PolyValue::Closure(closure) = prop {
-                        let next_frame = InterpFrame::new(
+                        let next_frame = InterpFrame::with_this(
                             Arc::clone(&closure.proto),
                             closure.upvalues.clone(),
                             &args,
+                            receiver,
                         );
                         return Ok(StepControl::CallFrame {
                             callee: next_frame,
@@ -1331,12 +1689,25 @@ pub(crate) fn step_one_op(
                 let res = match ctor_val {
                     PolyValue::Builtin(name) => js_builtins::construct_builtin(heap, &name, &args)?,
                     PolyValue::Closure(closure) => {
-                        let obj_id = heap.alloc_object(None);
-                        let mut cargs = Vec::with_capacity(args.len() + 1);
-                        cargs.push(PolyValue::Object(obj_id));
-                        cargs.extend(args);
-                        let _ = execute_proto(heap, Arc::clone(&closure.proto), &cargs)?;
-                        PolyValue::Object(obj_id)
+                        let fn_oid = heap.ensure_fn_props(&closure);
+                        let proto_id = match heap.get_prop(&PolyValue::Object(fn_oid), "prototype") {
+                            PolyValue::Object(pid) => Some(pid),
+                            _ => None,
+                        };
+                        let obj_id = heap.alloc_object(proto_id);
+                        let inst = PolyValue::Object(obj_id);
+                        let cframe = InterpFrame::with_this(
+                            Arc::clone(&closure.proto),
+                            closure.upvalues.clone(),
+                            &args,
+                            inst.clone(),
+                        );
+                        match resume_frame(heap, cframe)? {
+                            ret @ (PolyValue::Object(_)
+                            | PolyValue::Array(_)
+                            | PolyValue::Closure(_)) => ret,
+                            _ => inst,
+                        }
                     }
                     _ => PolyValue::Object(heap.alloc_object(None)),
                 };
@@ -1482,6 +1853,7 @@ pub(crate) fn step_one_op(
                         .arrays
                         .get(id)
                         .and_then(|a| a.get(*idx as usize))
+                        .or_else(|| heap.array_props.get(&(*id, idx.to_string())).cloned())
                         .unwrap_or(PolyValue::Nil),
                     (PolyValue::PVec(v), PolyValue::Int(idx)) if *idx >= 0 => {
                         v.get(*idx as usize).cloned().unwrap_or(PolyValue::Nil)
@@ -1503,11 +1875,15 @@ pub(crate) fn step_one_op(
                 let v = get_reg(&frame.regs, val);
                 match (&target, &k) {
                     (PolyValue::Array(id), PolyValue::Int(idx)) if *idx >= 0 => {
-                        let v_clone = v.clone();
-                        if let Some(arr) = heap.arrays.get_mut(id) {
-                            arr.set(*idx as usize, v);
+                        if (*idx as usize) >= 1_000_000 {
+                            heap.array_props.insert((*id, idx.to_string()), v);
+                        } else {
+                            let v_clone = v.clone();
+                            if let Some(arr) = heap.arrays.get_mut(id) {
+                                arr.set(*idx as usize, v);
+                            }
+                            heap.record_write_barrier(*id, true, &v_clone);
                         }
-                        heap.record_write_barrier(*id, true, &v_clone);
                     }
                     (PolyValue::TypedArray(id), PolyValue::Int(idx)) if *idx >= 0 => {
                         js_builtins::typed_array_set(heap, *id, *idx as usize, v);
@@ -1596,7 +1972,7 @@ pub(crate) fn step_one_op(
                 }
             }
             Op::LoadThis { dst } => {
-                let this_val = heap.get_global("__this__");
+                let this_val = frame.this_val.clone();
                 set_reg(&mut frame.regs, dst, this_val);
             }
             Op::LoadNewTarget { dst } => {
@@ -1648,8 +2024,8 @@ pub(crate) fn step_one_op(
                 let target = get_reg(&frame.regs, obj);
                 let ctor_v = get_reg(&frame.regs, ctor);
                 let ok = match (&target, &ctor_v) {
-                    (PolyValue::Object(oid), PolyValue::Object(cid)) => {
-                        let proto_target = heap.get_prop(&PolyValue::Object(*cid), "prototype");
+                    (PolyValue::Object(oid), PolyValue::Object(_) | PolyValue::Closure(_) | PolyValue::Builtin(_)) => {
+                        let proto_target = heap.get_prop(&ctor_v, "prototype");
                         let mut cur = Some(*oid);
                         let mut found = false;
                         for _ in 0..32 {
@@ -2045,4 +2421,44 @@ fn const_str(proto: &BytecodeProto, idx: u16) -> Result<String, String> {
         }
         _ => Err(format!("constant #{idx} is not a string/symbol")),
     }
+}
+
+fn format_thrown_error(heap: &mut PolyHeap, err: &PolyValue) -> String {
+    if let PolyValue::Object(_) = err {
+        let name = heap.get_prop(err, "name");
+        let msg = heap.get_prop(err, "message");
+        let name_s = if matches!(name, PolyValue::Nil | PolyValue::Imm(ImmKind::JsUndefined, _)) {
+            "Error".to_string()
+        } else {
+            name.to_display_string()
+        };
+        let msg_s = if matches!(msg, PolyValue::Nil | PolyValue::Imm(ImmKind::JsUndefined, _)) {
+            String::new()
+        } else {
+            msg.to_display_string()
+        };
+        if !msg_s.is_empty() {
+            return format!("{name_s}: {msg_s}");
+        }
+        return name_s;
+    }
+    err.to_display_string()
+}
+
+fn format_int_radix(mut n: i64, radix: u32) -> String {
+    if n == 0 {
+        return "0".to_string();
+    }
+    let neg = n < 0;
+    let mut u = if neg { (-(n as i128)) as u128 } else { n as u128 };
+    let mut buf = Vec::new();
+    let digits = b"0123456789abcdefghijklmnopqrstuvwxyz";
+    while u > 0 {
+        buf.push(digits[(u % radix as u128) as usize] as char);
+        u /= radix as u128;
+    }
+    if neg {
+        buf.push('-');
+    }
+    buf.into_iter().rev().collect()
 }

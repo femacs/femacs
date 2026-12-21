@@ -75,6 +75,7 @@ impl DeoptFrameState {
             pc: self.resume_pc,
             regs: self.saved_regs.clone(),
             upvalues: self.saved_upvalues.clone(),
+            this_val: PolyValue::Imm(crate::poly::imm::ImmKind::JsUndefined, 0),
             handlers: Vec::new(),
         }
     }

@@ -2,7 +2,7 @@
 name = "lisp-vm"
 version = "0.0.4"
 edition.workspace = true
-rust-version = "1.90"
+rust-version = "1.98"
 license.workspace = true
 description = "Standalone general-purpose Lisp virtual machine and bytecode runtime"
 repository = "https://github.com/femacs/femacs"
@@ -16,7 +16,12 @@ path = "src/lib.rs"
 
 [features]
 default = ["cranelift_jit", "poly_js"]
-poly_js = []
+poly_js = [
+    "dep:oxc_allocator",
+    "dep:oxc_ast",
+    "dep:oxc_parser",
+    "dep:oxc_span",
+]
 isolate_vm = ["dep:object", "object/read_core"]
 tty_terminfo = []
 have_ns = []
@@ -40,3 +45,7 @@ cranelift-codegen = { version = "0.128.4", optional = true }
 cranelift-frontend = { version = "0.128.4", optional = true }
 cranelift-native = { version = "0.128.4", optional = true }
 object = { version = "0.37.3", default-features = false, features = ["write_std", "macho", "elf", "coff"], optional = true }
+oxc_allocator = { version = "0.163.0", optional = true }
+oxc_ast = { version = "0.163.0", optional = true }
+oxc_parser = { version = "0.163.0", optional = true }
+oxc_span = { version = "0.163.0", optional = true }

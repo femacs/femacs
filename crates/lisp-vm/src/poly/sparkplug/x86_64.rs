@@ -169,6 +169,22 @@ impl X86_64Buffer {
         patch
     }
 
+    /// Emit bare `je rel32` preserving flags from a preceding `cmp` / `test`.
+    pub fn emit_je_rel32_placeholder(&mut self) -> usize {
+        self.bytes.extend_from_slice(&[0x0F, 0x84]);
+        let patch = self.bytes.len();
+        self.emit_i32(0);
+        patch
+    }
+
+    /// Emit bare `jne rel32` preserving flags from a preceding `cmp` / `test`.
+    pub fn emit_jne_rel32_placeholder(&mut self) -> usize {
+        self.bytes.extend_from_slice(&[0x0F, 0x85]);
+        let patch = self.bytes.len();
+        self.emit_i32(0);
+        patch
+    }
+
     pub fn patch_rel32(&mut self, patch_offset: usize, target_offset: usize) {
         let next = (patch_offset + 4) as i64;
         let rel = (target_offset as i64 - next) as i32;
@@ -357,12 +373,12 @@ pub fn emit_x86_64_polyglot(proto: &BytecodeProto) -> X86_64Buffer {
     // If osr_entry_pc != 0, jump directly into matching native PC offset.
     buf.bytes.extend_from_slice(&[0x8B, 0x03]); // mov eax, [rbx]
     buf.bytes.extend_from_slice(&[0x85, 0xC0]); // test eax, eax
-    let skip_osr = buf.emit_jz_placeholder();
+    let skip_osr = buf.emit_je_rel32_placeholder();
     for pc in 0..op_count {
         if pc > 0 {
             buf.emit_u8(0x3D); // cmp eax, imm32
             buf.emit_i32(pc as i32);
-            let p = buf.emit_jz_placeholder();
+            let p = buf.emit_je_rel32_placeholder();
             osr_jumps.push((p, pc as u32));
         }
     }
@@ -384,7 +400,7 @@ pub fn emit_x86_64_polyglot(proto: &BytecodeProto) -> X86_64Buffer {
                 buf.emit_i32(*cond as i32); // mov esi, cond
                 buf.bytes.extend_from_slice(&[0x41, 0xFF, 0x54, 0x24, 0x10]); // call [r12 + 16]
                 buf.bytes.extend_from_slice(&[0x85, 0xC0]); // test eax, eax
-                let p = buf.emit_jz_placeholder();
+                let p = buf.emit_je_rel32_placeholder();
                 jumps.push((p, *target));
             }
             Op::JumpIfTrue { cond, target } => {
@@ -393,7 +409,7 @@ pub fn emit_x86_64_polyglot(proto: &BytecodeProto) -> X86_64Buffer {
                 buf.emit_i32(*cond as i32);
                 buf.bytes.extend_from_slice(&[0x41, 0xFF, 0x54, 0x24, 0x10]); // call [r12 + 16]
                 buf.bytes.extend_from_slice(&[0x85, 0xC0]);
-                let p = buf.emit_jnz_placeholder();
+                let p = buf.emit_jne_rel32_placeholder();
                 jumps.push((p, *target));
             }
             Op::LoopHeader { .. } => {
@@ -407,7 +423,7 @@ pub fn emit_x86_64_polyglot(proto: &BytecodeProto) -> X86_64Buffer {
                 buf.emit_i32(pc as i32);
                 buf.bytes.extend_from_slice(&[0x41, 0xFF, 0x54, 0x24, 0x08]); // call [r12 + 8]
                 buf.bytes.extend_from_slice(&[0x85, 0xC0]);
-                exit_jumps.push(buf.emit_jnz_placeholder());
+                exit_jumps.push(buf.emit_jne_rel32_placeholder());
             }
             Op::Return { src } => {
                 buf.bytes.extend_from_slice(&[0x48, 0x89, 0xDF]);
@@ -423,7 +439,7 @@ pub fn emit_x86_64_polyglot(proto: &BytecodeProto) -> X86_64Buffer {
                 buf.emit_i32(pc as i32);
                 buf.bytes.extend_from_slice(&[0x41, 0xFF, 0x14, 0x24]); // call [r12 + 0]
                 buf.bytes.extend_from_slice(&[0x85, 0xC0]);
-                exit_jumps.push(buf.emit_jnz_placeholder());
+                exit_jumps.push(buf.emit_jne_rel32_placeholder());
             }
         }
     }

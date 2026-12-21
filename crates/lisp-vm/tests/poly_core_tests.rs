@@ -657,10 +657,11 @@ fn round3_sparkplug_polyglot_native_code_ptr_and_loop_osr() {
     use lisp_vm::poly::sparkplug::SparkplugMode;
 
     // Build a mixed-type loop function (uses Op::NewObject + Op::SetProp + Op::LoopHeader).
-    let mut b = BytecodeBuilder::new(9301, "sparkplug_mixed_osr", FrontendLang::JavaScript, 1);
-    let obj = b.alloc_reg();
+    let mut b = BytecodeBuilder::new(9301, "sparkplug_mixed_osr", FrontendLang::JavaScript, 3);
+    b.reserve_reg(3);
+    let obj = 1;
+    let sum = 2;
     b.emit(Op::NewObject { dst: obj });
-    let sum = b.alloc_reg();
     let zero_c = b.add_const(Constant::Int(0));
     let one_c = b.add_const(Constant::Int(1));
     let key_c = b.add_const(Constant::Str("sum".to_string()));
@@ -694,11 +695,17 @@ fn round3_sparkplug_polyglot_native_code_ptr_and_loop_osr() {
     assert!(res.strict_eq(&PolyValue::Int(25)));
     assert_eq!(cache.polyglot_native_runs, 1);
 
-    // True Loop OSR entry directly at `loop_pc`.
+    // True Loop OSR entry directly at `loop_pc` with pre-populated frame registers `(n=5, obj, sum=10)`.
+    let osr_obj = heap.alloc_object(None);
     let osr_res = cache
-        .execute_polyglot(&mut heap, Arc::clone(&proto), &[PolyValue::Int(5)], Some(loop_pc))
+        .execute_polyglot(
+            &mut heap,
+            Arc::clone(&proto),
+            &[PolyValue::Int(5), PolyValue::Object(osr_obj), PolyValue::Int(10)],
+            Some(loop_pc),
+        )
         .expect("execute sparkplug loop OSR");
-    assert!(osr_res.strict_eq(&PolyValue::Int(5)));
+    assert!(osr_res.strict_eq(&PolyValue::Int(15)));
     assert_eq!(cache.osr_entries_taken, 1);
 }
 
@@ -775,4 +782,91 @@ fn round3_maglev_cranelift_cfg_loop_epoch_and_overflow_deopt() {
         MaglevRunOutcome::Unsupported => {}
         other => panic!("expected hardware overflow Deopt, got {other:?}"),
     }
+}
+
+#[test]
+fn aarch64_sparkplug_abi_and_native_osr_polyglot() {
+    use lisp_vm::poly::sparkplug::aarch64::{emit_aarch64, emit_aarch64_polyglot};
+
+    let mut b = BytecodeBuilder::new(9501, "aarch64_abi_check", FrontendLang::JavaScript, 2);
+    b.reserve_reg(2);
+    let r_sum = 1;
+    let c0 = b.add_const(Constant::Int(0));
+    let c1 = b.add_const(Constant::Int(1));
+    let loop_pc = b.emit(Op::LoopHeader { backedge_ic: 0 });
+    let r_one = b.alloc_reg();
+    b.emit(Op::LoadConst { dst: r_one, idx: c1 });
+    b.emit(Op::Add {
+        dst: r_sum,
+        lhs: r_sum,
+        rhs: r_one,
+        ic: 0,
+    });
+    b.emit(Op::Sub {
+        dst: 0,
+        lhs: 0,
+        rhs: r_one,
+        ic: 1,
+    });
+    let r_cond = b.alloc_reg();
+    let r_z = b.alloc_reg();
+    b.emit(Op::LoadConst { dst: r_z, idx: c0 });
+    b.emit(Op::Gt {
+        dst: r_cond,
+        lhs: 0,
+        rhs: r_z,
+    });
+    b.emit(Op::JumpIfTrue {
+        cond: r_cond,
+        target: loop_pc,
+    });
+    b.emit(Op::Return { src: r_sum });
+    let proto = Arc::new(b.finish());
+
+    // Verify AAPCS64 callee-saved x19/x20 save/restore in pure-i64 emitter.
+    let raw_arm = emit_aarch64(&proto);
+    assert!(raw_arm.words.contains(&0xA9BF_53F3), "missing stp x19, x20, [sp, #-16]!");
+    assert!(raw_arm.words.contains(&0xA8C1_53F3), "missing ldp x19, x20, [sp], #16");
+
+    // Verify OSR dispatch table (ldr w9, [x19, #0]) and 32-bit zero-extended helper return check (mov w9, w0).
+    let poly_arm = emit_aarch64_polyglot(&proto);
+    assert!(poly_arm.words.contains(&0xB940_0269), "missing ldr w9, [x19, #0] OSR dispatch");
+    assert!(poly_arm.words.contains(&0x2A00_03E9), "missing mov w9, w0 zero-extension");
+    assert!(!poly_arm.words.contains(&0xAA00_03E9), "unexpected 64-bit mov x9, x0 for i32 return");
+
+    // Exercise native execution (runs on x86_64 locally AND natively on aarch64 Linux CI).
+    let mut cache = SparkplugCache::new();
+    let mut heap = PolyHeap::new();
+    let res = cache
+        .execute_polyglot(
+            &mut heap,
+            Arc::clone(&proto),
+            &[PolyValue::Int(25), PolyValue::Int(0)],
+            Some(loop_pc),
+        )
+        .expect("sparkplug polyglot OSR run");
+    assert!(res.strict_eq(&PolyValue::Int(25)), "got {res:?}");
+    assert!(cache.osr_entries_taken >= 1);
+
+    // Also exercise exception handling via Throw inside native Sparkplug polyglot path.
+    let mut tb = BytecodeBuilder::new(9502, "sparkplug_throw_catch", FrontendLang::JavaScript, 0);
+    let err_reg = tb.alloc_reg();
+    let push_pc = tb.emit(Op::PushHandler {
+        catch_pc: 0,
+        err_reg,
+    });
+    let r_err = tb.alloc_reg();
+    let c42 = tb.add_const(Constant::Int(42));
+    tb.emit(Op::LoadConst { dst: r_err, idx: c42 });
+    tb.emit(Op::Throw { src: r_err });
+    tb.emit(Op::PopHandler);
+    let catch_pc = tb.current_pc();
+    tb.patch_jump(push_pc, catch_pc);
+    tb.emit(Op::Return { src: err_reg });
+    let throw_proto = Arc::new(tb.finish());
+    let caught = cache
+        .execute_polyglot(&mut heap, throw_proto, &[], None)
+        .expect("sparkplug try/catch run");
+    assert!(caught.strict_eq(&PolyValue::Int(42)));
+    assert!(cache.polyglot_native_runs >= 1);
 }

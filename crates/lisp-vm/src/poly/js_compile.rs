@@ -6,7 +6,17 @@ use std::sync::Arc;
 
 use super::bytecode::{BytecodeBuilder, BytecodeProto, Constant, FrontendLang, Op};
 use super::imm::ImmKind;
-use super::js_parser::{BinaryOp, JsExpr, JsProgram, JsStmt, UnaryOp, parse_js, parse_ts};
+use super::js_parser::{
+    BinaryOp, ClassMethod, ClassMethodKind, JsExpr, JsProgram, JsStmt, ObjProp, UnaryOp, parse_js,
+    parse_js_with_mode, parse_ts,
+};
+
+struct LoopTarget {
+    label: Option<String>,
+    allow_continue: bool,
+    break_jumps: Vec<u32>,
+    continue_jumps: Vec<u32>,
+}
 
 struct JsCompiler {
     builder: BytecodeBuilder,
@@ -15,17 +25,19 @@ struct JsCompiler {
     boxed_locals: HashSet<String>,
     /// Variables captured from an enclosing scope: `name -> upvalue_slot`.
     upvalues: HashMap<String, u16>,
-    /// Ordered capture list `(is_parent_local, parent_reg_or_upvalue_idx)` for `Op::MakeClosure`.
-    parent_captures: Vec<(bool, u16)>,
     /// Enclosing scope variable names available for capture.
     outer_names: HashSet<String>,
+    /// Active loops / switches / labeled statements for `break` and `continue` patching.
+    loop_stack: Vec<LoopTarget>,
+    /// True when compiling top-level script/module body (bindings live in `heap.globals`).
+    is_top_level: bool,
     lang: FrontendLang,
     next_id: u64,
 }
 
 impl JsCompiler {
     fn new(id: u64, name: &str, lang: FrontendLang, params: &[String], is_async: bool) -> Self {
-        Self::with_outer(id, name, lang, params, is_async, HashSet::new())
+        Self::with_outer(id, name, lang, params, is_async, HashSet::new(), true)
     }
 
     fn with_outer(
@@ -35,6 +47,7 @@ impl JsCompiler {
         params: &[String],
         is_async: bool,
         outer_names: HashSet<String>,
+        is_top_level: bool,
     ) -> Self {
         let mut builder = BytecodeBuilder::new(id, name, lang, params.len() as u16);
         builder.set_async(is_async);
@@ -49,8 +62,9 @@ impl JsCompiler {
             locals,
             boxed_locals: HashSet::new(),
             upvalues: HashMap::new(),
-            parent_captures: Vec::new(),
             outer_names,
+            loop_stack: Vec::new(),
+            is_top_level,
             lang,
             next_id: id.wrapping_mul(1000).wrapping_add(1),
         }
@@ -118,15 +132,17 @@ impl JsCompiler {
                 } else {
                     self.emit_undef()
                 };
-                if self.boxed_locals.contains(name) {
-                    let cell_reg = self.builder.alloc_reg();
-                    self.builder.emit(Op::AllocCell {
-                        dst: cell_reg,
-                        src: raw_reg,
-                    });
-                    self.locals.insert(name.clone(), cell_reg);
-                } else {
-                    self.locals.insert(name.clone(), raw_reg);
+                if !self.is_top_level {
+                    if self.boxed_locals.contains(name) {
+                        let cell_reg = self.builder.alloc_reg();
+                        self.builder.emit(Op::AllocCell {
+                            dst: cell_reg,
+                            src: raw_reg,
+                        });
+                        self.locals.insert(name.clone(), cell_reg);
+                    } else {
+                        self.locals.insert(name.clone(), raw_reg);
+                    }
                 }
                 let name_idx = self.builder.add_const(Constant::Str(name.clone()));
                 let ic = self.builder.alloc_ic();
@@ -144,7 +160,9 @@ impl JsCompiler {
                 body,
             } => {
                 let fn_reg = self.compile_fn(name, params, *is_async, body)?;
-                self.locals.insert(name.clone(), fn_reg);
+                if !self.is_top_level {
+                    self.locals.insert(name.clone(), fn_reg);
+                }
                 let name_idx = self.builder.add_const(Constant::Str(name.clone()));
                 let ic = self.builder.alloc_ic();
                 self.builder.emit(Op::StoreGlobal {
@@ -159,31 +177,10 @@ impl JsCompiler {
                 super_class,
                 methods,
             } => {
-                let obj = self.builder.alloc_reg();
-                self.builder.emit(Op::NewObject { dst: obj });
-                if let Some(sup) = super_class {
-                    let sup_reg = self.compile_expr(&JsExpr::Ident(sup.clone()))?;
-                    let proto_key = self.builder.add_const(Constant::Str("__proto__".to_string()));
-                    let ic = self.builder.alloc_ic();
-                    self.builder.emit(Op::SetProp {
-                        obj,
-                        name_idx: proto_key,
-                        val: sup_reg,
-                        ic,
-                    });
+                let obj = self.compile_class(name, super_class.as_ref(), methods)?;
+                if !self.is_top_level {
+                    self.locals.insert(name.clone(), obj);
                 }
-                for (mname, params, is_async, body) in methods {
-                    let mreg = self.compile_fn(mname, params, *is_async, body)?;
-                    let name_idx = self.builder.add_const(Constant::Str(mname.clone()));
-                    let ic = self.builder.alloc_ic();
-                    self.builder.emit(Op::SetProp {
-                        obj,
-                        name_idx,
-                        val: mreg,
-                        ic,
-                    });
-                }
-                self.locals.insert(name.clone(), obj);
                 let name_idx = self.builder.add_const(Constant::Str(name.clone()));
                 let ic = self.builder.alloc_ic();
                 self.builder.emit(Op::StoreGlobal {
@@ -264,143 +261,54 @@ impl JsCompiler {
                 }
                 Ok(None)
             }
-            JsStmt::While { cond, body } => {
-                let start = self.builder.current_pc();
-                let bic = self.builder.alloc_ic();
-                self.builder.emit(Op::LoopHeader { backedge_ic: bic });
-                let creg = self.compile_expr(cond)?;
-                let j_exit = self.builder.emit(Op::JumpIfFalse {
-                    cond: creg,
-                    target: 0,
-                });
-                let _ = self.compile_stmt(body)?;
-                self.builder.emit(Op::Jump { target: start });
-                let end_pc = self.builder.current_pc();
-                self.builder.patch_jump(j_exit, end_pc);
-                Ok(None)
-            }
+            JsStmt::While { cond, body } => self.compile_while(None, cond, body),
             JsStmt::For {
                 init,
                 cond,
                 step,
                 body,
-            } => {
-                if let Some(i) = init {
-                    let _ = self.compile_stmt(i)?;
-                }
-                let start = self.builder.current_pc();
-                let bic = self.builder.alloc_ic();
-                self.builder.emit(Op::LoopHeader { backedge_ic: bic });
-                let j_exit = if let Some(c) = cond {
-                    let creg = self.compile_expr(c)?;
-                    Some(self.builder.emit(Op::JumpIfFalse {
-                        cond: creg,
-                        target: 0,
-                    }))
-                } else {
-                    None
-                };
-                let _ = self.compile_stmt(body)?;
-                if let Some(s) = step {
-                    let _ = self.compile_expr(s)?;
-                }
-                self.builder.emit(Op::Jump { target: start });
-                let end_pc = self.builder.current_pc();
-                if let Some(jx) = j_exit {
-                    self.builder.patch_jump(jx, end_pc);
-                }
-                Ok(None)
-            }
-            JsStmt::DoWhile { body, cond } => {
-                let start = self.builder.current_pc();
-                let bic = self.builder.alloc_ic();
-                self.builder.emit(Op::LoopHeader { backedge_ic: bic });
-                let _ = self.compile_stmt(body)?;
-                let creg = self.compile_expr(cond)?;
-                self.builder.emit(Op::JumpIfTrue { cond: creg, target: start });
-                Ok(None)
-            }
+            } => self.compile_for(None, init.as_deref(), cond.as_ref(), step.as_ref(), body),
+            JsStmt::DoWhile { body, cond } => self.compile_do_while(None, body, cond),
             JsStmt::ForOf { binding, iterable, body } => {
-                let it_src = self.compile_expr(iterable)?;
-                let iter = self.builder.alloc_reg();
-                self.builder.emit(Op::GetIterator { dst: iter, iterable: it_src });
-                let val_reg = self.builder.alloc_reg();
-                let done_reg = self.builder.alloc_reg();
-                self.locals.insert(binding.clone(), val_reg);
-                let start = self.builder.current_pc();
-                let bic = self.builder.alloc_ic();
-                self.builder.emit(Op::LoopHeader { backedge_ic: bic });
-                self.builder.emit(Op::IterNext {
-                    dst_val: val_reg,
-                    dst_done: done_reg,
-                    iter,
-                });
-                let j_exit = self.builder.emit(Op::JumpIfTrue { cond: done_reg, target: 0 });
-                let _ = self.compile_stmt(body)?;
-                self.builder.emit(Op::Jump { target: start });
-                let end_pc = self.builder.current_pc();
-                self.builder.patch_jump(j_exit, end_pc);
-                Ok(None)
+                self.compile_for_of(None, binding, iterable, body)
             }
             JsStmt::ForIn { binding, object, body } => {
-                let obj_reg = self.compile_expr(object)?;
-                let keys_arr = self.builder.alloc_reg();
-                self.builder.emit(Op::ForInKeys { dst: keys_arr, obj: obj_reg });
-                let iter = self.builder.alloc_reg();
-                self.builder.emit(Op::GetIterator { dst: iter, iterable: keys_arr });
-                let val_reg = self.builder.alloc_reg();
-                let done_reg = self.builder.alloc_reg();
-                self.locals.insert(binding.clone(), val_reg);
-                let start = self.builder.current_pc();
-                let bic = self.builder.alloc_ic();
-                self.builder.emit(Op::LoopHeader { backedge_ic: bic });
-                self.builder.emit(Op::IterNext {
-                    dst_val: val_reg,
-                    dst_done: done_reg,
-                    iter,
-                });
-                let j_exit = self.builder.emit(Op::JumpIfTrue { cond: done_reg, target: 0 });
-                let _ = self.compile_stmt(body)?;
-                self.builder.emit(Op::Jump { target: start });
-                let end_pc = self.builder.current_pc();
-                self.builder.patch_jump(j_exit, end_pc);
-                Ok(None)
+                self.compile_for_in(None, binding, object, body)
             }
-            JsStmt::Switch { discriminant, cases } => {
-                let dreg = self.compile_expr(discriminant)?;
-                let mut end_jumps = Vec::new();
-                let mut default_stmts: Option<&Vec<JsStmt>> = None;
-                for (test, stmts) in cases {
-                    if let Some(expr) = test {
-                        let treg = self.compile_expr(expr)?;
-                        let cmp = self.builder.alloc_reg();
-                        self.builder.emit(Op::StrictEq { dst: cmp, lhs: dreg, rhs: treg });
-                        let j_next = self.builder.emit(Op::JumpIfFalse { cond: cmp, target: 0 });
-                        for s in stmts {
-                            if !matches!(s, JsStmt::Break) {
-                                let _ = self.compile_stmt(s)?;
-                            }
-                        }
-                        end_jumps.push(self.builder.emit(Op::Jump { target: 0 }));
-                        let next_pc = self.builder.current_pc();
-                        self.builder.patch_jump(j_next, next_pc);
-                    } else {
-                        default_stmts = Some(stmts);
+            JsStmt::Switch { discriminant, cases } => self.compile_switch(None, discriminant, cases),
+            JsStmt::Labeled { label, body } => match body.as_ref() {
+                JsStmt::While { cond, body } => self.compile_while(Some(label.clone()), cond, body),
+                JsStmt::For { init, cond, step, body } => {
+                    self.compile_for(Some(label.clone()), init.as_deref(), cond.as_ref(), step.as_ref(), body)
+                }
+                JsStmt::DoWhile { body, cond } => {
+                    self.compile_do_while(Some(label.clone()), body, cond)
+                }
+                JsStmt::ForOf { binding, iterable, body } => {
+                    self.compile_for_of(Some(label.clone()), binding, iterable, body)
+                }
+                JsStmt::ForIn { binding, object, body } => {
+                    self.compile_for_in(Some(label.clone()), binding, object, body)
+                }
+                JsStmt::Switch { discriminant, cases } => {
+                    self.compile_switch(Some(label.clone()), discriminant, cases)
+                }
+                other => {
+                    self.loop_stack.push(LoopTarget {
+                        label: Some(label.clone()),
+                        allow_continue: false,
+                        break_jumps: Vec::new(),
+                        continue_jumps: Vec::new(),
+                    });
+                    let res = self.compile_stmt(other)?;
+                    let target = self.loop_stack.pop().unwrap();
+                    let end_pc = self.builder.current_pc();
+                    for j in target.break_jumps {
+                        self.builder.patch_jump(j, end_pc);
                     }
+                    Ok(res)
                 }
-                if let Some(stmts) = default_stmts {
-                    for s in stmts {
-                        if !matches!(s, JsStmt::Break) {
-                            let _ = self.compile_stmt(s)?;
-                        }
-                    }
-                }
-                let end_pc = self.builder.current_pc();
-                for j in end_jumps {
-                    self.builder.patch_jump(j, end_pc);
-                }
-                Ok(None)
-            }
+            },
             JsStmt::Block(stmts) => {
                 let mut last = None;
                 for s in stmts {
@@ -435,6 +343,12 @@ impl JsCompiler {
                     for s in cb {
                         let _ = self.compile_stmt(s)?;
                     }
+                } else if let Some(fb) = finally_block {
+                    // No catch block: run finally then re-throw the caught error.
+                    for s in fb {
+                        let _ = self.compile_stmt(s)?;
+                    }
+                    self.builder.emit(Op::Throw { src: err_reg });
                 }
                 let end_pc = self.builder.current_pc();
                 self.builder.patch_jump(j_end, end_pc);
@@ -450,7 +364,45 @@ impl JsCompiler {
                 self.builder.emit(Op::Throw { src });
                 Ok(None)
             }
-            JsStmt::Break | JsStmt::Continue => Ok(None),
+            JsStmt::Break(label) => {
+                let jmp = self.builder.emit(Op::Jump { target: 0 });
+                let target = if let Some(lbl) = label {
+                    self.loop_stack
+                        .iter_mut()
+                        .rev()
+                        .find(|t| t.label.as_deref() == Some(lbl.as_str()))
+                } else {
+                    self.loop_stack.last_mut()
+                };
+                if let Some(t) = target {
+                    t.break_jumps.push(jmp);
+                }
+                Ok(None)
+            }
+            JsStmt::Continue(label) => {
+                let jmp = self.builder.emit(Op::Jump { target: 0 });
+                let target = if let Some(lbl) = label {
+                    self.loop_stack
+                        .iter_mut()
+                        .rev()
+                        .find(|t| t.allow_continue && t.label.as_deref() == Some(lbl.as_str()))
+                } else {
+                    self.loop_stack.iter_mut().rev().find(|t| t.allow_continue)
+                };
+                if let Some(t) = target {
+                    t.continue_jumps.push(jmp);
+                }
+                Ok(None)
+            }
+            JsStmt::ExportNamed {
+                export_name,
+                local_name,
+            } => {
+                let src = self.compile_expr(&JsExpr::Ident(local_name.clone()))?;
+                let name_idx = self.builder.add_const(Constant::Str(export_name.clone()));
+                self.builder.emit(Op::ExportBinding { name_idx, src });
+                Ok(Some(src))
+            }
             JsStmt::Export(inner) => {
                 let res = self.compile_stmt(inner)?;
                 if let Some(src) = res {
@@ -468,6 +420,416 @@ impl JsCompiler {
             }
             JsStmt::Expr(expr) => Ok(Some(self.compile_expr(expr)?)),
         }
+    }
+
+    fn compile_store_target(&mut self, target: &JsExpr, val: u16) -> Result<(), String> {
+        match target {
+            JsExpr::Ident(name) => {
+                if let Some(&reg) = self.locals.get(name) {
+                    if self.boxed_locals.contains(name) {
+                        self.builder.emit(Op::StoreCell { cell: reg, src: val });
+                    } else {
+                        self.builder.emit(Op::Move { dst: reg, src: val });
+                    }
+                } else if self.outer_names.contains(name) {
+                    let up_idx = if let Some(&u) = self.upvalues.get(name) {
+                        u
+                    } else {
+                        let u = self.upvalues.len() as u16;
+                        self.upvalues.insert(name.clone(), u);
+                        u
+                    };
+                    self.builder.emit(Op::StoreUpvalue { idx: up_idx, src: val });
+                } else {
+                    let name_idx = self.builder.add_const(Constant::Str(name.clone()));
+                    let ic = self.builder.alloc_ic();
+                    self.builder.emit(Op::StoreGlobal { name_idx, src: val, ic });
+                }
+                Ok(())
+            }
+            JsExpr::Member { object, property, .. } => {
+                let obj = self.compile_expr(object)?;
+                let name_idx = self.builder.add_const(Constant::Str(property.clone()));
+                let ic = self.builder.alloc_ic();
+                self.builder.emit(Op::SetProp { obj, name_idx, val, ic });
+                Ok(())
+            }
+            JsExpr::Index { object, index, .. } => {
+                let obj = self.compile_expr(object)?;
+                let key = self.compile_expr(index)?;
+                let ic = self.builder.alloc_ic();
+                self.builder.emit(Op::SetElem { obj, key, val, ic });
+                Ok(())
+            }
+            _ => Err("SyntaxError: invalid assignment target".to_string()),
+        }
+    }
+
+    fn compile_class(
+        &mut self,
+        name: &str,
+        super_class: Option<&JsExpr>,
+        methods: &[ClassMethod],
+    ) -> Result<u16, String> {
+        let obj = self.builder.alloc_reg();
+        self.builder.emit(Op::NewObject { dst: obj });
+        if let Some(sup) = super_class {
+            let sup_reg = self.compile_expr(sup)?;
+            let proto_key = self.builder.add_const(Constant::Str("__proto__".to_string()));
+            let ic = self.builder.alloc_ic();
+            self.builder.emit(Op::SetProp {
+                obj,
+                name_idx: proto_key,
+                val: sup_reg,
+                ic,
+            });
+        }
+        for m in methods {
+            let mreg = self.compile_fn(&m.name, &m.params, m.is_async, &m.body)?;
+            let name_idx = self.builder.add_const(Constant::Str(m.name.clone()));
+            match m.kind {
+                ClassMethodKind::Get => {
+                    let dummy = self.emit_undef();
+                    self.builder.emit(Op::DefineAccessor {
+                        obj,
+                        name_idx,
+                        getter: mreg,
+                        setter: dummy,
+                        has_get: true,
+                        has_set: false,
+                    });
+                }
+                ClassMethodKind::Set => {
+                    let dummy = self.emit_undef();
+                    self.builder.emit(Op::DefineAccessor {
+                        obj,
+                        name_idx,
+                        getter: dummy,
+                        setter: mreg,
+                        has_get: false,
+                        has_set: true,
+                    });
+                }
+                ClassMethodKind::Constructor | ClassMethodKind::Method => {
+                    let ic = self.builder.alloc_ic();
+                    self.builder.emit(Op::SetProp {
+                        obj,
+                        name_idx,
+                        val: mreg,
+                        ic,
+                    });
+                }
+            }
+        }
+        let _ = name;
+        Ok(obj)
+    }
+
+    fn compile_while(
+        &mut self,
+        label: Option<String>,
+        cond: &JsExpr,
+        body: &JsStmt,
+    ) -> Result<Option<u16>, String> {
+        let start = self.builder.current_pc();
+        let bic = self.builder.alloc_ic();
+        self.builder.emit(Op::LoopHeader { backedge_ic: bic });
+        let creg = self.compile_expr(cond)?;
+        let j_exit = self.builder.emit(Op::JumpIfFalse {
+            cond: creg,
+            target: 0,
+        });
+        self.loop_stack.push(LoopTarget {
+            label,
+            allow_continue: true,
+            break_jumps: Vec::new(),
+            continue_jumps: Vec::new(),
+        });
+        let _ = self.compile_stmt(body)?;
+        let target = self.loop_stack.pop().unwrap();
+        for j in target.continue_jumps {
+            self.builder.patch_jump(j, start);
+        }
+        self.builder.emit(Op::Jump { target: start });
+        let end_pc = self.builder.current_pc();
+        self.builder.patch_jump(j_exit, end_pc);
+        for j in target.break_jumps {
+            self.builder.patch_jump(j, end_pc);
+        }
+        Ok(None)
+    }
+
+    fn compile_for(
+        &mut self,
+        label: Option<String>,
+        init: Option<&JsStmt>,
+        cond: Option<&JsExpr>,
+        step: Option<&JsExpr>,
+        body: &JsStmt,
+    ) -> Result<Option<u16>, String> {
+        if let Some(i) = init {
+            let _ = self.compile_stmt(i)?;
+        }
+        let start = self.builder.current_pc();
+        let bic = self.builder.alloc_ic();
+        self.builder.emit(Op::LoopHeader { backedge_ic: bic });
+        let j_exit = if let Some(c) = cond {
+            let creg = self.compile_expr(c)?;
+            Some(self.builder.emit(Op::JumpIfFalse {
+                cond: creg,
+                target: 0,
+            }))
+        } else {
+            None
+        };
+        self.loop_stack.push(LoopTarget {
+            label,
+            allow_continue: true,
+            break_jumps: Vec::new(),
+            continue_jumps: Vec::new(),
+        });
+        let _ = self.compile_stmt(body)?;
+        let target = self.loop_stack.pop().unwrap();
+        let step_pc = self.builder.current_pc();
+        for j in target.continue_jumps {
+            self.builder.patch_jump(j, step_pc);
+        }
+        if let Some(s) = step {
+            let _ = self.compile_expr(s)?;
+        }
+        self.builder.emit(Op::Jump { target: start });
+        let end_pc = self.builder.current_pc();
+        if let Some(jx) = j_exit {
+            self.builder.patch_jump(jx, end_pc);
+        }
+        for j in target.break_jumps {
+            self.builder.patch_jump(j, end_pc);
+        }
+        Ok(None)
+    }
+
+    fn compile_do_while(
+        &mut self,
+        label: Option<String>,
+        body: &JsStmt,
+        cond: &JsExpr,
+    ) -> Result<Option<u16>, String> {
+        let start = self.builder.current_pc();
+        let bic = self.builder.alloc_ic();
+        self.builder.emit(Op::LoopHeader { backedge_ic: bic });
+        self.loop_stack.push(LoopTarget {
+            label,
+            allow_continue: true,
+            break_jumps: Vec::new(),
+            continue_jumps: Vec::new(),
+        });
+        let _ = self.compile_stmt(body)?;
+        let target = self.loop_stack.pop().unwrap();
+        let cond_pc = self.builder.current_pc();
+        for j in target.continue_jumps {
+            self.builder.patch_jump(j, cond_pc);
+        }
+        let creg = self.compile_expr(cond)?;
+        self.builder.emit(Op::JumpIfTrue {
+            cond: creg,
+            target: start,
+        });
+        let end_pc = self.builder.current_pc();
+        for j in target.break_jumps {
+            self.builder.patch_jump(j, end_pc);
+        }
+        Ok(None)
+    }
+
+    fn compile_for_of(
+        &mut self,
+        label: Option<String>,
+        binding: &str,
+        iterable: &JsExpr,
+        body: &JsStmt,
+    ) -> Result<Option<u16>, String> {
+        let it_src = self.compile_expr(iterable)?;
+        let iter = self.builder.alloc_reg();
+        self.builder.emit(Op::GetIterator {
+            dst: iter,
+            iterable: it_src,
+        });
+        let val_reg = self.builder.alloc_reg();
+        let done_reg = self.builder.alloc_reg();
+        self.locals.insert(binding.to_string(), val_reg);
+        let start = self.builder.current_pc();
+        let bic = self.builder.alloc_ic();
+        self.builder.emit(Op::LoopHeader { backedge_ic: bic });
+        self.builder.emit(Op::IterNext {
+            dst_val: val_reg,
+            dst_done: done_reg,
+            iter,
+        });
+        let j_exit = self.builder.emit(Op::JumpIfTrue {
+            cond: done_reg,
+            target: 0,
+        });
+        self.loop_stack.push(LoopTarget {
+            label,
+            allow_continue: true,
+            break_jumps: Vec::new(),
+            continue_jumps: Vec::new(),
+        });
+        let _ = self.compile_stmt(body)?;
+        let target = self.loop_stack.pop().unwrap();
+        for j in target.continue_jumps {
+            self.builder.patch_jump(j, start);
+        }
+        self.builder.emit(Op::Jump { target: start });
+        let end_pc = self.builder.current_pc();
+        self.builder.patch_jump(j_exit, end_pc);
+        for j in target.break_jumps {
+            self.builder.patch_jump(j, end_pc);
+        }
+        Ok(None)
+    }
+
+    fn compile_for_in(
+        &mut self,
+        label: Option<String>,
+        binding: &str,
+        object: &JsExpr,
+        body: &JsStmt,
+    ) -> Result<Option<u16>, String> {
+        let obj_reg = self.compile_expr(object)?;
+        let keys_arr = self.builder.alloc_reg();
+        self.builder.emit(Op::ForInKeys {
+            dst: keys_arr,
+            obj: obj_reg,
+        });
+        let iter = self.builder.alloc_reg();
+        self.builder.emit(Op::GetIterator {
+            dst: iter,
+            iterable: keys_arr,
+        });
+        let val_reg = self.builder.alloc_reg();
+        let done_reg = self.builder.alloc_reg();
+        self.locals.insert(binding.to_string(), val_reg);
+        let start = self.builder.current_pc();
+        let bic = self.builder.alloc_ic();
+        self.builder.emit(Op::LoopHeader { backedge_ic: bic });
+        self.builder.emit(Op::IterNext {
+            dst_val: val_reg,
+            dst_done: done_reg,
+            iter,
+        });
+        let j_exit = self.builder.emit(Op::JumpIfTrue {
+            cond: done_reg,
+            target: 0,
+        });
+        self.loop_stack.push(LoopTarget {
+            label,
+            allow_continue: true,
+            break_jumps: Vec::new(),
+            continue_jumps: Vec::new(),
+        });
+        let _ = self.compile_stmt(body)?;
+        let target = self.loop_stack.pop().unwrap();
+        for j in target.continue_jumps {
+            self.builder.patch_jump(j, start);
+        }
+        self.builder.emit(Op::Jump { target: start });
+        let end_pc = self.builder.current_pc();
+        self.builder.patch_jump(j_exit, end_pc);
+        for j in target.break_jumps {
+            self.builder.patch_jump(j, end_pc);
+        }
+        Ok(None)
+    }
+
+    fn compile_switch(
+        &mut self,
+        label: Option<String>,
+        discriminant: &JsExpr,
+        cases: &[(Option<JsExpr>, Vec<JsStmt>)],
+    ) -> Result<Option<u16>, String> {
+        let dreg = self.compile_expr(discriminant)?;
+        self.loop_stack.push(LoopTarget {
+            label,
+            allow_continue: false,
+            break_jumps: Vec::new(),
+            continue_jumps: Vec::new(),
+        });
+        // Emit test dispatch table first to preserve true JS fallthrough semantics.
+        let mut case_jumps: Vec<(u32, usize)> = Vec::new();
+        let mut default_idx: Option<usize> = None;
+        for (idx, (test, _)) in cases.iter().enumerate() {
+            if let Some(expr) = test {
+                let treg = self.compile_expr(expr)?;
+                let cmp = self.builder.alloc_reg();
+                self.builder.emit(Op::StrictEq {
+                    dst: cmp,
+                    lhs: dreg,
+                    rhs: treg,
+                });
+                let j = self.builder.emit(Op::JumpIfTrue {
+                    cond: cmp,
+                    target: 0,
+                });
+                case_jumps.push((j, idx));
+            } else {
+                default_idx = Some(idx);
+            }
+        }
+        let j_default = self.builder.emit(Op::Jump { target: 0 });
+        let mut case_pcs: Vec<u32> = Vec::with_capacity(cases.len());
+        for (_, stmts) in cases {
+            case_pcs.push(self.builder.current_pc());
+            for s in stmts {
+                let _ = self.compile_stmt(s)?;
+            }
+        }
+        let end_pc = self.builder.current_pc();
+        for (j, idx) in case_jumps {
+            self.builder.patch_jump(j, case_pcs[idx]);
+        }
+        if let Some(didx) = default_idx {
+            self.builder.patch_jump(j_default, case_pcs[didx]);
+        } else {
+            self.builder.patch_jump(j_default, end_pc);
+        }
+        let target = self.loop_stack.pop().unwrap();
+        for j in target.break_jumps {
+            self.builder.patch_jump(j, end_pc);
+        }
+        Ok(None)
+    }
+
+    fn emit_binary_op(&mut self, op: BinaryOp, lhs: u16, rhs: u16) -> u16 {
+        let dst = self.builder.alloc_reg();
+        let ic = self.builder.alloc_ic();
+        let insn = match op {
+            BinaryOp::Add => Op::Add { dst, lhs, rhs, ic },
+            BinaryOp::Sub => Op::Sub { dst, lhs, rhs, ic },
+            BinaryOp::Mul => Op::Mul { dst, lhs, rhs, ic },
+            BinaryOp::Div => Op::Div { dst, lhs, rhs, ic },
+            BinaryOp::Mod => Op::Mod { dst, lhs, rhs, ic },
+            BinaryOp::Eq => Op::Eq { dst, lhs, rhs },
+            BinaryOp::StrictEq => Op::StrictEq { dst, lhs, rhs },
+            BinaryOp::Neq => Op::Neq { dst, lhs, rhs },
+            BinaryOp::StrictNeq => Op::StrictNeq { dst, lhs, rhs },
+            BinaryOp::Lt => Op::Lt { dst, lhs, rhs },
+            BinaryOp::Le => Op::Le { dst, lhs, rhs },
+            BinaryOp::Gt => Op::Gt { dst, lhs, rhs },
+            BinaryOp::Ge => Op::Ge { dst, lhs, rhs },
+            BinaryOp::BitAnd => Op::BitAnd { dst, lhs, rhs },
+            BinaryOp::BitOr => Op::BitOr { dst, lhs, rhs },
+            BinaryOp::BitXor => Op::BitXor { dst, lhs, rhs },
+            BinaryOp::Shl => Op::Shl { dst, lhs, rhs },
+            BinaryOp::Shr => Op::Shr { dst, lhs, rhs },
+            BinaryOp::UShr => Op::UShr { dst, lhs, rhs },
+            BinaryOp::Pow => Op::Pow { dst, lhs, rhs },
+            BinaryOp::In => Op::InOp { dst, key: lhs, obj: rhs },
+            BinaryOp::InstanceOf => Op::InstanceOf { dst, obj: lhs, ctor: rhs },
+            BinaryOp::And | BinaryOp::Or | BinaryOp::Nullish => Op::Move { dst, src: rhs },
+        };
+        self.builder.emit(insn);
+        dst
     }
 
     fn compile_fn(
@@ -488,7 +850,7 @@ impl JsCompiler {
             inner_outer.remove(p);
         }
         let fid = self.alloc_id();
-        let mut sub = JsCompiler::with_outer(fid, name, self.lang, params, is_async, inner_outer);
+        let mut sub = JsCompiler::with_outer(fid, name, self.lang, params, is_async, inner_outer, false);
         let mut scan_locals: HashSet<String> = params.iter().cloned().collect();
         let mut inner_free = HashSet::new();
         for s in body {
@@ -508,8 +870,23 @@ impl JsCompiler {
                 sub.locals.insert(p.clone(), cell_reg);
             }
         }
+        // Hoist function declarations so forward calls work (e.g. Test262 assert.js).
         for s in body {
-            let _ = sub.compile_stmt(s)?;
+            if let JsStmt::FnDecl {
+                name,
+                params,
+                is_async,
+                body: fn_body,
+            } = s
+            {
+                let fn_reg = sub.compile_fn(name, params, *is_async, fn_body)?;
+                sub.locals.insert(name.clone(), fn_reg);
+            }
+        }
+        for s in body {
+            if !matches!(s, JsStmt::FnDecl { .. }) {
+                let _ = sub.compile_stmt(s)?;
+            }
         }
         let u = sub.emit_undef();
         sub.builder.emit(Op::Return { src: u });
@@ -568,6 +945,12 @@ impl JsCompiler {
                 self.builder.emit(Op::LoadConst { dst, idx });
                 Ok(dst)
             }
+            JsExpr::BigInt(s) => {
+                let dst = self.builder.alloc_reg();
+                let idx = self.builder.add_const(Constant::Str(s.clone()));
+                self.builder.emit(Op::LoadConst { dst, idx });
+                Ok(dst)
+            }
             JsExpr::Str(s) => {
                 let dst = self.builder.alloc_reg();
                 let idx = self.builder.add_const(Constant::Str(s.clone()));
@@ -603,6 +986,36 @@ impl JsCompiler {
                 }
             }
             JsExpr::Array(items) => {
+                let has_spread = items.iter().any(|it| matches!(it, JsExpr::Spread(_)));
+                if has_spread {
+                    let dst = self.builder.alloc_reg();
+                    let empty_start = self.builder.alloc_regs(0);
+                    self.builder.emit(Op::NewArray {
+                        dst,
+                        start: empty_start,
+                        count: 0,
+                    });
+                    for it in items {
+                        if let JsExpr::Spread(inner) = it {
+                            let sreg = self.compile_expr(inner)?;
+                            self.builder.emit(Op::SpreadPush { arr: dst, src: sreg });
+                        } else {
+                            let vreg = self.compile_expr(it)?;
+                            let name_idx = self.builder.add_const(Constant::Str("push".to_string()));
+                            let ic = self.builder.alloc_ic();
+                            let tmp = self.builder.alloc_reg();
+                            self.builder.emit(Op::CallMethod {
+                                dst: tmp,
+                                recv: dst,
+                                name_idx,
+                                arg_base: vreg,
+                                argc: 1,
+                                ic,
+                            });
+                        }
+                    }
+                    return Ok(dst);
+                }
                 let mut regs = Vec::with_capacity(items.len());
                 for it in items {
                     regs.push(self.compile_expr(it)?);
@@ -625,20 +1038,98 @@ impl JsCompiler {
             JsExpr::Object(props) => {
                 let dst = self.builder.alloc_reg();
                 self.builder.emit(Op::NewObject { dst });
-                for (k, v) in props {
-                    let vreg = self.compile_expr(v)?;
-                    let name_idx = self.builder.add_const(Constant::Str(k.clone()));
-                    let ic = self.builder.alloc_ic();
-                    self.builder.emit(Op::SetProp {
-                        obj: dst,
-                        name_idx,
-                        val: vreg,
-                        ic,
-                    });
+                for prop in props {
+                    match prop {
+                        ObjProp::Static { key, value } => {
+                            let vreg = self.compile_expr(value)?;
+                            let name_idx = self.builder.add_const(Constant::Str(key.clone()));
+                            let ic = self.builder.alloc_ic();
+                            self.builder.emit(Op::SetProp {
+                                obj: dst,
+                                name_idx,
+                                val: vreg,
+                                ic,
+                            });
+                        }
+                        ObjProp::Computed { key, value } => {
+                            let kreg = self.compile_expr(key)?;
+                            let vreg = self.compile_expr(value)?;
+                            let ic = self.builder.alloc_ic();
+                            self.builder.emit(Op::SetElem {
+                                obj: dst,
+                                key: kreg,
+                                val: vreg,
+                                ic,
+                            });
+                        }
+                        ObjProp::Getter { key, func } => {
+                            let freg = self.compile_expr(func)?;
+                            let dummy = self.emit_undef();
+                            let name_idx = self.builder.add_const(Constant::Str(key.clone()));
+                            self.builder.emit(Op::DefineAccessor {
+                                obj: dst,
+                                name_idx,
+                                getter: freg,
+                                setter: dummy,
+                                has_get: true,
+                                has_set: false,
+                            });
+                        }
+                        ObjProp::Setter { key, func } => {
+                            let freg = self.compile_expr(func)?;
+                            let dummy = self.emit_undef();
+                            let name_idx = self.builder.add_const(Constant::Str(key.clone()));
+                            self.builder.emit(Op::DefineAccessor {
+                                obj: dst,
+                                name_idx,
+                                getter: dummy,
+                                setter: freg,
+                                has_get: false,
+                                has_set: true,
+                            });
+                        }
+                        ObjProp::Spread(inner) => {
+                            let sreg = self.compile_expr(inner)?;
+                            let c_reg = self.builder.alloc_reg();
+                            let c_idx = self.builder.add_const(Constant::Builtin("Object.assign".to_string()));
+                            self.builder.emit(Op::LoadConst { dst: c_reg, idx: c_idx });
+                            let base = self.builder.alloc_regs(2);
+                            self.builder.emit(Op::Move { dst: base, src: dst });
+                            self.builder.emit(Op::Move { dst: base + 1, src: sreg });
+                            let ic = self.builder.alloc_ic();
+                            let tmp = self.builder.alloc_reg();
+                            self.builder.emit(Op::Call {
+                                dst: tmp,
+                                callee: c_reg,
+                                arg_base: base,
+                                argc: 2,
+                                ic,
+                            });
+                        }
+                    }
                 }
                 Ok(dst)
             }
             JsExpr::Unary { op, expr } => {
+                if *op == UnaryOp::Delete {
+                    let dst = self.builder.alloc_reg();
+                    if let JsExpr::Member { object, property, .. } = expr.as_ref() {
+                        let obj = self.compile_expr(object)?;
+                        let name_idx = self.builder.add_const(Constant::Str(property.clone()));
+                        self.builder.emit(Op::DeleteProp { dst, obj, name_idx });
+                        return Ok(dst);
+                    }
+                    let idx = self.builder.add_const(Constant::Bool(true));
+                    self.builder.emit(Op::LoadConst { dst, idx });
+                    return Ok(dst);
+                }
+                if *op == UnaryOp::Plus {
+                    let src = self.compile_expr(expr)?;
+                    let zero = self.builder.alloc_reg();
+                    let zidx = self.builder.add_const(Constant::Int(0));
+                    self.builder.emit(Op::LoadConst { dst: zero, idx: zidx });
+                    return Ok(self.emit_binary_op(BinaryOp::Sub, src, zero));
+                }
                 let src = self.compile_expr(expr)?;
                 let dst = self.builder.alloc_reg();
                 match op {
@@ -650,9 +1141,98 @@ impl JsCompiler {
                         let idx = self.builder.add_const(Constant::Imm(ImmKind::JsUndefined, 0));
                         self.builder.emit(Op::LoadConst { dst, idx })
                     }
+                    UnaryOp::Plus | UnaryOp::Delete => unreachable!(),
                 };
                 Ok(dst)
             }
+            JsExpr::Update {
+                target,
+                increment,
+                prefix,
+            } => {
+                let one = self.builder.alloc_reg();
+                let oidx = self.builder.add_const(Constant::Int(1));
+                self.builder.emit(Op::LoadConst { dst: one, idx: oidx });
+                let bop = if *increment { BinaryOp::Add } else { BinaryOp::Sub };
+                let old_val = self.compile_expr(target)?;
+                let saved_old = if !*prefix {
+                    let s = self.builder.alloc_reg();
+                    self.builder.emit(Op::Move { dst: s, src: old_val });
+                    s
+                } else {
+                    old_val
+                };
+                let new_val = self.emit_binary_op(bop, saved_old, one);
+                match target.as_ref() {
+                    JsExpr::Ident(name) => {
+                        if let Some(&reg) = self.locals.get(name) {
+                            if self.boxed_locals.contains(name) {
+                                self.builder.emit(Op::StoreCell {
+                                    cell: reg,
+                                    src: new_val,
+                                });
+                            } else {
+                                self.builder.emit(Op::Move {
+                                    dst: reg,
+                                    src: new_val,
+                                });
+                            }
+                        } else if self.outer_names.contains(name) {
+                            let up_idx = if let Some(&u) = self.upvalues.get(name) {
+                                u
+                            } else {
+                                let u = self.upvalues.len() as u16;
+                                self.upvalues.insert(name.clone(), u);
+                                u
+                            };
+                            self.builder.emit(Op::StoreUpvalue {
+                                idx: up_idx,
+                                src: new_val,
+                            });
+                        } else {
+                            let name_idx = self.builder.add_const(Constant::Str(name.clone()));
+                            let ic = self.builder.alloc_ic();
+                            self.builder.emit(Op::StoreGlobal {
+                                name_idx,
+                                src: new_val,
+                                ic,
+                            });
+                        }
+                    }
+                    JsExpr::Member { object, property, .. } => {
+                        let obj = self.compile_expr(object)?;
+                        let name_idx = self.builder.add_const(Constant::Str(property.clone()));
+                        let ic = self.builder.alloc_ic();
+                        self.builder.emit(Op::SetProp {
+                            obj,
+                            name_idx,
+                            val: new_val,
+                            ic,
+                        });
+                    }
+                    JsExpr::Index { object, index, .. } => {
+                        let obj = self.compile_expr(object)?;
+                        let key = self.compile_expr(index)?;
+                        let ic = self.builder.alloc_ic();
+                        self.builder.emit(Op::SetElem {
+                            obj,
+                            key,
+                            val: new_val,
+                            ic,
+                        });
+                    }
+                    _ => return Err("SyntaxError: invalid update target".to_string()),
+                }
+                Ok(if *prefix { new_val } else { saved_old })
+            }
+            JsExpr::Sequence(exprs) => {
+                let mut last = self.emit_undef();
+                for e in exprs {
+                    last = self.compile_expr(e)?;
+                }
+                Ok(last)
+            }
+            JsExpr::Spread(inner) => self.compile_expr(inner),
             JsExpr::Binary { op, lhs, rhs } => {
                 if *op == BinaryOp::Nullish {
                     let dst = self.builder.alloc_reg();
@@ -725,21 +1305,36 @@ impl JsCompiler {
                 Ok(dst)
             }
             JsExpr::Assign { target, op, value } => {
+                if matches!(op, Some(BinaryOp::And | BinaryOp::Or | BinaryOp::Nullish)) {
+                    let bop = op.unwrap();
+                    let cur = self.compile_expr(target)?;
+                    let dst = self.builder.alloc_reg();
+                    self.builder.emit(Op::Move { dst, src: cur });
+                    let j_skip = match bop {
+                        BinaryOp::And => self.builder.emit(Op::JumpIfFalse { cond: dst, target: 0 }),
+                        BinaryOp::Or => self.builder.emit(Op::JumpIfTrue { cond: dst, target: 0 }),
+                        BinaryOp::Nullish => {
+                            let j_null = self.builder.emit(Op::JumpIfNullish { cond: dst, target: 0 });
+                            let j_end = self.builder.emit(Op::Jump { target: 0 });
+                            let null_pc = self.builder.current_pc();
+                            self.builder.patch_jump(j_null, null_pc);
+                            j_end
+                        }
+                        _ => unreachable!(),
+                    };
+                    let rhs = self.compile_expr(value)?;
+                    self.builder.emit(Op::Move { dst, src: rhs });
+                    self.compile_store_target(target, dst)?;
+                    let end_pc = self.builder.current_pc();
+                    self.builder.patch_jump(j_skip, end_pc);
+                    return Ok(dst);
+                }
                 let rhs = self.compile_expr(value)?;
                 match target.as_ref() {
                     JsExpr::Ident(name) => {
                         let final_val = if let Some(bop) = op {
                             let cur = self.compile_expr(target)?;
-                            let dst = self.builder.alloc_reg();
-                            let ic = self.builder.alloc_ic();
-                            let insn = match bop {
-                                BinaryOp::Add => Op::Add { dst, lhs: cur, rhs, ic },
-                                BinaryOp::Sub => Op::Sub { dst, lhs: cur, rhs, ic },
-                                BinaryOp::Mul => Op::Mul { dst, lhs: cur, rhs, ic },
-                                _ => Op::Div { dst, lhs: cur, rhs, ic },
-                            };
-                            self.builder.emit(insn);
-                            dst
+                            self.emit_binary_op(*bop, cur, rhs)
                         } else {
                             rhs
                         };
@@ -783,26 +1378,52 @@ impl JsCompiler {
                     } => {
                         let obj = self.compile_expr(object)?;
                         let name_idx = self.builder.add_const(Constant::Str(property.clone()));
+                        let final_val = if let Some(bop) = op {
+                            let cur = self.builder.alloc_reg();
+                            let ic_get = self.builder.alloc_ic();
+                            self.builder.emit(Op::GetProp {
+                                dst: cur,
+                                obj,
+                                name_idx,
+                                ic: ic_get,
+                            });
+                            self.emit_binary_op(*bop, cur, rhs)
+                        } else {
+                            rhs
+                        };
                         let ic = self.builder.alloc_ic();
                         self.builder.emit(Op::SetProp {
                             obj,
                             name_idx,
-                            val: rhs,
+                            val: final_val,
                             ic,
                         });
-                        Ok(rhs)
+                        Ok(final_val)
                     }
-                    JsExpr::Index { object, index } => {
+                    JsExpr::Index { object, index, .. } => {
                         let obj = self.compile_expr(object)?;
                         let key = self.compile_expr(index)?;
+                        let final_val = if let Some(bop) = op {
+                            let cur = self.builder.alloc_reg();
+                            let ic_get = self.builder.alloc_ic();
+                            self.builder.emit(Op::GetElem {
+                                dst: cur,
+                                obj,
+                                key,
+                                ic: ic_get,
+                            });
+                            self.emit_binary_op(*bop, cur, rhs)
+                        } else {
+                            rhs
+                        };
                         let ic = self.builder.alloc_ic();
                         self.builder.emit(Op::SetElem {
                             obj,
                             key,
-                            val: rhs,
+                            val: final_val,
                             ic,
                         });
-                        Ok(rhs)
+                        Ok(final_val)
                     }
                     _ => Err("SyntaxError: invalid assignment target".to_string()),
                 }
@@ -826,7 +1447,58 @@ impl JsCompiler {
                 self.builder.patch_jump(je, end);
                 Ok(dst)
             }
-            JsExpr::Call { callee, args } => {
+            JsExpr::Call {
+                callee,
+                args,
+                optional,
+            } => {
+                let has_spread = args.iter().any(|a| matches!(a, JsExpr::Spread(_)));
+                if has_spread {
+                    let c_reg = self.compile_expr(callee)?;
+                    let args_arr = self.compile_expr(&JsExpr::Array(args.clone()))?;
+                    let dst = self.builder.alloc_reg();
+                    self.builder.emit(Op::ApplySpread {
+                        dst,
+                        callee: c_reg,
+                        args_arr,
+                    });
+                    return Ok(dst);
+                }
+                if *optional {
+                    let c_reg = self.compile_expr(callee)?;
+                    let dst = self.builder.alloc_reg();
+                    let j_null = self.builder.emit(Op::JumpIfNullish {
+                        cond: c_reg,
+                        target: 0,
+                    });
+                    let mut aregs = Vec::with_capacity(args.len());
+                    for a in args {
+                        aregs.push(self.compile_expr(a)?);
+                    }
+                    let arg_base = self.builder.alloc_regs(aregs.len() as u16);
+                    for (i, r) in aregs.iter().enumerate() {
+                        self.builder.emit(Op::Move {
+                            dst: arg_base + i as u16,
+                            src: *r,
+                        });
+                    }
+                    let ic = self.builder.alloc_ic();
+                    self.builder.emit(Op::Call {
+                        dst,
+                        callee: c_reg,
+                        arg_base,
+                        argc: aregs.len() as u16,
+                        ic,
+                    });
+                    let j_end = self.builder.emit(Op::Jump { target: 0 });
+                    let npc = self.builder.current_pc();
+                    self.builder.patch_jump(j_null, npc);
+                    let u_idx = self.builder.add_const(Constant::Imm(ImmKind::JsUndefined, 0));
+                    self.builder.emit(Op::LoadConst { dst, idx: u_idx });
+                    let end = self.builder.current_pc();
+                    self.builder.patch_jump(j_end, end);
+                    return Ok(dst);
+                }
                 // Fast-path well-known static builtin calls like `console.log(...)`, `Math.sqrt(...)`.
                 if let JsExpr::Member {
                     object, property, ..
@@ -952,14 +1624,7 @@ impl JsCompiler {
                 Ok(dst)
             }
             JsExpr::New { callee, args } => {
-                let ctor = if let JsExpr::Ident(name) = callee.as_ref() {
-                    let r = self.builder.alloc_reg();
-                    let idx = self.builder.add_const(Constant::Builtin(name.clone()));
-                    self.builder.emit(Op::LoadConst { dst: r, idx });
-                    r
-                } else {
-                    self.compile_expr(callee)?
-                };
+                let ctor = self.compile_expr(callee)?;
                 let mut aregs = Vec::with_capacity(args.len());
                 for a in args {
                     aregs.push(self.compile_expr(a)?);
@@ -1021,10 +1686,31 @@ impl JsCompiler {
                 });
                 Ok(dst)
             }
-            JsExpr::Index { object, index } => {
+            JsExpr::Index {
+                object,
+                index,
+                optional,
+            } => {
                 let obj = self.compile_expr(object)?;
-                let key = self.compile_expr(index)?;
                 let dst = self.builder.alloc_reg();
+                if *optional {
+                    let j_null = self.builder.emit(Op::JumpIfNullish {
+                        cond: obj,
+                        target: 0,
+                    });
+                    let key = self.compile_expr(index)?;
+                    let ic = self.builder.alloc_ic();
+                    self.builder.emit(Op::GetElem { dst, obj, key, ic });
+                    let j_end = self.builder.emit(Op::Jump { target: 0 });
+                    let npc = self.builder.current_pc();
+                    self.builder.patch_jump(j_null, npc);
+                    let u_idx = self.builder.add_const(Constant::Imm(ImmKind::JsUndefined, 0));
+                    self.builder.emit(Op::LoadConst { dst, idx: u_idx });
+                    let end = self.builder.current_pc();
+                    self.builder.patch_jump(j_end, end);
+                    return Ok(dst);
+                }
+                let key = self.compile_expr(index)?;
                 let ic = self.builder.alloc_ic();
                 self.builder.emit(Op::GetElem { dst, obj, key, ic });
                 Ok(dst)
@@ -1035,6 +1721,25 @@ impl JsCompiler {
                 is_async,
                 body,
             } => self.compile_fn(name.as_deref().unwrap_or("anon"), params, *is_async, body),
+            JsExpr::ClassExpr {
+                name,
+                super_class,
+                methods,
+            } => self.compile_class(
+                name.as_deref().unwrap_or("AnonClass"),
+                super_class.as_deref(),
+                methods,
+            ),
+            JsExpr::Super => {
+                let dst = self.builder.alloc_reg();
+                self.builder.emit(Op::LoadThis { dst });
+                Ok(dst)
+            }
+            JsExpr::NewTarget => {
+                let dst = self.builder.alloc_reg();
+                self.builder.emit(Op::LoadNewTarget { dst });
+                Ok(dst)
+            }
             JsExpr::Await(inner) => {
                 let src = self.compile_expr(inner)?;
                 let dst = self.builder.alloc_reg();
@@ -1116,9 +1821,31 @@ pub fn compile_program(id: u64, name: &str, program: &JsProgram) -> Result<Bytec
     };
     let mut compiler = JsCompiler::new(id, name, lang, &[], false);
     let mut last = None;
+    // Hoist top-level function declarations before executing statements.
     for stmt in &program.body {
-        if let Some(r) = compiler.compile_stmt(stmt)? {
-            last = Some(r);
+        if let JsStmt::FnDecl {
+            name,
+            params,
+            is_async,
+            body,
+        } = stmt
+        {
+            let fn_reg = compiler.compile_fn(name, params, *is_async, body)?;
+            let name_idx = compiler.builder.add_const(Constant::Str(name.clone()));
+            let ic = compiler.builder.alloc_ic();
+            compiler.builder.emit(Op::StoreGlobal {
+                name_idx,
+                src: fn_reg,
+                ic,
+            });
+            last = Some(fn_reg);
+        }
+    }
+    for stmt in &program.body {
+        if !matches!(stmt, JsStmt::FnDecl { .. }) {
+            if let Some(r) = compiler.compile_stmt(stmt)? {
+                last = Some(r);
+            }
         }
     }
     let ret = match last {
@@ -1132,6 +1859,18 @@ pub fn compile_program(id: u64, name: &str, program: &JsProgram) -> Result<Bytec
 /// Parse and compile JavaScript source code to a [`BytecodeProto`].
 pub fn compile_js_source(id: u64, name: &str, source: &str) -> Result<BytecodeProto, String> {
     let program = parse_js(source)?;
+    compile_program(id, name, &program)
+}
+
+/// Parse and compile JavaScript or TypeScript source code with explicit script/module mode.
+pub fn compile_js_source_with_mode(
+    id: u64,
+    name: &str,
+    source: &str,
+    is_module: bool,
+    is_ts: bool,
+) -> Result<BytecodeProto, String> {
+    let program = parse_js_with_mode(source, is_module, is_ts)?;
     compile_program(id, name, &program)
 }
 
@@ -1217,7 +1956,7 @@ fn collect_expr_captures(expr: &JsExpr, locals: &HashSet<String>, out: &mut Hash
             collect_expr_captures(target, locals, out);
             collect_expr_captures(value, locals, out);
         }
-        JsExpr::Call { callee, args } | JsExpr::New { callee, args } => {
+        JsExpr::Call { callee, args, .. } | JsExpr::New { callee, args } => {
             collect_expr_captures(callee, locals, out);
             for a in args {
                 collect_expr_captures(a, locals, out);

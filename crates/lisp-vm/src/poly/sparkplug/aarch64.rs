@@ -39,15 +39,17 @@ impl AArch64Buffer {
         out
     }
 
-    /// `stp x29, x30, [sp, #-16]!; mov x29, sp; mov x19, x0` (save `regs` in callee-saved `x19`).
+    /// `stp x29, x30, [sp, #-16]!; mov x29, sp; stp x19, x20, [sp, #-16]!; mov x19, x0`
     pub fn emit_prologue(&mut self) {
         self.words.push(0xA9BF_7BFD); // stp x29, x30, [sp, #-16]!
         self.words.push(0x9100_03FD); // mov x29, sp
+        self.words.push(0xA9BF_53F3); // stp x19, x20, [sp, #-16]!
         self.words.push(0xAA00_03F3); // mov x19, x0
     }
 
-    /// `ldp x29, x30, [sp], #16; ret`
+    /// `ldp x19, x20, [sp], #16; ldp x29, x30, [sp], #16; ret`
     pub fn emit_epilogue(&mut self) {
+        self.words.push(0xA8C1_53F3); // ldp x19, x20, [sp], #16
         self.words.push(0xA8C1_7BFD); // ldp x29, x30, [sp], #16
         self.words.push(0xD65F_03C0); // ret
     }
@@ -324,6 +326,29 @@ pub fn emit_aarch64_polyglot(proto: &BytecodeProto) -> AArch64Buffer {
     buf.words.push(0xAA00_03F3);
     buf.words.push(0xAA01_03F4);
 
+    // OSR / dynamic resume dispatch table on ctx.osr_entry_pc (offset 0).
+    let mut osr_jumps: Vec<(usize, u32)> = Vec::new();
+    buf.words.push(0xB940_0269); // ldr w9, [x19, #0]
+    let skip_osr = buf.words.len();
+    buf.words.push(0x3400_0009); // cbz w9, start_word
+    for pc in 1..op_count {
+        if pc < 4096 {
+            buf.words.push(0x7100_013F | ((pc as u32) << 10)); // cmp w9, #pc
+        } else {
+            let pcu = pc as u32;
+            buf.words.push(0x5280_000A | ((pcu & 0xFFFF) << 5)); // movz w10, lo
+            if pcu > 0xFFFF {
+                buf.words.push(0x72A0_000A | ((pcu >> 16) << 5)); // movk w10, hi, lsl #16
+            }
+            buf.words.push(0x6B0A_013F); // cmp w9, w10
+        }
+        let beq_idx = buf.words.len();
+        buf.words.push(0x5400_0000); // b.eq target (cond=0 eq)
+        osr_jumps.push((beq_idx, pc as u32));
+    }
+    let start_word = buf.words.len();
+    buf.patch_branch(skip_osr, start_word, true);
+
     for (pc, op) in proto.ops.iter().enumerate() {
         pc_words.push(buf.words.len());
         match op {
@@ -334,19 +359,19 @@ pub fn emit_aarch64_polyglot(proto: &BytecodeProto) -> AArch64Buffer {
             }
             Op::JumpIfFalse { cond, target } => {
                 buf.words.push(0xAA13_03E0); // mov x0, x19
-                buf.words.push(0x5280_0001 | (((*cond as u32) & 0xFFFF) << 5)); // mov w1, #cond
+                emit_mov_w1_u32(&mut buf, *cond as u32);
                 buf.words.push(0xF940_0A90); // ldr x16, [x20, #16]
                 buf.words.push(0xD63F_0200); // blr x16
-                buf.words.push(0xAA00_03E9); // mov x9, x0
+                buf.words.push(0x2A00_03E9); // mov w9, w0 (zero-extend i32)
                 let p = buf.emit_cbz_x9_placeholder();
                 jumps.push((p, *target, true));
             }
             Op::JumpIfTrue { cond, target } => {
                 buf.words.push(0xAA13_03E0);
-                buf.words.push(0x5280_0001 | (((*cond as u32) & 0xFFFF) << 5));
+                emit_mov_w1_u32(&mut buf, *cond as u32);
                 buf.words.push(0xF940_0A90); // ldr x16, [x20, #16]
                 buf.words.push(0xD63F_0200); // blr x16
-                buf.words.push(0xAA00_03E9);
+                buf.words.push(0x2A00_03E9); // mov w9, w0 (zero-extend i32)
                 let p = buf.emit_cbnz_x9_placeholder();
                 jumps.push((p, *target, true));
             }
@@ -357,15 +382,15 @@ pub fn emit_aarch64_polyglot(proto: &BytecodeProto) -> AArch64Buffer {
                     live_reg_bitmap: 0,
                 });
                 buf.words.push(0xAA13_03E0);
-                buf.words.push(0x5280_0001 | (((pc as u32) & 0xFFFF) << 5));
+                emit_mov_w1_u32(&mut buf, pc as u32);
                 buf.words.push(0xF940_0690); // ldr x16, [x20, #8]
                 buf.words.push(0xD63F_0200); // blr x16
-                buf.words.push(0xAA00_03E9);
+                buf.words.push(0x2A00_03E9); // mov w9, w0 (zero-extend i32)
                 exit_jumps.push((buf.emit_cbnz_x9_placeholder(), true));
             }
             Op::Return { src } => {
                 buf.words.push(0xAA13_03E0);
-                buf.words.push(0x5280_0001 | (((*src as u32) & 0xFFFF) << 5));
+                emit_mov_w1_u32(&mut buf, *src as u32);
                 buf.words.push(0xF940_0E90); // ldr x16, [x20, #24]
                 buf.words.push(0xD63F_0200); // blr x16
                 buf.words.push(0x5280_0000); // mov w0, #0
@@ -373,10 +398,10 @@ pub fn emit_aarch64_polyglot(proto: &BytecodeProto) -> AArch64Buffer {
             }
             _ => {
                 buf.words.push(0xAA13_03E0);
-                buf.words.push(0x5280_0001 | (((pc as u32) & 0xFFFF) << 5));
+                emit_mov_w1_u32(&mut buf, pc as u32);
                 buf.words.push(0xF940_0290); // ldr x16, [x20, #0]
                 buf.words.push(0xD63F_0200); // blr x16
-                buf.words.push(0xAA00_03E9);
+                buf.words.push(0x2A00_03E9); // mov w9, w0 (zero-extend i32)
                 exit_jumps.push((buf.emit_cbnz_x9_placeholder(), true));
             }
         }
@@ -399,9 +424,24 @@ pub fn emit_aarch64_polyglot(proto: &BytecodeProto) -> AArch64Buffer {
             .unwrap_or(end_word);
         buf.patch_branch(patch_idx, tgt, is_cb);
     }
+    for (patch_idx, target_bc) in osr_jumps {
+        let tgt = pc_words
+            .get(target_bc as usize)
+            .copied()
+            .unwrap_or(end_word);
+        buf.patch_branch(patch_idx, tgt, true);
+    }
     for (patch_idx, is_cb) in exit_jumps {
         buf.patch_branch(patch_idx, epilogue_word, is_cb);
     }
     buf.supported_all = true;
     buf
+}
+
+#[inline]
+fn emit_mov_w1_u32(buf: &mut AArch64Buffer, val: u32) {
+    buf.words.push(0x5280_0001 | ((val & 0xFFFF) << 5)); // movz w1, lo
+    if val > 0xFFFF {
+        buf.words.push(0x72A0_0001 | ((val >> 16) << 5)); // movk w1, hi, lsl #16
+    }
 }

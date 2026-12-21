@@ -870,3 +870,81 @@ fn aarch64_sparkplug_abi_and_native_osr_polyglot() {
     assert!(caught.strict_eq(&PolyValue::Int(42)));
     assert!(cache.polyglot_native_runs >= 1);
 }
+
+#[test]
+fn elc_strict_transpile_matches_ported_bytecode_opcodes() {
+    use lisp_vm::poly::elc_transpile::{elc_op, transpile_elc_strict};
+    use lisp_vm::poly::engine_switch::{EngineMode, EngineStats, dispatch_proto};
+    use lisp_vm::poly::maglev::lower_cranelift::MaglevCache;
+
+    // Exact GNU/FEmacs bytecode for `(byte-compile (lambda (a b) (+ (* a 3) (- b 1))))`:
+    // stack-ref1, const0(3), Bmult(0o137), stack-ref1, Bsub1(0o123), Bplus(0o134), Breturn(0o207).
+    let code = [1u8, 192, 95, 1, 83, 92, 135];
+    let consts = [Constant::Int(3)];
+    let proto = Arc::new(
+        transpile_elc_strict(9601, "elc_arith_exact", 2, &code, &consts)
+            .expect("exact bytecode must transpile strictly"),
+    );
+
+    let mut heap = PolyHeap::new();
+    let mut sparkplug = SparkplugCache::new();
+    let mut maglev = MaglevCache::new();
+    let mut stats = EngineStats::default();
+
+    let single = dispatch_proto(
+        EngineMode::PolyFull,
+        &mut heap,
+        &mut sparkplug,
+        &mut maglev,
+        &mut stats,
+        Arc::clone(&proto),
+        &[PolyValue::Int(10), PolyValue::Int(7)],
+        &[],
+    )
+    .expect("eval f(10, 7)");
+    assert!(single.strict_eq(&PolyValue::Int(36)), "expected 36, got {single:?}");
+
+    // Exercise Tier 0 -> Tier 1 Sparkplug -> Tier 2 Maglev across 60 invocations.
+    let mut sum50 = 0i64;
+    for i in 0..60i64 {
+        let out = dispatch_proto(
+            EngineMode::PolyFull,
+            &mut heap,
+            &mut sparkplug,
+            &mut maglev,
+            &mut stats,
+            Arc::clone(&proto),
+            &[PolyValue::Int(i), PolyValue::Int(7)],
+            &[],
+        )
+        .expect("eval f(i, 7)");
+        let val = match out {
+            PolyValue::Int(n) => n,
+            other => panic!("expected Int, got {other:?}"),
+        };
+        assert_eq!(val, i * 3 + 6);
+        if i < 50 {
+            sum50 += val;
+        }
+    }
+    assert_eq!(sum50, 3975);
+    assert!(stats.tier0_runs >= 1);
+    assert!(stats.sparkplug_runs + stats.maglev_runs >= 1);
+
+    // Verify `Bstack_set` (0o262): offset=1 overwrites the slot immediately below TOS.
+    // For `(lambda (a b) ...)` initial stack is [a, b]. Push const0(99) -> [a, b, 99].
+    // `stack-set 1` pops 99 and stores into stack[len - 1] = b slot -> [a, 99].
+    // `return` pops and returns 99.
+    let stack_set_code = [elc_op::CONSTANT, elc_op::STACK_SET, 1, elc_op::RETURN];
+    let stack_set_proto = Arc::new(
+        transpile_elc_strict(9602, "elc_stack_set_exact", 2, &stack_set_code, &[Constant::Int(99)])
+            .expect("stack-set bytecode must transpile strictly"),
+    );
+    let ss_out = execute_proto(&mut heap, stack_set_proto, &[PolyValue::Int(10), PolyValue::Int(20)])
+        .expect("exec stack-set");
+    assert!(ss_out.strict_eq(&PolyValue::Int(99)), "expected 99, got {ss_out:?}");
+
+    // Strict mode must reject branch/comparison opcodes (e.g. `GOTO`, `LSS`).
+    assert!(transpile_elc_strict(9603, "reject_cmp", 2, &[elc_op::LSS, elc_op::RETURN], &[]).is_none());
+    assert!(transpile_elc_strict(9604, "reject_goto", 0, &[elc_op::GOTO, 0, 0], &[]).is_none());
+}

@@ -78,26 +78,22 @@ pub mod elc_op {
     pub const AREF: u8 = 0o110;
     pub const ASET: u8 = 0o111;
     pub const SYMBOL_VALUE: u8 = 0o112;
-    pub const PLUS: u8 = 0o113;
-    pub const DIFF: u8 = 0o114;
-    pub const MULT: u8 = 0o115;
-    pub const QUO: u8 = 0o116;
-    pub const MAX: u8 = 0o117;
-    pub const EQLSIGN: u8 = 0o120;
-    pub const LSS: u8 = 0o121;
-    pub const GTR: u8 = 0o122;
+    pub const CONCAT2: u8 = 0o120;
+    pub const CONCAT3: u8 = 0o121;
+    pub const CONCAT4: u8 = 0o122;
     pub const SUB1: u8 = 0o123;
     pub const ADD1: u8 = 0o124;
-    pub const MIN: u8 = 0o125;
-    pub const LEQ: u8 = 0o127;
-    pub const GEQ: u8 = 0o130;
-    pub const SETCAR: u8 = 0o131;
-    pub const SETCDR: u8 = 0o132;
+    pub const EQLSIGN: u8 = 0o125;
+    pub const GTR: u8 = 0o126;
+    pub const LSS: u8 = 0o127;
+    pub const LEQ: u8 = 0o130;
+    pub const GEQ: u8 = 0o131;
+    pub const DIFF: u8 = 0o132;
     pub const NEGATE: u8 = 0o133;
-    pub const CAR_SAFE: u8 = 0o134;
-    pub const CDR_SAFE: u8 = 0o135;
-    pub const NCONC: u8 = 0o136;
-    pub const REM: u8 = 0o137;
+    pub const PLUS: u8 = 0o134;
+    pub const MAX: u8 = 0o135;
+    pub const MIN: u8 = 0o136;
+    pub const MULT: u8 = 0o137;
 
     pub const POINT: u8 = 0o140;
     pub const GOTO_CHAR: u8 = 0o142;
@@ -105,13 +101,11 @@ pub mod elc_op {
     pub const POINT_MAX: u8 = 0o144;
     pub const POINT_MIN: u8 = 0o145;
     pub const CHAR_AFTER: u8 = 0o146;
-    pub const CURRENT_BUFFER: u8 = 0o155;
-    pub const SET_BUFFER: u8 = 0o156;
+    pub const CURRENT_BUFFER: u8 = 0o160;
+    pub const SET_BUFFER: u8 = 0o161;
     pub const SAVE_CURRENT_BUFFER: u8 = 0o162;
 
-    pub const UNWIND_PROTECT: u8 = 0o172;
-    pub const CONSTANT2: u8 = 0o200;
-    pub const DUP: u8 = 0o201;
+    pub const CONSTANT2: u8 = 0o201;
     pub const GOTO: u8 = 0o202;
     pub const GOTO_IF_NIL: u8 = 0o203;
     pub const GOTO_IF_NOT_NIL: u8 = 0o204;
@@ -119,27 +113,33 @@ pub mod elc_op {
     pub const GOTO_IF_NOT_NIL_ELSE_POP: u8 = 0o206;
     pub const RETURN: u8 = 0o207;
     pub const DISCARD: u8 = 0o210;
+    pub const DUP: u8 = 0o211;
     pub const SAVE_EXCURSION: u8 = 0o212;
     pub const SAVE_RESTRICTION: u8 = 0o214;
-    pub const CONCAT2: u8 = 0o221;
-    pub const CONCAT3: u8 = 0o222;
-    pub const CONCAT4: u8 = 0o223;
-    pub const CONCATN: u8 = 0o224;
-    pub const LISTN: u8 = 0o227;
-    pub const INSERTN: u8 = 0o230;
-    pub const DISCARDN: u8 = 0o237;
-    pub const SWITCH: u8 = 0o240;
-    pub const STACK_SET: u8 = 0o241;
-    pub const STACK_SET2: u8 = 0o242;
-    pub const NUMBERP: u8 = 0o245;
-    pub const INTEGERP: u8 = 0o246;
-    pub const EQUAL: u8 = 0o247;
-    pub const MEMBER: u8 = 0o250;
-    pub const ASSQ: u8 = 0o251;
-    pub const NTHCDR: u8 = 0o252;
-    pub const ELT: u8 = 0o253;
-    pub const NREVERSE: u8 = 0o254;
+    pub const UNWIND_PROTECT: u8 = 0o216;
+    pub const EQUAL: u8 = 0o232;
+    pub const NTHCDR: u8 = 0o233;
+    pub const ELT: u8 = 0o234;
+    pub const MEMBER: u8 = 0o235;
+    pub const ASSQ: u8 = 0o236;
+    pub const NREVERSE: u8 = 0o237;
+    pub const SETCAR: u8 = 0o240;
+    pub const SETCDR: u8 = 0o241;
+    pub const CAR_SAFE: u8 = 0o242;
+    pub const CDR_SAFE: u8 = 0o243;
+    pub const NCONC: u8 = 0o244;
+    pub const QUO: u8 = 0o245;
+    pub const REM: u8 = 0o246;
+    pub const NUMBERP: u8 = 0o247;
+    pub const INTEGERP: u8 = 0o250;
     pub const MAKE_CLOSURE: u8 = 0o256;
+    pub const LISTN: u8 = 0o257;
+    pub const CONCATN: u8 = 0o260;
+    pub const INSERTN: u8 = 0o261;
+    pub const STACK_SET: u8 = 0o262;
+    pub const STACK_SET2: u8 = 0o263;
+    pub const DISCARDN: u8 = 0o266;
+    pub const SWITCH: u8 = 0o267;
     pub const CONSTANT: u8 = 0o300;
 }
 
@@ -249,9 +249,9 @@ fn read_idx_operand(
 }
 
 /// Transpile an `.elc` bytecode stream strictly: returns `Some(proto)` ONLY when every
-/// opcode is a pure register/stack/integer/comparison/branch/constant/return instruction
+/// opcode is a straight-line pure register/stack/integer/constant/return instruction
 /// guaranteed to have 100% identical semantics to GNU/FEmacs bytecode (zero `specpdl`,
-/// dynamic-variable, buffer, or arbitrary call side effects).
+/// branch, comparison/truthiness, dynamic-variable, buffer, or arbitrary call side effects).
 pub fn transpile_elc_strict(
     id: u64,
     name: &str,
@@ -262,13 +262,13 @@ pub fn transpile_elc_strict(
     if code.is_empty() {
         return None;
     }
-    // Pre-scan bytecode stream strictly so only 100% pure ops enter the poly pipeline.
+    // Pre-scan bytecode stream strictly so only 100% pure straight-line integer ops enter the poly pipeline.
     let mut pc = 0usize;
     while pc < code.len() {
         let b = code[pc];
         pc += 1;
         match b {
-            0o00..=0o07 => {
+            0o01..=0o07 => {
                 let off = b - elc_op::STACK_REF;
                 if off == 6 {
                     pc = pc.checked_add(1)?;
@@ -276,19 +276,11 @@ pub fn transpile_elc_strict(
                     pc = pc.checked_add(2)?;
                 }
             }
-            elc_op::CONSTANT2
-            | elc_op::GOTO
-            | elc_op::GOTO_IF_NIL
-            | elc_op::GOTO_IF_NOT_NIL
-            | elc_op::GOTO_IF_NIL_ELSE_POP
-            | elc_op::GOTO_IF_NOT_NIL_ELSE_POP => {
+            elc_op::CONSTANT2 | elc_op::STACK_SET2 => {
                 pc = pc.checked_add(2)?;
             }
             elc_op::STACK_SET | elc_op::DISCARDN => {
                 pc = pc.checked_add(1)?;
-            }
-            elc_op::STACK_SET2 => {
-                pc = pc.checked_add(2)?;
             }
             elc_op::DUP
             | elc_op::DISCARD
@@ -298,12 +290,6 @@ pub fn transpile_elc_strict(
             | elc_op::ADD1
             | elc_op::SUB1
             | elc_op::NEGATE
-            | elc_op::EQLSIGN
-            | elc_op::LSS
-            | elc_op::GTR
-            | elc_op::LEQ
-            | elc_op::GEQ
-            | elc_op::NOT
             | elc_op::RETURN
             | 0o300..=0o377 => {}
             _ => return None,
@@ -312,10 +298,10 @@ pub fn transpile_elc_strict(
             return None;
         }
     }
-    // Constants must be pure immediate/scalar values so return values match without conversion drift.
+    // Constants must be bounded pure integers so arithmetic stays strictly inside non-overflowing i64 / fixnum bounds.
     if !consts
         .iter()
-        .all(|c| matches!(c, Constant::Nil | Constant::Bool(_) | Constant::Int(_)))
+        .all(|c| matches!(c, Constant::Int(v) if (-1_000_000_000..=1_000_000_000).contains(v)))
     {
         return None;
     }
@@ -380,14 +366,14 @@ pub fn transpile_elc(
                     opcode: byte,
                     message: "stack-set underflow".to_string(),
                 })?;
-                if offset >= stack.len() {
+                if offset == 0 || offset > stack.len() {
                     return Err(TranspileError {
                         pc: op_pc,
                         opcode: byte,
                         message: "stack-set offset out of bounds".to_string(),
                     });
                 }
-                let idx = stack.len() - 1 - offset;
+                let idx = stack.len() - offset;
                 let slot = stack[idx];
                 b.emit(Op::Move { dst: slot, src: val });
             }
@@ -398,14 +384,14 @@ pub fn transpile_elc(
                     opcode: byte,
                     message: "stack-set2 underflow".to_string(),
                 })?;
-                if offset >= stack.len() {
+                if offset == 0 || offset > stack.len() {
                     return Err(TranspileError {
                         pc: op_pc,
                         opcode: byte,
                         message: "stack-set2 offset out of bounds".to_string(),
                     });
                 }
-                let idx = stack.len() - 1 - offset;
+                let idx = stack.len() - offset;
                 let slot = stack[idx];
                 b.emit(Op::Move { dst: slot, src: val });
             }
@@ -603,7 +589,15 @@ pub fn transpile_elc(
                 stack.push(dst);
             }
             elc_op::LISTN => {
-                let n = read_u16_le(code, &mut pc, op_pc, byte)? as usize;
+                if pc >= code.len() {
+                    return Err(TranspileError {
+                        pc: op_pc,
+                        opcode: byte,
+                        message: "truncated listN operand".to_string(),
+                    });
+                }
+                let n = code[pc] as usize;
+                pc += 1;
                 let items = pop_n(&mut stack, n, op_pc, byte)?;
                 let base = copy_contiguous(&mut b, &items);
                 let dst = b.alloc_reg();
@@ -627,7 +621,15 @@ pub fn transpile_elc(
                 stack.push(dst);
             }
             elc_op::CONCATN => {
-                let n = read_u16_le(code, &mut pc, op_pc, byte)? as usize;
+                if pc >= code.len() {
+                    return Err(TranspileError {
+                        pc: op_pc,
+                        opcode: byte,
+                        message: "truncated concatN operand".to_string(),
+                    });
+                }
+                let n = code[pc] as usize;
+                pc += 1;
                 let items = pop_n(&mut stack, n, op_pc, byte)?;
                 let base = copy_contiguous(&mut b, &items);
                 let dst = b.alloc_reg();
@@ -764,7 +766,15 @@ pub fn transpile_elc(
                 let _ = emit_builtin_call(&mut b, &mut stack, "insert", 1, op_pc, byte)?;
             }
             elc_op::INSERTN => {
-                let n = read_u16_le(code, &mut pc, op_pc, byte)? as usize;
+                if pc >= code.len() {
+                    return Err(TranspileError {
+                        pc: op_pc,
+                        opcode: byte,
+                        message: "truncated insertN operand".to_string(),
+                    });
+                }
+                let n = code[pc] as usize;
+                pc += 1;
                 let _ = emit_builtin_call(&mut b, &mut stack, "insert", n, op_pc, byte)?;
             }
             elc_op::CURRENT_BUFFER => {

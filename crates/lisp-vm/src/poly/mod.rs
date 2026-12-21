@@ -627,17 +627,19 @@ pub unsafe fn try_exec_elc_closure(
     if !STRINGP(bs_obj) || STRING_MULTIBYTE(bs_obj) || !VECTORP(vec_obj) {
         return None;
     }
-    // Convert arguments strictly: only fixnum/bool/nil enter the fast pure-.elc path.
+    // Convert arguments strictly: only bounded fixnums enter the fast pure-.elc path.
+    const MAX_STRICT_INT: i64 = 1_000_000_000;
     let mut poly_args = Vec::with_capacity(nargs as usize);
     for i in 0..nargs {
         // SAFETY: `args` has `nargs` valid `Lisp_Object` slots per `exec_byte_code` contract.
         let a = unsafe { *args.offset(i) };
         if FIXNUMP(a) {
-            poly_args.push(PolyValue::Int(XFIXNUM(a) as i64));
-        } else if NILP(a) {
-            poly_args.push(PolyValue::Nil);
-        } else if EQ(a, Qt()) {
-            poly_args.push(PolyValue::Bool(true));
+            let v = XFIXNUM(a) as i64;
+            if (-MAX_STRICT_INT..=MAX_STRICT_INT).contains(&v) {
+                poly_args.push(PolyValue::Int(v));
+            } else {
+                return None;
+            }
         } else {
             return None;
         }
@@ -668,11 +670,13 @@ pub unsafe fn try_exec_elc_closure(
                     for ci in 0..vlen {
                         let cv = AREF(vec_obj, ci as isize);
                         if FIXNUMP(cv) {
-                            consts.push(Constant::Int(XFIXNUM(cv) as i64));
-                        } else if NILP(cv) {
-                            consts.push(Constant::Nil);
-                        } else if EQ(cv, Qt()) {
-                            consts.push(Constant::Bool(true));
+                            let v = XFIXNUM(cv) as i64;
+                            if (-MAX_STRICT_INT..=MAX_STRICT_INT).contains(&v) {
+                                consts.push(Constant::Int(v));
+                            } else {
+                                pure = false;
+                                break;
+                            }
                         } else {
                             pure = false;
                             break;
@@ -718,8 +722,11 @@ pub unsafe fn try_exec_elc_closure(
             Err(_) => None,
         }
     })?;
-    // SAFETY: Called on the owning Lisp thread holding the VM lock.
-    Some(unsafe { poly_value_to_lisp(&result) })
+    match result {
+        // SAFETY: Called on the owning Lisp thread holding the VM lock.
+        PolyValue::Int(n) => Some(unsafe { make_int(n as intmax_t) }),
+        _ => None,
+    }
 }
 
 /// Bridge a [`PolyValue`] into a tagged `Lisp_Object` (primitives & persistent handles).

@@ -849,7 +849,17 @@ Runs the usual ange-ftp hook, but only for completion operations."
       (apply op args))))
 
 (declare-function dos-convert-standard-filename "dos-fns.el" (filename))
-(declare-function w32-convert-standard-filename "w32-fns.el" (filename))
+(defun w32-convert-standard-filename (filename)
+  "Translate Cygwin drives and replace characters forbidden in Windows names."
+  (save-match-data
+    (let* ((name (if (string-match "\\`/cygdrive/\\([A-Za-z]\\)/" filename)
+                     (concat (match-string 1 filename) ":/" (substring filename (match-end 0)))
+                   (copy-sequence filename)))
+           (start (if (string-match-p "\\`[a-zA-Z]:" name) 2 0)))
+      (while (string-match "[?*:<>|\"\000-\037]" name start)
+        (setq start (match-end 0))
+        (aset name (1- start) ?!))
+      name)))
 
 (defun convert-standard-filename (filename)
   "Convert a standard file's name to something suitable for the OS.

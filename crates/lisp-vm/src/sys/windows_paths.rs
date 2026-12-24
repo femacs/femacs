@@ -82,6 +82,28 @@ fn vm_filename(path: &Path) -> Result<String, c_int> {
     Ok(name)
 }
 
+pub(crate) fn long_filename(name: &str) -> Option<String> {
+    use windows_sys::Win32::Storage::FileSystem::GetLongPathNameW;
+
+    let input = wide(Path::new(name)).ok()?;
+    let mut buffer = vec![0u16; 260];
+    loop {
+        // SAFETY: input is terminated and buffer holds the supplied number of
+        // UTF-16 code units. On insufficient space the count includes the NUL.
+        let length =
+            unsafe { GetLongPathNameW(input.as_ptr(), buffer.as_mut_ptr(), buffer.len() as u32) }
+                as usize;
+        if length == 0 || length > 32768 {
+            return None;
+        }
+        if length < buffer.len() {
+            let long = String::from_utf16(&buffer[..length]).ok()?;
+            return vm_filename(Path::new(&long)).ok();
+        }
+        buffer.resize(length + 1, 0);
+    }
+}
+
 pub(crate) fn expand_filename(name: &str, base: &str) -> Result<String, c_int> {
     let name = Path::new(name);
     let combined = if name.as_os_str().is_empty() {

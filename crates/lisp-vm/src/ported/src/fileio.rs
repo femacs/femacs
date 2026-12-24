@@ -464,6 +464,17 @@ unsafe fn file_name_directory (filename: Lisp_Object) -> Lisp_Object
   }
 }
 
+#[cfg (windows)]
+DEFUN! ("w32-long-file-name", Fw32_long_file_name, Sw32_long_file_name, 1, 1, 0,
+       doc: "Return FILENAME with short Windows path components expanded, or nil if unavailable.",
+       (filename: Lisp_Object),
+       {
+  CHECK_STRING_NULL_BYTES (filename);
+  let Ok (name) = CStr::from_ptr (SSDATA (filename)).to_str () else { return Qnil (); };
+  let Some (expanded) = crate::sys::windows_paths::long_filename (name) else { return Qnil (); };
+  return make_specified_string_bytes (expanded.as_bytes (), -1, STRING_MULTIBYTE (filename));
+});
+
 DEFUN! ("file-name-directory", Ffile_name_directory, Sfile_name_directory,
        1, 1, 0,
        doc: "Return the directory component in file name FILENAME.\nReturn nil if FILENAME does not include a directory.\nOtherwise return a directory name.\nGiven a Unix syntax file name, returns a string ending in slash.",
@@ -6157,6 +6168,8 @@ pub unsafe extern "C-unwind" fn syms_of_fileio ()
   DEFSYM! (Qstdout, c"stdout");
   DEFSYM! (Qstderr, c"stderr");
   defsubr (Sfind_file_name_handler.as_mut_ptr ());
+  #[cfg (windows)]
+  defsubr (Sw32_long_file_name.as_mut_ptr ());
   defsubr (Sfile_name_directory.as_mut_ptr ());
   defsubr (Sfile_name_nondirectory.as_mut_ptr ());
   defsubr (Sunhandled_file_name_directory.as_mut_ptr ());

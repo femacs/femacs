@@ -2,6 +2,10 @@
 
 (require 'std/proc)
 
+(unless (and (equal (convert-standard-filename "/cygdrive/C/测试/a?b") "C:/测试/a!b")
+             (equal (convert-standard-filename "D:/x:y") "D:/x!y"))
+  (error "Drive prefix or filename conversion failed"))
+
 (let ((directory (make-temp-file "femacs 测试 " t)))
   (unwind-protect
       (let* ((default-directory (file-name-as-directory directory))
@@ -13,6 +17,9 @@
                        (while (< i n)
                          (setq total (+ total i) i (1+ i)))
                        total)))))
+        (unless (and (w32-long-file-name directory)
+                     (file-equal-p directory (file-truename directory)))
+          (error "Temporary directory truename lost its identity"))
         (let ((coding-system-for-write 'utf-8-unix))
           (write-region text nil file nil 'silent)
           (write-region "cwd-ok" nil "cwd.txt" nil 'silent))

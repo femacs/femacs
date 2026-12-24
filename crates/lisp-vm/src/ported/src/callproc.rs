@@ -310,9 +310,13 @@ const USABLE_POSIX_SPAWN: bool = false;
 /// <config.h 120>: `#define DIRECTORY_SEP '/'`.
 const DIRECTORY_SEP: c_char = b'/' as c_char;
 /// <config.h 2095>: `#define IS_DEVICE_SEP(_c_) 0` (the non-DOS value).
-#[inline(always)] fn IS_DEVICE_SEP (_c_: c_char) -> bool { let _ = _c_; false }
+#[inline(always)] fn IS_DEVICE_SEP (_c_: c_char) -> bool {
+  cfg! (windows) && _c_ == b':' as c_char
+}
 /// <config.h 2097>: `#define IS_DIRECTORY_SEP(_c_) ((_c_) == DIRECTORY_SEP)`.
-#[inline(always)] fn IS_DIRECTORY_SEP (_c_: c_char) -> bool { _c_ == DIRECTORY_SEP }
+#[inline(always)] fn IS_DIRECTORY_SEP (_c_: c_char) -> bool {
+  _c_ == DIRECTORY_SEP || (cfg! (windows) && _c_ == b'\\' as c_char)
+}
 
 /* Pattern used by call-process-region to make temp files.  */
 static Vtemp_file_name_pattern: VmGlobal<Lisp_Object> = VmGlobal::<Lisp_Object>::new (lisp_h_Qnil ());
@@ -2333,7 +2337,7 @@ pub unsafe extern "C-unwind" fn make_environment_block (current_dir: Lisp_Object
     lispstpcpy (temp, current_dir);
 
     /* C 1832-1838's `#ifdef DOS_NT` arm.  */
-    #[cfg (feature = "dos_nt")]
+    #[cfg (any (windows, feature = "dos_nt"))]
     {
       /* Get past the drive letter, so that d:/ is left alone.  */
       if i > 2 && IS_DEVICE_SEP (*temp.offset (1)) && IS_DIRECTORY_SEP (*temp.offset (2))
@@ -2804,7 +2808,14 @@ pub unsafe extern "C-unwind" fn syms_of_callproc ()
   DEFVAR_INT! (c"command-line-max-length", command_line_max_length,
     "Maximum length of a command and its arguments on this system.\nThis is measured in characters.\nUsed by `multiple-command-partition-arguments'.  Other code calls that\nfunction for cases in which it's known to be safe to run the command\nmultiple times on subsequent partitions of the list of arguments.\n(In a shell script, you might use the `xargs' utility.)");
   /* Divide it by 4 as a crude way to go bytes->characters.  */
-  (*command_line_max_length.as_mut_ptr ()) = sysconf (_SC_ARG_MAX) as EMACS_INT / 4;
+  #[cfg (not (windows))]
+  { (*command_line_max_length.as_mut_ptr ()) = sysconf (_SC_ARG_MAX) as EMACS_INT / 4; }
+  #[cfg (windows)]
+  {
+    // CreateProcessW includes the NUL in its 32767 UTF-16 units. A Unicode
+    // scalar takes at most two units.
+    (*command_line_max_length.as_mut_ptr ()) = (32767 - 1) / 2;
+  }
   /* C 2250-2251's `#else` arm (feature `no_sc_arg_max`).  */
   #[cfg (feature = "no_sc_arg_max")]
   { (*command_line_max_length.as_mut_ptr ()) = 4096; }

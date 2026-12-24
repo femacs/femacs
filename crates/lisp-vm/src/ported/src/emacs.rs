@@ -473,9 +473,15 @@ const COPYRIGHT: &CStr = c"Copyright (C) 2026 Free Software Foundation, Inc.";
 /// value in; the frozen table records `'/'`), with 2097's `IS_DIRECTORY_SEP` (the
 /// printf.rs/dired.rs shape: the macro keeps its name and expands at the use site).
 const DIRECTORY_SEP: u8 = b'/';
-macro_rules! IS_DIRECTORY_SEP { ($c:expr) => { ($c) as u8 == DIRECTORY_SEP }; }
+macro_rules! IS_DIRECTORY_SEP { ($c:expr) => {{
+  let c = ($c) as u8;
+  c == DIRECTORY_SEP || (cfg! (windows) && c == b'\\')
+}}; }
 /// C: `<config.h>` 423: `#define SEPCHAR ':'` (the frozen table's value).
+#[cfg (not (windows))]
 const SEPCHAR: c_char = b':' as c_char;
+#[cfg (windows)]
+const SEPCHAR: c_char = b';' as c_char;
 /// C: `<limits.h>`'s `PIPE_BUF` on this target (measured: 512); no mirror carries it.
 const PIPE_BUF: c_int = 512;
 /// C: `<unistd.h>`'s `_CS_PATH` (measured: 1 on the frozen target; bionic's `<unistd.h>`
@@ -1154,6 +1160,10 @@ unsafe fn argmatch (argv: *mut *mut c_char, argc: c_int, sstr: *const c_char,
    function-local statics keep C's meaning: `path` is memoised, `staticbuf[0]` is the "already
    initialised" flag.
    -------------------------------------------------------------------------------------- */
+#[cfg (windows)]
+unsafe fn default_PATH () -> *const c_char { c".".as_ptr () }
+
+#[cfg (not (windows))]
 unsafe fn default_PATH () -> *const c_char
 {
   // SAFETY: low-level VM/OS subsystem boundary; caller upholds active Lisp thread ownership, tagged `Lisp_Object` / buffer pointer validity, and `NonLocalExit` error propagation.
@@ -1251,6 +1261,7 @@ unsafe fn find_emacs_executable (argv0: *const c_char,
      path already, so just resolve symlinks and return the result.  */
   eassert! (! argv0.is_null ());
   if ! strchr (argv0, DIRECTORY_SEP as c_int).is_null ()
+    || (cfg! (windows) && !strchr (argv0, b'\\' as c_int).is_null ())
     {
       let mut val: *mut c_char = follow_if_symlink (argv0);
       if val.is_null ()
@@ -2174,6 +2185,24 @@ fn enter_top_level_recursive_edit () -> !
   }
 }
 
+#[cfg (windows)]
+unsafe fn grow_regex_stack_limit (_try_to_grow_stack: bool) {
+  let mut low = 0;
+  let mut high = 0;
+  // SAFETY: both bounds are writable. The regexp globals belong to this VM.
+  unsafe {
+    windows_sys::Win32::System::Threading::GetCurrentThreadStackLimits (&mut low, &mut high);
+    // PE stack reservations are fixed at thread creation. Apply the VM's
+    // existing per-failure budget and leave the same space for other frames.
+    let min_ratio = 20 * std::mem::size_of::<*mut c_char> ();
+    let ratio = min_ratio + min_ratio / 3;
+    let usable = high.saturating_sub (low).saturating_sub (30_000 * 50);
+    let budget = (usable / ratio * min_ratio) as ptrdiff_t;
+    (*emacs_re_safe_alloca.as_mut_ptr ()) = max (budget, MAX_ALLOCA);
+  }
+}
+
+#[cfg (not (windows))]
 unsafe fn grow_regex_stack_limit (try_to_grow_stack: bool)
 {
   // SAFETY: low-level VM/OS subsystem boundary; caller upholds single-threaded VM startup state

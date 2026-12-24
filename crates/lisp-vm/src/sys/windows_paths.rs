@@ -79,6 +79,16 @@ fn vm_filename(path: &Path) -> Result<String, c_int> {
     Ok(name)
 }
 
+pub(crate) fn expand_filename(name: &str, base: &str) -> Result<String, c_int> {
+    let name = Path::new(name);
+    let combined = if name.as_os_str().is_empty() {
+        PathBuf::from(base)
+    } else {
+        Path::new(base).join(name)
+    };
+    std::path::absolute(combined).map_err(error_code).and_then(|path| vm_filename(&path))
+}
+
 unsafe fn write_filename(name: &str, buffer: *mut c_char, capacity: usize) -> *mut c_char {
     let required = name.len() + 1;
     if required > capacity {

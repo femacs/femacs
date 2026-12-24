@@ -6731,7 +6731,23 @@ DEFUN! ("get-internal-run-time", Fget_internal_run_time, Sget_internal_run_time,
        doc: "Return the current run time used by Emacs.\nThe time is returned as in the style of `current-time'.\n\nOn systems that can't determine the run time, `get-internal-run-time'\ndoes the same thing as `current-time'.  ",
        (),
        {
+  #[cfg (windows)]
+  {
+    use windows_sys::Win32::Foundation::FILETIME;
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
+    let mut created = FILETIME::default ();
+    let mut exited = FILETIME::default ();
+    let mut kernel = FILETIME::default ();
+    let mut user = FILETIME::default ();
+    // SAFETY: this process is live, and each output is a distinct writable FILETIME.
+    if GetProcessTimes (GetCurrentProcess (), &mut created, &mut exited, &mut kernel, &mut user) == 0
+      { xsignal0 (Qerror ()); }
+    let ticks = |t: FILETIME| (u64::from (t.dwHighDateTime) << 32) | u64::from (t.dwLowDateTime);
+    let elapsed = ticks (user) + ticks (kernel);
+    return make_lisp_s_us ((elapsed / 10_000_000) as time_t, ((elapsed % 10_000_000) / 10) as c_long);
+  }
   /* C 4536-4560: `#ifdef HAVE_GETRUSAGE` is live (HAVE_GETRUSAGE is 1).  */
+  #[cfg (not (windows))]
   {
     let mut usage: rusage = std::mem::zeroed ();
     let mut secs: time_t;

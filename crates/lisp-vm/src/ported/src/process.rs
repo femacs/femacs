@@ -9850,6 +9850,7 @@ pub unsafe fn catch_child_signal ()
 
 /* Limit the number of open files to the value it had at startup.  */
 /* C 8678-8685: `restore_nofile_limit`.  */
+#[cfg (not (windows))]
 #[unsafe(no_mangle)]
 pub unsafe fn restore_nofile_limit ()
 {
@@ -9954,7 +9955,7 @@ pub unsafe fn init_process_emacs (sockfd: c_int)
 
   /* `#ifdef HAVE_SETRLIMIT` is live.  */
   /* Don't allocate more than FD_SETSIZE file descriptors for Emacs itself.  ...  */
-  #[cfg (feature = "isolate_vm")]
+  #[cfg (all (not (windows), feature = "isolate_vm"))]
   if crate::sys::isolate::is_isolate_active () {
     static NOFILE_ONCE: std::sync::Once = std::sync::Once::new ();
     NOFILE_ONCE.call_once (|| {
@@ -9978,7 +9979,7 @@ pub unsafe fn init_process_emacs (sockfd: c_int)
           { (*nofile_limit.as_mut_ptr ()).rlim_cur = 0; }
       }
   }
-  #[cfg (not (feature = "isolate_vm"))]
+  #[cfg (not (any (windows, feature = "isolate_vm")))]
   {
     if (getrlimit (RLIMIT_NOFILE, nofile_limit.as_mut_ptr ()) != 0)
       { (*nofile_limit.as_mut_ptr ()).rlim_cur = 0; }

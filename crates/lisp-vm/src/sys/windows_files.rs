@@ -67,7 +67,10 @@ pub(super) fn fd_handle(fd: c_int) -> Result<HANDLE, c_int> {
     }
 }
 
-unsafe fn file_info<T: Default>(handle: HANDLE, class: FILE_INFO_BY_HANDLE_CLASS) -> io::Result<T> {
+pub(super) unsafe fn file_info<T: Default>(
+    handle: HANDLE,
+    class: FILE_INFO_BY_HANDLE_CLASS,
+) -> io::Result<T> {
     let mut info = T::default();
     // SAFETY: the caller supplies a live handle and T with the queried class's layout.
     if unsafe {

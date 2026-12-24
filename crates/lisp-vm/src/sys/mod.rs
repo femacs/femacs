@@ -18,9 +18,11 @@ pub mod signal_names;
 pub mod strcase;
 pub mod timespec;
 #[cfg(windows)]
+mod windows_directory;
+#[cfg(windows)]
 mod windows_files;
 #[cfg(windows)]
-mod windows_paths;
+pub(crate) mod windows_paths;
 #[cfg(windows)]
 pub(crate) mod windows_process;
 #[cfg(windows)]

@@ -126,6 +126,21 @@ macro_rules! WIN32_LEAN_AND_MEAN { () => {}; }
    docs/ports/boot-time.md instead of being carried (P-08).  */
 
 /* C 83-84: `static int get_boot_time_uncached (struct timespec *p_boot_time)`.  */
+#[cfg (windows)]
+unsafe fn get_boot_time_uncached (p_boot_time: *mut timespec) -> c_int {
+  // SAFETY: the caller provides a writable record. The Windows clock adapter
+  // uses clock 7 for uptime including suspension.
+  unsafe {
+    let now = current_timespec ();
+    let mut uptime = make_timespec (0, 0);
+    if crate::u_lib_gettime::clock_gettime (7, &mut uptime) != 0
+      { return -1; }
+    p_boot_time.write (timespec_sub (now, uptime));
+    0
+  }
+}
+
+#[cfg (not (windows))]
 unsafe fn get_boot_time_uncached (p_boot_time: *mut timespec) -> c_int
 {
   // SAFETY: POSIX/gnulib C-ABI boundary wrapper; caller upholds pointer/descriptor preconditions and checks `errno`/return status on failure.

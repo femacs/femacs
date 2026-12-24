@@ -22,8 +22,13 @@ macro_rules! _IS_DRIVE_LETTER {
 }
 
 /* # define ISSLASH(C) ((C) == '/')  */
+#[cfg(not(windows))]
 macro_rules! ISSLASH {
     ($c:expr) => { (($c) == '/' as c_char) };
+}
+#[cfg(windows)]
+macro_rules! ISSLASH {
+    ($c:expr) => { matches!(($c) as u8, b'/' | b'\\') };
 }
 /* # define HAS_DEVICE(Filename) ((void) (Filename), 0)  */
 macro_rules! HAS_DEVICE {
@@ -38,18 +43,38 @@ macro_rules! FILE_SYSTEM_PREFIX_LEN {
 pub const FILE_SYSTEM_DRIVE_PREFIX_CAN_BE_RELATIVE: c_int = 0;
 macro_rules! FILE_SYSTEM_DRIVE_PREFIX_CAN_BE_RELATIVE { () => { 0 }; }
 /* # define IS_ABSOLUTE_FILE_NAME(Filename) ISSLASH ((Filename)[0])  */
+#[cfg(not(windows))]
 macro_rules! IS_ABSOLUTE_FILE_NAME {
     ($filename:expr) => { ISSLASH! (*($filename).offset (0)) };
 }
+#[cfg(windows)]
+macro_rules! IS_ABSOLUTE_FILE_NAME {
+    ($filename:expr) => {{
+        let filename = $filename;
+        ISSLASH! (*filename)
+            || (_IS_DRIVE_LETTER! (*filename) && *filename.add(1) == b':' as c_char
+                && ISSLASH! (*filename.add(2)))
+    }};
+}
 /* # define IS_RELATIVE_FILE_NAME(Filename) (! ISSLASH ((Filename)[0]))  */
 macro_rules! IS_RELATIVE_FILE_NAME {
-    ($filename:expr) => { ! ISSLASH! (*($filename).offset (0)) };
+    ($filename:expr) => { !IS_ABSOLUTE_FILE_NAME! ($filename) };
 }
 /* # define IS_FILE_NAME_WITH_DIR(Filename) (strchr ((Filename), '/') != NULL)  */
+#[cfg(not(windows))]
 macro_rules! IS_FILE_NAME_WITH_DIR {
     ($filename:expr) => {
         (strchr ($filename, '/' as c_int) != std::ptr::null_mut ())
     };
+}
+#[cfg(windows)]
+macro_rules! IS_FILE_NAME_WITH_DIR {
+    ($filename:expr) => {{
+        let filename = $filename;
+        IS_ABSOLUTE_FILE_NAME!(filename)
+            || !strchr(filename, b'/' as c_int).is_null()
+            || !strchr(filename, b'\\' as c_int).is_null()
+    }};
 }
 
 /* Deprecated macros.  For backward compatibility with old users of the

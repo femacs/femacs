@@ -379,6 +379,13 @@ macro_rules! __gen_tempname {
   () => { gen_tempname };
 }
 
+#[cfg (windows)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mkostemp (template: *mut c_char, flags: c_int) -> c_int {
+  // SAFETY: the caller supplies a writable template ending in six Xs.
+  unsafe { gen_tempname_len (template, 0, flags, __GT_FILE, 6) }
+}
+
 /* C 271-275's `int __gen_tempname (char *tmpl, int suffixlen, int flags, int kind)`: the
    `# define __gen_tempname gen_tempname` of C 52 renames the definition, which is why the
    reference object exports `_gen_tempname` and not `___gen_tempname`.  */

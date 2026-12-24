@@ -84,6 +84,18 @@ unsafe fn num_processors_via_affinity_mask () -> c_ulong       /* C 71-72 */
 
 /* Return the total number of processors.  Here QUERY must be one of
    NPROC_ALL, NPROC_CURRENT.  The result is guaranteed to be at least 1.  */
+#[cfg (windows)]
+unsafe fn num_processors_available (query: nproc_query) -> c_ulong {
+  use windows_sys::Win32::System::Threading::{ALL_PROCESSOR_GROUPS, GetActiveProcessorCount};
+  if query != nproc_query::NPROC_ALL {
+    if let Ok (available) = std::thread::available_parallelism ()
+      { return available.get () as c_ulong; }
+  }
+  // SAFETY: ALL_PROCESSOR_GROUPS requests all active logical processors.
+  unsafe { GetActiveProcessorCount (ALL_PROCESSOR_GROUPS).max (1) as c_ulong }
+}
+
+#[cfg (not (windows))]
 unsafe fn num_processors_available (query: nproc_query) -> c_ulong   /* C 236-237 */
 {
   // SAFETY: POSIX/gnulib C-ABI boundary wrapper; caller upholds pointer/descriptor preconditions and checks `errno`/return status on failure.

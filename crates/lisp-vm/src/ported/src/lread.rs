@@ -1452,7 +1452,9 @@ unsafe extern "C" {
 const DIRECTORY_SEP: c_char = b'/' as c_char;
 /// C: config.h 2097-2098: `IS_DIRECTORY_SEP (_c_)`/`IS_DEVICE_SEP (_c_)`.
 #[inline(always)]
-fn IS_DIRECTORY_SEP (_c_: c_char) -> bool { _c_ == DIRECTORY_SEP }
+fn IS_DIRECTORY_SEP (_c_: c_char) -> bool {
+  _c_ == DIRECTORY_SEP || (cfg! (windows) && _c_ == b'\\' as c_char)
+}
 #[inline(always)]
 fn IS_DEVICE_SEP (_c_: c_char) -> bool { _c_ == b':' as c_char }
 

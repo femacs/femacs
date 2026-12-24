@@ -20,9 +20,12 @@ pub mod dirent_decls {
     #[cfg_attr (all (target_os = "macos", target_arch = "x86_64"), link_name = "opendir$INODE64")]
     pub fn opendir (name: *const c_char) -> *mut DIR;
     #[cfg_attr (all (target_os = "macos", target_arch = "x86_64"), link_name = "fdopendir$INODE64")]
+    #[cfg_attr (windows, link_name = "femacs_windows_fdopendir")]
     pub fn fdopendir (fd: c_int) -> *mut DIR;
     #[cfg_attr (all (target_os = "macos", target_arch = "x86_64"), link_name = "readdir$INODE64")]
+    #[cfg_attr (windows, link_name = "femacs_windows_readdir")]
     pub fn readdir (dirp: *mut DIR) -> *mut c_void;
+    #[cfg_attr (windows, link_name = "femacs_windows_closedir")]
     pub fn closedir (dirp: *mut DIR) -> c_int;
     pub fn dirfd (dirp: *mut DIR) -> c_int;
     #[cfg_attr (all (target_os = "macos", target_arch = "x86_64"), link_name = "rewinddir$INODE64")]

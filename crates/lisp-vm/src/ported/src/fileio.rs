@@ -369,7 +369,9 @@ pub unsafe extern "C-unwind" fn restore_point_unwind (location: Lisp_Object)
 /// buffer.rs/callproc.rs shape); the argument is C's promoted `int`.
 const DIRECTORY_SEP: c_char = b'/' as c_char;
 #[inline(always)]
-fn IS_DIRECTORY_SEP (_c_: c_int) -> bool { _c_ == DIRECTORY_SEP as c_int }
+fn IS_DIRECTORY_SEP (_c_: c_int) -> bool {
+  _c_ == DIRECTORY_SEP as c_int || (cfg! (windows) && _c_ == b'\\' as c_int)
+}
 /// `<config.h>` 2089: `#define IS_DEVICE_SEP(_c_) ((_c_) == ':')`.  `config.rs` carries no
 /// such name, so it is declared here (the buffer.rs/callproc.rs shape); the argument is C's
 /// promoted `int`.
@@ -619,8 +621,12 @@ unsafe fn directory_file_name (dst: *mut c_char, src: *mut c_char,
      and longer as if they were "/".  */
   if ! (srclen == 2 && IS_DIRECTORY_SEP (*src.offset (0) as c_int))
     {
-      while srclen > 1 && IS_DIRECTORY_SEP (*src.offset (srclen - 1) as c_int)
-	{ srclen -= 1; }
+      while srclen > 1 && IS_DIRECTORY_SEP (*src.offset (srclen - 1) as c_int) {
+        if cfg! (windows) && srclen == 3
+          && (*src as u8).is_ascii_alphabetic () && *src.add (1) == b':' as c_char
+          { break; }
+        srclen -= 1;
+      }
     }
 
   memcpy (dst as *mut c_void, src as *const c_void, srclen as usize);
@@ -1013,7 +1019,7 @@ DEFUN! ("expand-file-name", Fexpand_file_name, Sexpand_file_name, 1, 2, 0,
 	/* Save time in some common cases - as long as default_directory
 	   is not relative, it can be canonicalized with name below (if it
 	   is needed at all) without requiring it to be expanded now.  */
-	&& ! (IS_DIRECTORY_SEP (*o.offset (0) as c_int))
+	&& ! IS_ABSOLUTE_FILE_NAME! (o)
       {
 	default_directory = Fexpand_file_name (default_directory, Qnil ());
 
@@ -1112,6 +1118,54 @@ DEFUN! ("expand-file-name", Fexpand_file_name, Sexpand_file_name, 1, 2, 0,
 	}
     }
 
+  #[cfg (windows)]
+  {
+    let read = |value: Lisp_Object| {
+      // The strings passed here have been checked for embedded NUL bytes.
+      CStr::from_ptr (SSDATA (value)).to_str ().map (str::to_owned)
+        .unwrap_or_else (|_| error (c"Windows file names must be UTF-8".as_ptr ()))
+    };
+    CHECK_STRING_NULL_BYTES (default_directory);
+    let original = read (name);
+    let base = read (default_directory);
+    let (relative, base) = if let Some (remainder) = original.strip_prefix ('~') {
+      let split = remainder.find (['/', '\\']).unwrap_or (remainder.len ());
+      let (user, tail) = remainder.split_at (split);
+      let home = if user.is_empty () {
+        get_homedir ()
+      } else {
+        let user = std::ffi::CString::new (user).expect ("checked file-name string");
+        user_homedir (user.as_ptr ())
+      };
+      if home.is_null () || *home == 0 {
+        (original.as_str (), base)
+      } else {
+        let home = CStr::from_ptr (home).to_str ()
+          .unwrap_or_else (|_| error (c"Windows home directory must be UTF-8".as_ptr ()));
+        (tail.trim_start_matches (['/', '\\']), home.to_owned ())
+      }
+    } else {
+      (original.as_str (), base)
+    };
+    let mut expanded = match crate::sys::windows_paths::expand_filename (relative, &base) {
+      Ok (expanded) => expanded,
+      Err (code) => report_file_errno (c"Expanding file name".as_ptr (), name, code),
+    };
+    if original.ends_with (['/', '\\']) && !expanded.ends_with ('/')
+      { expanded.push ('/'); }
+    result = make_specified_string_bytes (expanded.as_bytes (), -1, multibyte);
+    handler = Ffind_file_name_handler (result, Qexpand_file_name ());
+    if !NILP (handler) {
+      result = calln! (handler, Qexpand_file_name (), result, default_directory);
+      if !STRINGP (result)
+        { error (c"Invalid handler in `file-name-handler-alist'".as_ptr ()); }
+    }
+    SAFE_FREE! (sa_count, sa_mark);
+    return result;
+  }
+
+  #[cfg (not (windows))]
+  {
   /* Make a local copy of NAME to protect it from GC in DECODE_FILE below.  */
   SAFE_ALLOCA_STRING! (sa_avail, nm, name);
   nmlim = nm.offset (SBYTES (name));
@@ -1330,6 +1384,7 @@ DEFUN! ("expand-file-name", Fexpand_file_name, Sexpand_file_name, 1, 2, 0,
 
   SAFE_FREE! (sa_count, sa_mark);
   return result;
+  }
 });
 
 /* ---- further use-site declarations (PORTING.md 0.1-2/P-72 rule 3) ---------------------- */
@@ -1384,7 +1439,16 @@ pub unsafe extern "C-unwind" fn get_homedir () -> *const c_char
   let mut home: *const c_char = egetenv (c"HOME".as_ptr ());
 
   /* C 1954-1965: `#ifdef WINDOWSNT` (undefined): recorded in `docs/ports/fileio.md`.  */
+  #[cfg (windows)]
+  if home.is_null () {
+    home = egetenv (c"APPDATA".as_ptr ());
+    if home.is_null ()
+      { home = egetenv (c"USERPROFILE".as_ptr ()); }
+    if home.is_null ()
+      { return c"".as_ptr (); }
+  }
 
+  #[cfg (not (windows))]
   if home.is_null ()
     {
       static userenv: VmGlobal<[*const c_char; 2]> = VmGlobal::<[*const c_char; 2]>::new ([c"LOGNAME".as_ptr (), c"USER".as_ptr ()]);

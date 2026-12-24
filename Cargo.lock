@@ -1781,6 +1781,7 @@ dependencies = [
  "cranelift-codegen",
  "cranelift-frontend",
  "cranelift-native",
+ "jiff",
  "object",
  "oxc_allocator",
  "oxc_ast",

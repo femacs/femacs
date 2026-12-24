@@ -273,6 +273,23 @@ pub unsafe extern "C-unwind" fn init_editfns ()
   else if NILP ((*Vuser_full_name.as_mut_ptr ()))
     { (*Vuser_full_name.as_mut_ptr ()) = build_string (c"unknown".as_ptr ()); }
 
+  #[cfg (windows)]
+  {
+    use windows_sys::Wdk::System::SystemServices::RtlGetVersion;
+    use windows_sys::Win32::System::SystemInformation::OSVERSIONINFOW;
+    let mut version = OSVERSIONINFOW {
+      dwOSVersionInfoSize: std::mem::size_of::<OSVERSIONINFOW> () as u32,
+      ..Default::default ()
+    };
+    // SAFETY: version is a writable OSVERSIONINFOW with its size populated.
+    if RtlGetVersion (&mut version) >= 0 {
+      let release = format! ("{}.{}.{}", version.dwMajorVersion, version.dwMinorVersion, version.dwBuildNumber);
+      (*Voperating_system_release.as_mut_ptr ()) = make_specified_string_bytes (release.as_bytes (), -1, false);
+    } else {
+      (*Voperating_system_release.as_mut_ptr ()) = Qnil ();
+    }
+  }
+  #[cfg (not (windows))]
   {
     let mut uts: utsname = std::mem::zeroed ();
     uname (&mut uts);

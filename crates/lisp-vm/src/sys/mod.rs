@@ -27,5 +27,9 @@ pub(crate) mod windows_paths;
 pub(crate) mod windows_process;
 #[cfg(windows)]
 pub(crate) mod windows_stdio;
+#[cfg(windows)]
+mod windows_time;
+#[cfg(windows)]
+mod windows_system;
 
 pub use globals_cell::VmGlobal;

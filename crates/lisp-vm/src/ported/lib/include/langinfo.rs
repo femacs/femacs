@@ -59,5 +59,6 @@ pub const MON_12: nl_item = 32;
 
 unsafe extern "C" {
   /* char *nl_langinfo (nl_item item);  */
+  #[cfg_attr (windows, link_name = "femacs_windows_langinfo")]
   pub fn nl_langinfo (item: nl_item) -> *mut c_char;
 }

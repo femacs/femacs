@@ -5605,6 +5605,7 @@ unsafe extern "C" {
   fn getaddrinfo (name: *const c_char, service: *const c_char, hints: *const addrinfo,
 		  res: *mut *mut addrinfo) -> c_int;
   /// C: const char *gai_strerror (int)   (<netdb.h>)
+  #[cfg_attr (windows, link_name = "femacs_windows_gai_strerror")]
   fn gai_strerror (errcode: c_int) -> *const c_char;
 }
 

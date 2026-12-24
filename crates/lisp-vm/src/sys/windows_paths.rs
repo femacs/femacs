@@ -134,6 +134,33 @@ unsafe extern "C" fn chdir(raw: *const c_char) -> c_int {
     unsafe { _wchdir(path.as_ptr()) }
 }
 
+#[unsafe(export_name = "femacs_windows_fchdir")]
+unsafe extern "C" fn fchdir(fd: c_int) -> c_int {
+    use windows_sys::Win32::Storage::FileSystem::{FILE_NAME_NORMALIZED, GetFinalPathNameByHandleW};
+    let handle = match super::windows_files::fd_handle(fd) {
+        Ok(handle) => handle,
+        Err(code) => return fail(code, -1),
+    };
+    let mut buffer = vec![0u16; 256];
+    loop {
+        // SAFETY: caller keeps fd open and buffer supplies the advertised capacity.
+        let size = unsafe {
+            GetFinalPathNameByHandleW(handle, buffer.as_mut_ptr(), buffer.len() as u32, FILE_NAME_NORMALIZED)
+        } as usize;
+        if size == 0 {
+            return fail(error_code(io::Error::last_os_error()), -1);
+        }
+        if size < buffer.len() {
+            // SAFETY: the complete returned name has a trailing NUL in the buffer.
+            return unsafe { _wchdir(buffer.as_ptr()) };
+        }
+        if size > 32768 {
+            return fail(ENAMETOOLONG, -1);
+        }
+        buffer.resize(size + 1, 0);
+    }
+}
+
 #[unsafe(export_name = "femacs_windows_chmod")]
 unsafe extern "C" fn chmod(raw: *const c_char, mode: mode_t) -> c_int {
     // SAFETY: raw comes from the runtime's NUL-terminated filename ABI.

@@ -121,8 +121,10 @@ pub mod time_decls {
     /* struct tm *localtime (time_t const *);  */
     pub fn localtime (t: *const time_t) -> *mut tm;
     /* struct tm *gmtime_r (time_t const *restrict, struct tm *restrict);  */
+    #[cfg_attr(windows, link_name = "femacs_windows_gmtime_r")]
     pub fn gmtime_r (t: *const time_t, tp: *mut tm) -> *mut tm;
     /* struct tm *localtime_r (time_t const *restrict, struct tm *restrict);  */
+    #[cfg_attr(windows, link_name = "femacs_windows_localtime_r")]
     pub fn localtime_r (t: *const time_t, tp: *mut tm) -> *mut tm;
     /* time_t mktime (struct tm *);  */
     pub fn mktime (tp: *mut tm) -> time_t;

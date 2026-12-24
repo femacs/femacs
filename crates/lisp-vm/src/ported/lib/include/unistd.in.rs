@@ -63,6 +63,7 @@ unsafe extern "C" {
     -> c_int;
   #[cfg_attr(windows, link_name = "femacs_windows_chdir")]
   pub fn chdir (file: *const c_char) -> c_int;
+  #[cfg_attr (windows, link_name = "femacs_windows_fchdir")]
   pub fn fchdir (fd: c_int) -> c_int;
   #[cfg_attr(windows, link_name = "femacs_windows_getcwd")]
   pub fn getcwd (buf: *mut c_char, size: usize) -> *mut c_char;

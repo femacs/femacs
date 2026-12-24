@@ -670,8 +670,10 @@ unsafe extern "C" {
 /// `<execinfo.h>`: the two backtrace entries C 2311-2331 calls.
 unsafe extern "C" {
   /* int backtrace (void **, int);  */
+  #[cfg_attr (windows, link_name = "femacs_windows_backtrace")]
   pub fn backtrace (buffer: *mut *mut c_void, size: c_int) -> c_int;
   /* void backtrace_symbols_fd (void *const *, int, int);  */
+  #[cfg_attr (windows, link_name = "femacs_windows_backtrace_symbols_fd")]
   pub fn backtrace_symbols_fd (buffer: *const *mut c_void, size: c_int, fd: c_int);
 }
 
@@ -719,7 +721,10 @@ use cm_globals::current_tty;
 unsafe extern "C-unwind" { pub fn emacs_strerror (error_num: c_int) -> *const c_char; }
 
 /// `<unistd.h>`: `int gethostname (char *, size_t);` (`unistd.in.rs` does not carry it).
-unsafe extern "C" { pub fn gethostname (name: *mut c_char, len: usize) -> c_int; }
+unsafe extern "C" {
+  #[cfg_attr (windows, link_name = "femacs_windows_gethostname")]
+  pub fn gethostname (name: *mut c_char, len: usize) -> c_int;
+}
 
 /// `src/xfaces.c`/`src/dispnew.c` and `src/terminal.c`'s entries the live arms reach
 /// (`init_frame_faces`, `is_tty_frame`, `tty_turn_off_insert`); their mirrors land with those

@@ -73,16 +73,25 @@ unsafe extern "C" {
   #[cfg (not (feature = "windowsnt"))]
   pub fn getwd (buf: *mut c_char) -> *mut c_char;
   pub fn access (file: *const c_char, mode: c_int) -> c_int;
+  #[cfg_attr(windows, link_name = "_close")]
   pub fn close (fd: c_int) -> c_int;
+  #[cfg(not(windows))]
   pub fn read (fd: c_int, buf: *mut c_void, n: usize) -> ssize_t;
+  #[cfg(not(windows))]
   pub fn write (fd: c_int, buf: *const c_void, n: usize) -> ssize_t;
+  #[cfg_attr(windows, link_name = "_lseeki64")]
   pub fn lseek (fd: c_int, offset: off_t, whence: c_int) -> off_t;
   pub fn ftruncate (fd: c_int, length: off_t) -> c_int;
   pub fn truncate (file: *const c_char, length: off_t) -> c_int;
+  #[cfg_attr(windows, link_name = "_commit")]
   pub fn fsync (fd: c_int) -> c_int;
+  #[cfg_attr(windows, link_name = "_dup")]
   pub fn dup (fd: c_int) -> c_int;
+  #[cfg(not(windows))]
   pub fn dup2 (fd: c_int, fd2: c_int) -> c_int;
+  #[cfg(not(windows))]
   pub fn pipe (fildes: *mut c_int) -> c_int;
+  #[cfg_attr(windows, link_name = "_getpid")]
   pub fn getpid () -> pid_t;
   #[cfg (not (feature = "windowsnt"))]
   pub fn getppid () -> pid_t;
@@ -96,6 +105,7 @@ unsafe extern "C" {
   #[cfg (not (feature = "windowsnt"))]
   pub fn fchown (fd: c_int, owner: uid_t, group: gid_t) -> c_int;
   pub fn lchown (file: *const c_char, owner: uid_t, group: gid_t) -> c_int;
+  #[cfg_attr(windows, link_name = "_isatty")]
   pub fn isatty (fd: c_int) -> c_int;
   /* unsigned int alarm (unsigned int);  (src/atimer.c's two live calls)  */
   pub fn alarm (seconds: c_uint) -> c_uint;
@@ -103,6 +113,7 @@ unsafe extern "C" {
   pub fn sleep (seconds: c_uint) -> c_uint;
   pub fn usleep (useconds: c_uint) -> c_int;
   pub fn sysconf (name: c_int) -> c_long;
+  #[cfg(not(windows))]
   pub fn getpagesize () -> c_int;
 
   /* C 1831-1860's `# if @REPLACE_PIPE2@` arm is 1 in the frozen configuration: the generated
@@ -121,6 +132,51 @@ unsafe extern "C" {
   #[cfg (target_os = "macos")]
   pub fn _NSGetEnviron () -> *mut *mut *mut core::ffi::c_char;
   pub static environ: VmGlobal<*mut *mut core::ffi::c_char>;
+}
+
+#[cfg(windows)]
+unsafe extern "C" {
+  fn _read(fd: c_int, buf: *mut c_void, count: c_uint) -> c_int;
+  fn _write(fd: c_int, buf: *const c_void, count: c_uint) -> c_int;
+  fn _dup2(fd: c_int, new_fd: c_int) -> c_int;
+  fn _pipe(fds: *mut c_int, size: c_uint, mode: c_int) -> c_int;
+}
+
+#[cfg(windows)]
+pub unsafe fn read(fd: c_int, buf: *mut c_void, count: usize) -> ssize_t {
+  // SAFETY: the caller supplies count writable bytes; UCRT accepts up to INT_MAX per call.
+  unsafe { _read(fd, buf, count.min(c_int::MAX as usize) as c_uint) as ssize_t }
+}
+
+#[cfg(windows)]
+pub unsafe fn write(fd: c_int, buf: *const c_void, count: usize) -> ssize_t {
+  // SAFETY: the caller supplies count readable bytes; UCRT accepts up to INT_MAX per call.
+  unsafe { _write(fd, buf, count.min(c_int::MAX as usize) as c_uint) as ssize_t }
+}
+
+#[cfg(windows)]
+pub unsafe fn dup2(fd: c_int, new_fd: c_int) -> c_int {
+  // SAFETY: UCRT validates the two descriptor numbers; preserve errno on failure.
+  if unsafe { _dup2(fd, new_fd) } == 0 { new_fd } else { -1 }
+}
+
+#[cfg(windows)]
+pub unsafe fn pipe(fds: *mut c_int) -> c_int {
+  const O_BINARY: c_int = 0x8000;
+  // SAFETY: the caller supplies two writable descriptors; binary mode preserves every byte.
+  unsafe { _pipe(fds, 4096, O_BINARY) }
+}
+
+#[cfg(windows)]
+pub unsafe fn getpagesize() -> c_int {
+  use windows_sys::Win32::System::SystemInformation::{GetSystemInfo, SYSTEM_INFO};
+
+  let mut info = core::mem::MaybeUninit::<SYSTEM_INFO>::uninit();
+  // SAFETY: GetSystemInfo initializes the caller-provided SYSTEM_INFO record.
+  unsafe {
+    GetSystemInfo(info.as_mut_ptr());
+    info.assume_init().dwPageSize as c_int
+  }
 }
 
 /* <unistd.h>'s `access` mode flags (measured: F_OK 0, X_OK 1, W_OK 2, R_OK 4).  */

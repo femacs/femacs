@@ -59,6 +59,7 @@ unsafe extern "C" {
    entry.  The port emits the renamed symbol and keeps C's source name on the item (PORTING.md
    10.13①, the pthread_sigmask.rs shape); the system calls below go through `time_decls`.  */
 #[unsafe(export_name = "rpl_nanosleep")]
+#[cfg(not(windows))]
 pub unsafe extern "C" fn nanosleep (requested_delay: *const timespec,
                                    remaining_delay: *mut timespec) -> c_int
 {
@@ -125,4 +126,24 @@ pub unsafe extern "C" fn nanosleep (requested_delay: *const timespec,
   }
 
   }
+}
+
+#[cfg(windows)]
+#[unsafe(export_name = "rpl_nanosleep")]
+pub unsafe extern "C" fn nanosleep(requested_delay: *const timespec,
+                                    _remaining_delay: *mut timespec) -> c_int {
+  if requested_delay.is_null() {
+    // SAFETY: errno points to the calling thread's C runtime errno.
+    unsafe { *errno() = EFAULT; }
+    return -1;
+  }
+  // SAFETY: the caller supplies a readable requested delay.
+  let delay = unsafe { *requested_delay };
+  if delay.tv_sec < 0 || !(0..BILLION as c_long).contains(&delay.tv_nsec) {
+    // SAFETY: errno points to the calling thread's C runtime errno.
+    unsafe { *errno() = EINVAL; }
+    return -1;
+  }
+  std::thread::sleep(std::time::Duration::new(delay.tv_sec as u64, delay.tv_nsec as u32));
+  0
 }

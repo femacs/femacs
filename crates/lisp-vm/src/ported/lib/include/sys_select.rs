@@ -75,7 +75,7 @@ unsafe extern "C" {
                   sigmask: *const sigset_t) -> c_int;
   /* int __darwin_check_fd_set_overflow (int, const void *, int);  - Darwin's; bionic has no
      such entry, its `FD_ISSET`/`FD_SET`/`FD_CLR` are plain bit operations (status 4.728).  */
-  #[cfg (not (any (target_os = "android", target_os = "linux")))]
+  #[cfg (not (any (windows, target_os = "android", target_os = "linux")))]
   pub fn __darwin_check_fd_set_overflow (fd: c_int, p: *const c_void, flag: c_int) -> c_int;
 }
 
@@ -98,7 +98,7 @@ pub unsafe fn FD_ISSET (fd: c_int, p: *const fd_set) -> bool
   }
 }
 
-#[cfg (not (any (target_os = "android", target_os = "linux")))]
+#[cfg (not (any (windows, target_os = "android", target_os = "linux")))]
 /// `__darwin_check_fd_set`: with `_DARWIN_C_SOURCE` defined (config.h 2447-2448) the
 /// overflow entry is called with the third argument 1.
 #[inline(always)]
@@ -109,6 +109,13 @@ pub unsafe fn __darwin_check_fd_set (fd: c_int, p: *const c_void) -> c_int
   return __darwin_check_fd_set_overflow (fd, p, 1);
 
   }
+}
+
+#[cfg(windows)]
+#[inline(always)]
+pub unsafe fn __darwin_check_fd_set(fd: c_int, set: *const c_void) -> c_int {
+  // This is the editor's internal CRT descriptor bitset, not a WinSock fd_set.
+  (!set.is_null() && (0..FD_SETSIZE).contains(&fd)) as c_int
 }
 
 #[cfg (not (any (target_os = "android", target_os = "linux")))]

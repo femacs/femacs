@@ -196,6 +196,7 @@ fn generate_default_config_rs() -> String {
     let system_type = match target_os.as_str() {
         "macos" => "darwin",
         "linux" => "gnu/linux",
+        "windows" => "windows-nt",
         other => other,
     };
     let target_triple = env::var("TARGET").unwrap_or_else(|_| format!("{target_arch}-unknown-{target_os}"));

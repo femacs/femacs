@@ -39,6 +39,15 @@ use crate::common::*;
 // mirror at all, PORTING.md P-04 and the doprnt.rs `use core::ffi::VaList`).
 use std::ffi::c_float;
 use core::ffi::VaList;
+#[cfg(windows)]
+use windows_sys::Win32::Foundation::{CloseHandle, ERROR_INVALID_ADDRESS, GetLastError, HANDLE, INVALID_HANDLE_VALUE};
+#[cfg(windows)]
+use windows_sys::Win32::System::Memory::{
+  CreateFileMappingW, FILE_MAP_COPY, FILE_MAP_READ, MEM_COMMIT, MEM_DECOMMIT,
+  MEM_RELEASE, MEM_RESERVE, MEMORY_MAPPED_VIEW_ADDRESS, MapViewOfFileEx,
+  PAGE_NOACCESS, PAGE_READONLY, PAGE_READWRITE, UnmapViewOfFile, VirtualAlloc,
+  VirtualFree, VirtualProtect,
+};
 
 // [U1] config.rs provided by common
 // [U1] ../lib/include/errno.rs imported via common
@@ -265,14 +274,12 @@ pub const MAP_PREFAULT_READ: c_int = 0;      /* BSD's value; never compiled here
 pub const MAP_POPULATE: c_int = 0;
 #[cfg (feature = "windowsnt")]
 pub const INFINITY: c_float = f32::INFINITY;  /* `__builtin_inff ()` (PORTING.md 2.6).  */
-#[cfg (feature = "windowsnt")]
-pub const VM_SUPPORTED: c_int = VM_MS_WINDOWS;
 #[cfg (feature = "no_vm_supported")]
 pub const VM_SUPPORTED: c_int = 0;
 
 /// The live arm of the same chain: `VM_SUPPORTED` is `VM_POSIX`, and `MAP_POPULATE` is 0
 /// because this target's `<sys/mman.h>` does not define it.
-pub const VM_SUPPORTED: c_int = VM_POSIX;
+pub const VM_SUPPORTED: c_int = if cfg!(windows) { VM_MS_WINDOWS } else { VM_POSIX };
 /// `<math.h>`: `#define INFINITY (__builtin_inff ())` — the live configuration's `INFINITY`
 /// comes from the system header, not from C 92-93's `#undef`/`#define` pair.
 pub const INFINITY: c_float = f32::INFINITY;
@@ -5025,77 +5032,28 @@ pub enum dump_memory_protection
   DUMP_MEMORY_ACCESS_READWRITE = 3,
 }
 
-/* C 4451-4486's `#if VM_SUPPORTED == VM_MS_WINDOWS` arm is dead on this target
-   (`VM_SUPPORTED == VM_POSIX`); carried as text (P-51, docs/status.md 3.49).  The Windows
-   names it needs live in the same `#[cfg]` block.  */
-#[cfg (feature = "vm_ms_windows")]
-pub type DWORD = u32;
-#[cfg (feature = "vm_ms_windows")]
-pub type HANDLE = *mut c_void;
-#[cfg (feature = "vm_ms_windows")]
-pub const MEM_RESERVE: DWORD = 0x2000;
-#[cfg (feature = "vm_ms_windows")]
-pub const MEM_COMMIT: DWORD = 0x1000;
-#[cfg (feature = "vm_ms_windows")]
-pub const MEM_RELEASE: DWORD = 0x8000;
-#[cfg (feature = "vm_ms_windows")]
-pub const MEM_DECOMMIT: DWORD = 0x4000;
-#[cfg (feature = "vm_ms_windows")]
-pub const PAGE_NOACCESS: DWORD = 0x01;
-#[cfg (feature = "vm_ms_windows")]
-pub const PAGE_READONLY: DWORD = 0x02;
-#[cfg (feature = "vm_ms_windows")]
-pub const PAGE_READWRITE: DWORD = 0x04;
-#[cfg (feature = "vm_ms_windows")]
-pub const PAGE_WRITECOPY: DWORD = 0x08;
-#[cfg (feature = "vm_ms_windows")]
-pub const ERROR_INVALID_ADDRESS: DWORD = 487;
-#[cfg (feature = "vm_ms_windows")]
-pub const INVALID_HANDLE_VALUE: HANDLE = usize::MAX as HANDLE;
-#[cfg (feature = "vm_ms_windows")]
-pub const FILE_MAP_READ: DWORD = 0x0004;
-#[cfg (feature = "vm_ms_windows")]
-pub const FILE_MAP_COPY: DWORD = 0x0001;
-#[cfg (feature = "vm_ms_windows")]
+#[cfg(windows)]
 unsafe extern "C" {
-  pub fn VirtualAlloc (base: *mut c_void, size: size_t, mem_type: DWORD, mem_prot: DWORD) -> *mut c_void;
-  pub fn VirtualFree (addr: *mut c_void, size: size_t, free_type: DWORD) -> c_int;
-  pub fn VirtualProtect (addr: *mut c_void, size: size_t, new_prot: DWORD,
-                         old_prot: *mut DWORD) -> c_int;
-  pub fn GetLastError () -> DWORD;
-  pub fn _get_osfhandle (fd: c_int) -> isize;
-  pub fn CreateFileMapping (file: HANDLE, attrs: *mut c_void, protect: DWORD,
-                            max_high: DWORD, max_low: DWORD, name: *const c_char) -> HANDLE;
-  pub fn MapViewOfFileEx (section: HANDLE, access: DWORD, offset_high: DWORD,
-                          offset_low: DWORD, size: size_t, base: *mut c_void) -> *mut c_void;
-  pub fn CloseHandle (handle: HANDLE) -> c_int;
-  pub fn UnmapViewOfFile (addr: *const c_void) -> c_int;
+  fn _get_osfhandle(fd: c_int) -> isize;
 }
 
-#[cfg (feature = "vm_ms_windows")]
+#[cfg(windows)]
 fn dump_anonymous_allocate_w32 (base: *mut c_void, size: size_t,
                                 protection: dump_memory_protection) -> *mut c_void
 {
-  let ret: *mut c_void;
-  let mem_type: DWORD;
-  let mem_prot: DWORD;
-
-  match protection
-    {
-      dump_memory_protection::DUMP_MEMORY_ACCESS_NONE
-        => { mem_type = MEM_RESERVE; mem_prot = PAGE_NOACCESS; }
-      dump_memory_protection::DUMP_MEMORY_ACCESS_READ
-        => { mem_type = MEM_COMMIT; mem_prot = PAGE_READONLY; }
-      dump_memory_protection::DUMP_MEMORY_ACCESS_READWRITE
-        => { mem_type = MEM_COMMIT; mem_prot = PAGE_READWRITE; }
-      _ => /* SAFETY: portable dumper relocation/serialization boundary; operates on validated dump section mappings, registered static roots, and pre-initialization or VM-locked heap state. */ unsafe { emacs_abort () }
-    }
-
-  ret = unsafe { VirtualAlloc (base, size, mem_type, mem_prot) };
-  if ret.is_null ()
-    { /* SAFETY: portable dumper relocation/serialization boundary; operates on validated dump section mappings, registered static roots, and pre-initialization or VM-locked heap state. */ unsafe { *errno () = if !base.is_null () && GetLastError () == ERROR_INVALID_ADDRESS
-                          { EBUSY } else { EPERM }; } }
-  return ret;
+  use dump_memory_protection::*;
+  let (allocation, access) = match protection {
+    DUMP_MEMORY_ACCESS_NONE => (MEM_RESERVE, PAGE_NOACCESS),
+    DUMP_MEMORY_ACCESS_READ => (MEM_RESERVE | MEM_COMMIT, PAGE_READONLY),
+    DUMP_MEMORY_ACCESS_READWRITE => (MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE),
+  };
+  // SAFETY: base and size describe a range of the process's virtual address space.
+  let mapping = unsafe { VirtualAlloc(base, size, allocation, access) };
+  if mapping.is_null() {
+    // SAFETY: read the last error immediately and store errno in the calling thread.
+    unsafe { *errno() = if !base.is_null() && GetLastError() == ERROR_INVALID_ADDRESS { EBUSY } else { EPERM }; }
+  }
+  mapping
 }
 
 /* C 4489-4547's `#if VM_SUPPORTED == VM_POSIX` arm is the live one.  */
@@ -5106,6 +5064,7 @@ fn dump_anonymous_allocate_w32 (base: *mut c_void, size: size_t,
 #[cfg (feature = "no_map_anonymous")]
 pub const MAP_ANONYMOUS: c_int = MAP_ANON;
 
+#[cfg(not(windows))]
 fn dump_anonymous_allocate_posix (base: *mut c_void, size: size_t,
                                   protection: dump_memory_protection) -> *mut c_void
 {
@@ -5159,12 +5118,12 @@ fn dump_anonymous_release (addr: *mut c_void, size: size_t)
   eassert! ((size as intmax_t) >= 0);
   /* C 4552-4561's `#if VM_SUPPORTED == VM_MS_WINDOWS` / `#elif` / `#else` chain: the
      POSIX arm is the one this target compiles, the other two are carried (P-51).  */
-  #[cfg (feature = "vm_ms_windows")]
+  #[cfg(windows)]
   { let _ = size; if /* SAFETY: portable dumper relocation/serialization boundary; operates on validated dump section mappings, registered static roots, and pre-initialization or VM-locked heap state. */ unsafe { VirtualFree (addr, 0, MEM_RELEASE) } == 0
                      { unsafe { emacs_abort () } } }
   #[cfg (feature = "no_vm_supported")]
   { let _ = addr; let _ = size; unsafe { emacs_abort () } }
-  #[cfg (not (any (feature = "vm_ms_windows", feature = "no_vm_supported")))]
+  #[cfg (not (any (windows, feature = "no_vm_supported")))]
   { if /* SAFETY: portable dumper relocation/serialization boundary; operates on validated dump section mappings, registered static roots, and pre-initialization or VM-locked heap state. */ unsafe { munmap (addr, size) } < 0
       { { emacs_abort () } } }
 }
@@ -5176,17 +5135,17 @@ fn dump_anonymous_allocate (base: *mut c_void, size: size_t,
   let val: *mut c_void;
 
   /* C 4581-4589's `#if VM_SUPPORTED == VM_POSIX` / `#elif` / `#else` chain.  */
-  #[cfg (feature = "vm_ms_windows")]
+  #[cfg(windows)]
   { val = dump_anonymous_allocate_w32 (base, size, protection); }
   #[cfg (feature = "no_vm_supported")]
   { /* SAFETY: portable dumper relocation/serialization boundary; operates on validated dump section mappings, registered static roots, and pre-initialization or VM-locked heap state. */ unsafe { *errno () = ENOSYS; } val = core::ptr::null_mut (); }
-  #[cfg (not (any (feature = "vm_ms_windows", feature = "no_vm_supported")))]
+  #[cfg (not (any (windows, feature = "no_vm_supported")))]
   { val = dump_anonymous_allocate_posix (base, size, protection); }
 
   return val;
 }
 
-#[cfg (feature = "vm_ms_windows")]
+#[cfg(windows)]
 fn dump_map_file_w32 (base: *mut c_void, fd: c_int, offset: off_t, size: size_t,
 		      protection: dump_memory_protection) -> *mut c_void
 {
@@ -5198,23 +5157,15 @@ fn dump_map_file_w32 (base: *mut c_void, fd: c_int, offset: off_t, size: size_t,
   let offset_high: u32 = (full_offset >> 32) as u32;
   let offset_low: u32 = (full_offset & 0xffffffff) as u32;
 
-  let mut error: DWORD = 0;
-  let mut protect: DWORD = 0;
-  let mut map_access: DWORD = 0;
+  let mut error: u32 = 0;
+  let mut map_access: u32 = 0;
 
   file = /* SAFETY: portable dumper relocation/serialization boundary; operates on validated dump section mappings, registered static roots, and pre-initialization or VM-locked heap state. */ unsafe { _get_osfhandle (fd) } as HANDLE;
   if file == INVALID_HANDLE_VALUE
     { return ret; }   /* goto out */
 
-  match protection
-    {
-      dump_memory_protection::DUMP_MEMORY_ACCESS_READWRITE
-        => { protect = PAGE_WRITECOPY; }	/* for Windows 9X */
-      _ /* DUMP_MEMORY_ACCESS_NONE / DUMP_MEMORY_ACCESS_READ */
-        => { protect = PAGE_READONLY; }
-    }
-
-  section = /* SAFETY: portable dumper relocation/serialization boundary; operates on validated dump section mappings, registered static roots, and pre-initialization or VM-locked heap state. */ unsafe { CreateFileMapping (file, core::ptr::null_mut (), protect, 0, 0,
+  // SAFETY: file is a live CRT-owned handle; the returned mapping handle is closed below.
+  section = unsafe { CreateFileMappingW (file, core::ptr::null (), PAGE_READONLY, 0, 0,
                                         core::ptr::null ()) };
   if section.is_null ()
     {
@@ -5232,7 +5183,8 @@ fn dump_map_file_w32 (base: *mut c_void, fd: c_int, offset: off_t, size: size_t,
       _ => /* SAFETY: portable dumper relocation/serialization boundary; operates on validated dump section mappings, registered static roots, and pre-initialization or VM-locked heap state. */ unsafe { emacs_abort () }
     }
 
-  ret = unsafe { MapViewOfFileEx (section, map_access, offset_high, offset_low, size, base) };
+  // SAFETY: section is live, and the caller reserves an allocation-aligned range for the view.
+  ret = unsafe { MapViewOfFileEx (section, map_access, offset_high, offset_low, size, base) }.Value;
 
   error = /* SAFETY: portable dumper relocation/serialization boundary; operates on validated dump section mappings, registered static roots, and pre-initialization or VM-locked heap state. */ unsafe { GetLastError () };
   if ret.is_null ()
@@ -5243,6 +5195,7 @@ fn dump_map_file_w32 (base: *mut c_void, fd: c_int, offset: off_t, size: size_t,
   return ret;
 }
 
+#[cfg(not(windows))]
 fn dump_map_file_posix (base: *mut c_void, fd: c_int, offset: off_t, size: size_t,
 			protection: dump_memory_protection) -> *mut c_void
 {
@@ -5275,11 +5228,11 @@ fn dump_map_file (base: *mut c_void, fd: c_int, offset: off_t, size: size_t,
 		  protection: dump_memory_protection) -> *mut c_void
 {
   /* C 4705-4714's `#if VM_SUPPORTED == VM_POSIX` / `#elif` / `#else` chain.  */
-  #[cfg (feature = "vm_ms_windows")]
+  #[cfg(windows)]
   { return dump_map_file_w32 (base, fd, offset, size, protection); }
   #[cfg (feature = "no_vm_supported")]
   { /* SAFETY: portable dumper relocation/serialization boundary; operates on validated dump section mappings, registered static roots, and pre-initialization or VM-locked heap state. */ unsafe { *errno () = ENOSYS; } return core::ptr::null_mut (); }
-  #[cfg (not (any (feature = "vm_ms_windows", feature = "no_vm_supported")))]
+  #[cfg (not (any (windows, feature = "no_vm_supported")))]
   { return dump_map_file_posix (base, fd, offset, size, protection); }
 }
 
@@ -5293,9 +5246,9 @@ fn dump_unmap_file (addr: *mut c_void, size: size_t)
   /* C 4730-4741's `#if !VM_SUPPORTED` / `#elif defined (WINDOWSNT)` / `#else` chain.  */
   #[cfg (feature = "no_vm_supported")]
   { let _ = addr; let _ = size; /* SAFETY: portable dumper relocation/serialization boundary; operates on validated dump section mappings, registered static roots, and pre-initialization or VM-locked heap state. */ unsafe { emacs_abort () } }
-  #[cfg (all (feature = "windowsnt", not (feature = "no_vm_supported")))]
-  { let _ = size; if unsafe { UnmapViewOfFile (addr) } == 0 { unsafe { emacs_abort () } } }
-  #[cfg (not (any (feature = "no_vm_supported", feature = "windowsnt")))]
+  #[cfg(windows)]
+  { let _ = size; if unsafe { UnmapViewOfFile (MEMORY_MAPPED_VIEW_ADDRESS { Value: addr }) } == 0 { unsafe { emacs_abort () } } }
+  #[cfg (not (any (feature = "no_vm_supported", windows)))]
   { if unsafe { munmap (addr, size) } < 0 { { emacs_abort () } } }
 }
 
@@ -5334,12 +5287,12 @@ fn dump_discard_mem (mem: *mut c_void, size: size_t)
   /* C 4759-4775: `#if VM_SUPPORTED == VM_MS_WINDOWS` is dead, then
      `#elif VM_SUPPORTED == VM_POSIX` selects `#ifdef HAVE_POSIX_MADVISE` (1 in the frozen
      configuration) over `#elif defined HAVE_MADVISE`.  The two dead arms are carried.  */
-  #[cfg (feature = "vm_ms_windows")]
+  #[cfg(windows)]
   /* SAFETY: portable dumper relocation/serialization boundary; operates on validated dump section mappings, registered static roots, and pre-initialization or VM-locked heap state. */ unsafe {
     /* Discard COWed pages.  */
     VirtualFree (mem, size, MEM_DECOMMIT);
     /* Release the commit charge for the mapping.  */
-    let mut old_prot: DWORD = 0;
+    let mut old_prot: u32 = 0;
     VirtualProtect (mem, size, PAGE_NOACCESS, &mut old_prot);
   }
   /* C 4765-4773: inside `#elif VM_SUPPORTED == VM_POSIX`, `#ifdef HAVE_POSIX_MADVISE` then
@@ -5347,19 +5300,19 @@ fn dump_discard_mem (mem: *mut c_void, size: size_t)
      `HAVE_POSIX_MADVISE` undefined and `HAVE_MADVISE` set, so it takes the second (bionic's
      `madvise` is API 1, status 4.720).  `havve_madvise` is the name `femacs-build` emits from that key.  */
   #[cfg (not (feature = "have_madvise"))]
-  #[cfg (not (any (feature = "vm_ms_windows", feature = "windowsnt")))]
+  #[cfg (not(windows))]
   /* SAFETY: portable dumper relocation/serialization boundary; operates on validated dump section mappings, registered static roots, and pre-initialization or VM-locked heap state. */ unsafe {
     /* Discard COWed pages.  */
     posix_madvise (mem, size, POSIX_MADV_DONTNEED);
   }
   #[cfg (feature = "have_madvise")]
-  #[cfg (not (any (feature = "vm_ms_windows", feature = "windowsnt")))]
+  #[cfg (not(windows))]
   /* SAFETY: portable dumper relocation/serialization boundary; operates on validated dump section mappings, registered static roots, and pre-initialization or VM-locked heap state. */ unsafe {
     /* Discard COWed pages.  */
     madvise (mem, size, MADV_DONTNEED);
   }
   /* The commit charge is released on both POSIX arms (C 4774-4776 sits outside the `#if`).  */
-  #[cfg (not (any (feature = "vm_ms_windows", feature = "windowsnt")))]
+  #[cfg (not(windows))]
   /* SAFETY: portable dumper relocation/serialization boundary; operates on validated dump section mappings, registered static roots, and pre-initialization or VM-locked heap state. */ unsafe {
     mprotect (mem, size, PROT_NONE);
   }
@@ -5546,9 +5499,7 @@ fn cfg_if_cygwin () -> bool {
 
 fn needs_mmap_retry_p () -> bool
 {
-  /* C 4895-4900: `#if defined CYGWIN || VM_SUPPORTED == VM_MS_WINDOWS || defined _AIX` is
-     dead on this target; the `#else` arm is the live text.  */
-  return false;
+  cfg!(windows)
 }
 
 fn dump_mmap_contiguous_vm (maps: *mut dump_memory_map, nr_maps: c_int,

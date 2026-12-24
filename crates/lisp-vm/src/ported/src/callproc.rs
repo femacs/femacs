@@ -2581,6 +2581,25 @@ pub unsafe extern "C-unwind" fn init_callproc ()
 #[unsafe(no_mangle)]
 pub unsafe extern "C-unwind" fn set_initial_environment ()
 {
+  #[cfg(windows)]
+  {
+    static ENVIRONMENT: std::sync::OnceLock<Vec<Vec<u8>>> = std::sync::OnceLock::new();
+    let entries = ENVIRONMENT.get_or_init(|| {
+      std::env::vars_os().map(|(key, value)| {
+        let mut entry = format!("{}={}", key.to_string_lossy(), value.to_string_lossy()).into_bytes();
+        entry.push(0);
+        entry
+      }).collect()
+    });
+    // SAFETY: initialization runs on the owning Lisp thread; each entry is a live C string.
+    unsafe {
+      for entry in entries {
+        *Vprocess_environment.as_mut_ptr() = Fcons(build_string(entry.as_ptr().cast()), *Vprocess_environment.as_mut_ptr());
+      }
+      *Vinitial_environment.as_mut_ptr() = Fcopy_sequence(*Vprocess_environment.as_mut_ptr());
+    }
+  }
+  #[cfg(not(windows))]
   // SAFETY: low-level VM/OS subsystem boundary; caller upholds active Lisp thread ownership, tagged `Lisp_Object` / buffer pointer validity, and `NonLocalExit` error propagation.
   unsafe {
   #[cfg (feature = "isolate_vm")]

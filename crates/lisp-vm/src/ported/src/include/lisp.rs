@@ -6543,11 +6543,8 @@ pub fn emacs_read_quit_slice (fd: c_int, buf: &mut [u8]) -> ptrdiff_t {
 
 #[inline(always)]
 pub fn lseek_set_offset (fd: c_int, offset: off_t) -> off_t {
-    unsafe extern "C" {
-        fn lseek (fd: c_int, offset: off_t, whence: c_int) -> off_t;
-    }
     /* SAFETY: `lseek` with `SEEK_SET` on `fd` is a scalar OS syscall. */
-    unsafe { lseek (fd, offset, SEEK_SET) }
+    unsafe { crate::common::lseek (fd, offset, SEEK_SET) }
 }
 
 #[inline(always)]

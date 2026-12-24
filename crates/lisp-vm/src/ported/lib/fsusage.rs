@@ -98,6 +98,7 @@ macro_rules! PROPAGATE_TOP_BIT {
    ERRNO is either a system error value, or zero if DISK is NULL
    on a system that requires a non-NULL value.  */
 #[unsafe(no_mangle)]
+#[cfg(not(windows))]
 pub unsafe extern "C" fn get_fs_usage (file: *const c_char, disk: *const c_char,
                                        fsp: *mut fs_usage) -> c_int
 {
@@ -142,4 +143,58 @@ pub unsafe extern "C" fn get_fs_usage (file: *const c_char, disk: *const c_char,
   return 0;
 
   }
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn get_fs_usage(file: *const c_char, _disk: *const c_char,
+                                       fsp: *mut fs_usage) -> c_int {
+  use std::os::windows::ffi::OsStrExt;
+  use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+
+  // SAFETY: caller passes a valid NUL-terminated filename and writable result storage.
+  unsafe {
+    let Ok(file) = std::ffi::CStr::from_ptr(file).to_str() else {
+      *errno() = EILSEQ;
+      return -1;
+    };
+    let path = match std::fs::canonicalize(file) {
+      Ok(path) => path,
+      Err(error) => {
+        *errno() = match error.kind() {
+          std::io::ErrorKind::NotFound => ENOENT,
+          std::io::ErrorKind::PermissionDenied => EACCES,
+          _ => EIO,
+        };
+        return -1;
+      }
+    };
+    let directory = if path.is_dir() { &path } else { path.parent().unwrap_or(&path) };
+    let mut directory: Vec<u16> = directory.as_os_str().encode_wide().collect();
+    if directory.last() != Some(&(b'\\' as u16)) {
+      directory.push(b'\\' as u16);
+    }
+    directory.push(0);
+
+    let (mut available, mut total, mut free) = (0, 0, 0);
+    if GetDiskFreeSpaceExW(directory.as_ptr(), &mut available, &mut total, &mut free) == 0 {
+      *errno() = match std::io::Error::last_os_error().kind() {
+        std::io::ErrorKind::NotFound => ENOENT,
+        std::io::ErrorKind::PermissionDenied => EACCES,
+        _ => EIO,
+      };
+      return -1;
+    }
+    // Keep the byte counts exactly as reported. Win32 supplies no inode counts.
+    fsp.write(fs_usage {
+      fsu_blocksize: 1,
+      fsu_blocks: total,
+      fsu_bfree: free,
+      fsu_bavail: available,
+      fsu_bavail_top_bit_set: false,
+      fsu_files: u64::MAX,
+      fsu_ffree: u64::MAX,
+    });
+  }
+  0
 }

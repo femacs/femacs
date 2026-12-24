@@ -55,11 +55,42 @@ pub(crate) unsafe fn close_isolate_random_fds ()
 #[cfg (all (feature = "isolate_vm", any (target_os = "linux", target_os = "windows")))]
 pub(crate) unsafe fn close_isolate_random_fds () {}
 
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn getrandom(buffer: *mut c_void, length: usize, flags: c_uint) -> ssize_t {
+  use windows_sys::Win32::Security::Cryptography::{BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom};
+
+  if flags & !((GRND_NONBLOCK | GRND_RANDOM) as c_uint) != 0 {
+    // SAFETY: errno points to the calling thread's C runtime errno.
+    unsafe { *errno() = EINVAL; }
+    return -1;
+  }
+  if length == 0 {
+    return 0;
+  }
+  if buffer.is_null() {
+    // SAFETY: errno points to the calling thread's C runtime errno.
+    unsafe { *errno() = EFAULT; }
+    return -1;
+  }
+  let count = length.min(ssize_t::MAX as usize) as u32;
+  // SAFETY: caller supplies length writable bytes. A null algorithm handle and
+  // BCRYPT_USE_SYSTEM_PREFERRED_RNG select the system generator.
+  let status = unsafe {
+    BCryptGenRandom(core::ptr::null_mut(), buffer.cast(), count, BCRYPT_USE_SYSTEM_PREFERRED_RNG)
+  };
+  if status < 0 {
+    // SAFETY: errno points to the calling thread's C runtime errno.
+    unsafe { *errno() = EIO; }
+    return -1;
+  }
+  count as ssize_t
+}
+
 /* C 112-193's `ssize_t getrandom (void *buffer, size_t length, unsigned int flags)`.  C 116's
    `#undef getrandom` restores the system declaration for the dead `#elif HAVE_GETRANDOM` arm,
    so the port keeps that entry in a `system` module and defines the replacement under C's name
-   here (the getgroups.c/cloexec.c shape).  On Linux and Windows we omit the gnulib replacement
-   so `lisp-vm` and Rust `std` use native randomness cleanly.  */
+   here (the getgroups.c/cloexec.c shape). Linux uses its libc implementation. */
 #[cfg (not (any (target_os = "linux", target_os = "windows")))]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn getrandom (buffer: *mut c_void, length: usize, flags: c_uint) -> ssize_t

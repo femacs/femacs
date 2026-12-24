@@ -19,8 +19,53 @@ use std::ffi::{c_char, c_double, c_int, c_long, c_short, c_uint, c_ulong, c_void
    (measured: `printf ("%d %zu", (int) CLOCK_REALTIME, sizeof (clockid_t))` -> `0 4`).  */
 pub const CLOCK_REALTIME: c_int = 0;
 
+#[cfg(not(windows))]
 unsafe extern "C" {
   pub fn clock_gettime (clock_id: c_int, tp: *mut timespec) -> c_int;
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn clock_gettime(clock_id: c_int, tp: *mut timespec) -> c_int {
+  use std::sync::LazyLock;
+  use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+  static MONOTONIC_ORIGIN: LazyLock<Instant> = LazyLock::new(Instant::now);
+  if tp.is_null() {
+    // SAFETY: errno points to the calling thread's C runtime errno.
+    unsafe { *errno() = EFAULT; }
+    return -1;
+  }
+
+  let (elapsed, before_epoch) = match clock_id {
+    CLOCK_REALTIME => match SystemTime::now().duration_since(UNIX_EPOCH) {
+      Ok(elapsed) => (elapsed, false),
+      Err(error) => (error.duration(), true),
+    },
+    // The Windows build uses the port's existing clock identifiers.
+    4 | 6 => (MONOTONIC_ORIGIN.elapsed(), false),
+    7 => {
+      // SAFETY: GetTickCount64 takes no arguments and measures time since boot.
+      let milliseconds = unsafe { windows_sys::Win32::System::SystemInformation::GetTickCount64() };
+      (Duration::from_millis(milliseconds), false)
+    }
+    _ => {
+      // SAFETY: errno points to the calling thread's C runtime errno.
+      unsafe { *errno() = EINVAL; }
+      return -1;
+    }
+  };
+
+  let seconds = elapsed.as_secs() as time_t;
+  let nanos = elapsed.subsec_nanos() as c_long;
+  let (tv_sec, tv_nsec) = if before_epoch && nanos != 0 {
+    (-seconds - 1, 1_000_000_000 - nanos)
+  } else {
+    (if before_epoch { -seconds } else { seconds }, nanos)
+  };
+  // SAFETY: caller provides writable storage for one timespec.
+  unsafe { tp.write(timespec { tv_sec, tv_nsec }); }
+  0
 }
 
 /* Get the system time into *TS.  */

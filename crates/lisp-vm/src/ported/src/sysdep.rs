@@ -4027,7 +4027,43 @@ pub unsafe fn renameat_noreplace (srcfd: c_int, src: *const c_char, dstfd: c_int
      configuration nor bionic, which is why `tools/gen-android-config.sh` measures it with the
      target's own compiler and the arm is gated on C's macro: `feature = "not_rename_excl"` is
      exactly `#ifndef RENAME_EXCL`, and the frozen target sets no features at all.  */
-  #[cfg (all (not (feature = "not_rename_excl"), not (target_os = "linux")))]
+  #[cfg(windows)]
+  {
+    use windows_sys::Win32::Foundation::{
+      ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS, ERROR_FILE_NOT_FOUND,
+      ERROR_INVALID_NAME, ERROR_NOT_SAME_DEVICE, ERROR_PATH_NOT_FOUND, ERROR_SHARING_VIOLATION,
+      GetLastError,
+    };
+    use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
+
+    if srcfd != AT_FDCWD || dstfd != AT_FDCWD {
+      *errno() = ENOSYS;
+      return -1;
+    }
+    let wide_path = |path| {
+      std::ffi::CStr::from_ptr(path).to_str().map(|path| {
+        path.replace('/', "\\").encode_utf16().chain([0]).collect::<Vec<_>>()
+      })
+    };
+    let (Ok(src), Ok(dst)) = (wide_path(src), wide_path(dst)) else {
+      *errno() = EILSEQ;
+      return -1;
+    };
+    // Zero flags require a same-volume move and preserve an existing destination.
+    if MoveFileExW(src.as_ptr(), dst.as_ptr(), 0) != 0 {
+      return 0;
+    }
+    *errno() = match GetLastError() {
+      ERROR_ALREADY_EXISTS | ERROR_FILE_EXISTS => EEXIST,
+      ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND => ENOENT,
+      ERROR_ACCESS_DENIED | ERROR_SHARING_VIOLATION => EACCES,
+      ERROR_NOT_SAME_DEVICE => EXDEV,
+      ERROR_INVALID_NAME => EINVAL,
+      _ => EIO,
+    };
+    return -1;
+  }
+  #[cfg (all (not (feature = "not_rename_excl"), not (target_os = "linux"), not(windows)))]
   {
     return renameatx_np (srcfd, src, dstfd, dst, RENAME_EXCL);
   }
@@ -4076,7 +4112,7 @@ unsafe extern "C" {
 
 /// `<stdio.h>`: `int renameatx_np (int, const char *, int, const char *, unsigned int);`
 /// — Darwin's entry C 2388 calls, gated out on Linux and Android.
-#[cfg (all (not (feature = "not_rename_excl"), not (target_os = "linux")))]
+#[cfg (all (not (feature = "not_rename_excl"), not (target_os = "linux"), not(windows)))]
 unsafe extern "C" {
   pub fn renameatx_np (fromfd: c_int, from: *const c_char, tofd: c_int, to: *const c_char,
                        flags: c_uint) -> c_int;

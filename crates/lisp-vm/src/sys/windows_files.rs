@@ -4,9 +4,9 @@ use super::windows_paths::{error_code, fail, path};
 use crate::sys_common::{AT_EACCESS, EACCES, R_OK, W_OK, X_OK};
 use crate::sys_common::{
     AT_FDCWD, AT_SYMLINK_NOFOLLOW, EBADF, EEXIST, EFAULT, EINVAL, EISDIR, ELOOP, ENAMETOOLONG,
-    ENOTDIR, EOVERFLOW, O_ACCMODE, O_APPEND, O_BINARY, O_CREAT, O_DIRECTORY, O_EXCL, O_NOFOLLOW,
-    O_RDONLY, O_RDWR, O_SYNC, O_TEXT, O_TRUNC, O_WRONLY, PROMOTED_MODE_T, S_IFCHR, S_IFDIR,
-    S_IFIFO, S_IFLNK, S_IFREG, UTIME_NOW, UTIME_OMIT, mode_t, stat, timespec,
+    ENOTDIR, EOVERFLOW, O_APPEND, O_BINARY, O_CREAT, O_DIRECTORY, O_EXCL, O_NOFOLLOW, O_RDONLY,
+    O_RDWR, O_SYNC, O_TEXT, O_TRUNC, O_WRONLY, PROMOTED_MODE_T, S_IFCHR, S_IFDIR, S_IFIFO, S_IFLNK,
+    S_IFREG, UTIME_NOW, UTIME_OMIT, mode_t, stat, timespec,
 };
 use core::ffi::{c_char, c_int};
 use std::fs::{File, FileTimes, OpenOptions};
@@ -94,7 +94,9 @@ unsafe extern "C" fn open(raw: *const c_char, flags: c_int, mut args: ...) -> c_
         Ok(filename) => filename,
         Err(code) => return fail(code, -1),
     };
-    let (read, write, mut mask) = match flags & O_ACCMODE {
+    // The VM's BSD O_ACCMODE includes O_SEARCH, which itself contains
+    // O_DIRECTORY. Only the low two bits select read/write access.
+    let (read, write, mut mask) = match flags & (O_WRONLY | O_RDWR) {
         O_RDONLY => (true, false, FILE_GENERIC_READ),
         O_WRONLY => (false, true, FILE_GENERIC_WRITE),
         O_RDWR => (true, true, FILE_GENERIC_READ | FILE_GENERIC_WRITE),

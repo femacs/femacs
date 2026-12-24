@@ -16,6 +16,8 @@
         (let ((coding-system-for-write 'utf-8-unix))
           (write-region text nil file nil 'silent)
           (write-region "cwd-ok" nil "cwd.txt" nil 'silent))
+        (unless (member (file-name-nondirectory file) (directory-files directory))
+          (error "Directory enumeration lost the Unicode filename"))
         (with-temp-buffer
           (insert-file-contents file)
           (unless (equal (buffer-string) text)

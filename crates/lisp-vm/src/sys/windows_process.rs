@@ -135,7 +135,10 @@ unsafe fn command_from_argv(
     // SAFETY: program and all arguments are UTF-8 C strings. argv ends with a
     // null pointer. Command copies all arguments before the VM changes them.
     unsafe {
-        let mut command = Command::new(c_text(program)?);
+        // The VM normalizes paths to '/'. cmd.exe scans argv[0] for switches
+        // and parses the /c in a path ending in /cmd.exe as a command.
+        // Translate only the executable, preserving switches such as /d and /c.
+        let mut command = Command::new(c_text(program)?.replace('/', "\\"));
         argv = argv.add(1);
         while !(*argv).is_null() {
             command.arg(c_text(*argv)?);
@@ -163,7 +166,7 @@ pub(crate) unsafe fn run_subshell(
 ) -> Result<(), c_int> {
     // SAFETY: caller supplies two terminated strings and keeps them live through this call.
     let (shell, directory) = unsafe { (c_text(shell)?, c_text(directory)?) };
-    Command::new(shell)
+    Command::new(shell.replace('/', "\\"))
         .current_dir(directory)
         .env("PWD", directory)
         .status()

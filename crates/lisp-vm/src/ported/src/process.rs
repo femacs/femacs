@@ -1648,6 +1648,16 @@ macro_rules! PTY_NAME_SPRINTF {
 #[cfg (not (feature = "no_pty_name_sprintf"))]
 macro_rules! PTY_NAME_SPRINTF { ($pty_name:ident, $c:ident, $i:ident) => {{ }} }
 
+// Windows pseudoconsoles attach to a child via STARTUPINFOEX and cannot
+// expose a slave device path. Use the existing pipe fallback for children.
+#[cfg (windows)]
+unsafe fn allocate_pty (_pty_name: *mut c_char) -> c_int {
+  // SAFETY: the UCRT owns this thread's errno slot.
+  unsafe { *errno () = crate::common::ENOTSUP; }
+  -1
+}
+
+#[cfg (not (windows))]
 unsafe fn allocate_pty (pty_name: *mut c_char) -> c_int
 {
   // SAFETY: low-level VM/OS subsystem boundary; caller upholds active Lisp thread ownership, tagged `Lisp_Object` / buffer pointer validity, and `NonLocalExit` error propagation.

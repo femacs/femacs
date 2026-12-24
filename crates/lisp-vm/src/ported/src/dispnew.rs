@@ -8670,6 +8670,7 @@ unsafe fn init_display_interactive ()
     let t: *mut terminal;
     let f: *mut frame = XFRAME ((*selected_frame.as_mut_ptr ()));
 
+    #[cfg (not (windows))]
     init_foreground_group ();
 
     /* Open a display on the controlling tty. */

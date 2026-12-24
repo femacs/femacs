@@ -1923,11 +1923,11 @@ pub unsafe extern "C-unwind" fn sys_suspend () {
   // SAFETY: low-level VM/OS subsystem boundary; caller upholds active Lisp thread ownership, tagged `Lisp_Object` / buffer pointer validity, and `NonLocalExit` error propagation.
   unsafe {
   /* C 632-640: `#ifndef DOS_NT` is live; the `#else` arm is carried.  */
-  #[cfg (not (feature = "dos_nt"))]
+  #[cfg (not (any (windows, feature = "dos_nt")))]
   {
     kill (0, SIGTSTP);
   }
-  #[cfg (feature = "dos_nt")]
+  #[cfg (any (windows, feature = "dos_nt"))]
   {
 /* On a system where suspending is not implemented,
    instead fork a subshell and let it talk directly to the terminal
@@ -1940,6 +1940,25 @@ pub unsafe extern "C-unwind" fn sys_suspend () {
 
 /* Fork a subshell.  */
 
+#[cfg (windows)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C-unwind" fn sys_subshell () {
+  // SAFETY: the VM owns current-directory and environment strings and
+  // executes this blocking shell command from the active Lisp thread.
+  unsafe {
+    let directory = CStr::from_ptr (SSDATA (get_current_directory (true))).to_owned ();
+    let mut shell: *const c_char = egetenv (c"SUSPEND".as_ptr ());
+    if shell.is_null () || *shell == 0 { shell = egetenv (c"SHELL".as_ptr ()); }
+    if shell.is_null () || *shell == 0 { shell = egetenv (c"COMSPEC".as_ptr ()); }
+    if shell.is_null () || *shell == 0 { shell = c"cmd.exe".as_ptr (); }
+    if let Err (code) = crate::sys::windows_process::run_subshell (shell, directory.as_ptr ()) {
+      *errno () = code;
+      emacs_perror (shell);
+    }
+  }
+}
+
+#[cfg (not (windows))]
 #[unsafe(no_mangle)]
 pub unsafe extern "C-unwind" fn sys_subshell () {
   // SAFETY: low-level VM/OS subsystem boundary; caller upholds active Lisp thread ownership, tagged `Lisp_Object` / buffer pointer validity, and `NonLocalExit` error propagation.
@@ -2527,6 +2546,7 @@ pub unsafe extern "C-unwind" fn init_sys_modes (tty_out: *mut tty_display_info) 
   if (*tty_out).output.is_null ()
     { return; }                     /* The tty is suspended. */
 
+  #[cfg (not (windows))]
   narrow_foreground_group (fileno ((*tty_out).input));
 
   if (*tty_out).old_tty.is_null ()
@@ -3047,6 +3067,7 @@ pub unsafe extern "C-unwind" fn reset_sys_modes (tty_out: *mut tty_display_info)
     #[cfg (feature = "msdos")]
     { dos_ttcooked (); }
 
+    #[cfg (not (windows))]
     widen_foreground_group (fileno ((*tty_out).input));
   }
 

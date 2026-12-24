@@ -3356,7 +3356,12 @@ DEFUN! ("load-average", Fload_average, Sload_average, 0, 1, 0,
        (use_floats: Lisp_Object),
        {
   let mut load_ave: [f64; 3] = [0.0; 3];
+  #[cfg (not (windows))]
   let mut loads: c_int = getloadavg (load_ave.as_mut_ptr (), 3);
+  // Windows exposes processor queue counts without the Unix one-, five-
+  // and fifteen-minute load averages this primitive promises.
+  #[cfg (windows)]
+  let mut loads: c_int = error (c"load-average unavailable on Windows".as_ptr ());
   let mut ret: Lisp_Object = Qnil ();
 
   if loads < 0

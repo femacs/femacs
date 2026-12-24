@@ -294,6 +294,7 @@ unsafe extern "C" {
   /// C: <unistd.h>: `pid_t tcgetpgrp (int);`
   fn tcgetpgrp (fd: c_int) -> pid_t;
   /// C: <unistd.h>: `int execvp (const char *, char *const []);`
+  #[cfg (not (windows))]
   fn execvp (file: *const c_char, argv: *const *mut c_char) -> c_int;
   /// C: <locale.h>: `char *setlocale (int, const char *);`
   fn setlocale (category: c_int, locale: *const c_char) -> *mut c_char;
@@ -1849,6 +1850,14 @@ unsafe fn emacs_init_body (mut argc: c_int, argv: *mut *mut c_char,
 
   if (*daemon_type.as_mut_ptr ()) > 0
     {
+      #[cfg (windows)]
+      if (*daemon_type.as_mut_ptr ()) == 2
+        {
+          fputs (c"Background daemon requires fork. Use --fg-daemon on Windows.\n".as_ptr (), (*stderr.as_mut_ptr ()));
+          exit (1);
+        }
+
+      #[cfg (not (windows))]
       if (*daemon_type.as_mut_ptr ()) == 2
         {
           /* Start as a background daemon: fork a new child process which
@@ -1867,6 +1876,7 @@ unsafe fn emacs_init_body (mut argc: c_int, argv: *mut *mut c_char,
 
          (C 1808-1814's commentary; the PGTK/USE_GTK messages are dead.)  */
 
+      #[cfg (not (windows))]
       if (*daemon_type.as_mut_ptr ()) == 2
         {
           let f: pid_t;
@@ -3133,6 +3143,8 @@ DEFUN! ("kill-emacs", Fkill_emacs, Skill_emacs, 0, 2, "P",
     {
       turn_on_atimers (false);
       (*initial_argv.as_mut_ptr ()).offset (0).write ((*initial_emacs_executable.as_mut_ptr ()));
+      #[cfg (windows)]
+      use crate::sys::windows_process::restart as execvp;
       if execvp (*(*initial_argv.as_mut_ptr ()), (*initial_argv.as_mut_ptr ())) < 1
 	{ emacs_perror (c"Unable to re-execute Emacs".as_ptr ()); }
     }
@@ -3164,8 +3176,13 @@ pub unsafe extern "C-unwind" fn shut_down_emacs (sig: c_int, stuff: Lisp_Object)
   (*Vinhibit_redisplay.as_mut_ptr ()) = Qt ();
 
   /* If we are controlling the terminal, reset terminal modes.  */
+  #[cfg (not (windows))]
   let tpgrp: pid_t = tcgetpgrp (STDIN_FILENO);
-  if tpgrp != -1 && tpgrp == getpgrp ()
+  #[cfg (not (windows))]
+  let controls_terminal = tpgrp != -1 && tpgrp == getpgrp ();
+  #[cfg (windows)]
+  let controls_terminal = isatty (STDIN_FILENO) != 0;
+  if controls_terminal
     {
       reset_all_sys_modes ();
       if sig != 0 && sig != SIGTERM

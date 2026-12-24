@@ -3456,6 +3456,7 @@ DEFUN! ("resume-tty", Fresume_tty, Sresume_tty, 0, 1, 0,
 			     open_errno);
 	}
 
+      #[cfg (not (windows))]
       if O_IGNORE_CTTY == 0 && strcmp ((*((*t).display_info.tty as *mut tty_display_info)).name, (*dev_tty.as_mut_ptr ())) != 0
         { dissociate_if_controlling_tty (fd); }
 
@@ -5296,6 +5297,7 @@ pub unsafe extern "C-unwind" fn init_tty (mut name: *const c_char, terminal_type
     (*tty).name = xstrdup (name);
     (*terminal).name = xstrdup (name);
 
+    #[cfg (not (windows))]
     if O_IGNORE_CTTY == 0 && !ctty
       { dissociate_if_controlling_tty (fd); }
   }

@@ -510,6 +510,7 @@ unsafe extern "C" {
   /* int setvbuf (FILE *, char *, int, size_t);  */
   pub fn setvbuf (stream: *mut FILE, buf: *mut c_char, mode: c_int, size: usize) -> c_int;
   /* FILE *fdopen (int, const char *);  */
+  #[cfg_attr(windows, link_name = "_fdopen")]
   pub fn fdopen (fd: c_int, mode: *const c_char) -> *mut FILE;
   /* int fscanf (FILE *, const char *, ...);  */
   pub fn fscanf (stream: *mut FILE, format: *const c_char, ...) -> c_int;

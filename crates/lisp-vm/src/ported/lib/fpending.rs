@@ -22,6 +22,7 @@ use std::ffi::{c_char, c_double, c_int, c_long, c_short, c_uint, c_ulong, c_void
 /* Return the number of pending (aka buffered, unflushed)
    bytes on the stream, FP, that is open for writing.  */
 #[unsafe(no_mangle)]
+#[cfg(not(windows))]
 pub unsafe extern "C" fn __fpending (fp: *mut FILE) -> usize
 {
   // SAFETY: POSIX/gnulib C-ABI boundary wrapper; caller upholds pointer/descriptor preconditions and checks `errno`/return status on failure.

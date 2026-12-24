@@ -46,7 +46,9 @@ use std::ffi::{c_char, c_double, c_int, c_long, c_schar, c_short, c_uchar, c_uin
    one home for a system-header declaration, PORTING.md 0.1-3.)  */
 unsafe extern "C" {
   /* void flockfile (FILE *stream);  void funlockfile (FILE *stream);  */
+  #[cfg_attr(windows, link_name = "_lock_file")]
   pub fn flockfile (stream: *mut FILE);
+  #[cfg_attr(windows, link_name = "_unlock_file")]
   pub fn funlockfile (stream: *mut FILE);
   /* void abort (void);  */
   pub fn abort () -> !;

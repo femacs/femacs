@@ -47,6 +47,7 @@ pub unsafe extern "C" fn close_stream (stream: *mut FILE) -> c_int
 {
   // SAFETY: POSIX/gnulib C-ABI boundary wrapper; caller upholds pointer/descriptor preconditions and checks `errno`/return status on failure.
   unsafe {
+  #[cfg(not(windows))]
   let some_pending: bool = (__fpending (stream) != 0);
   let prev_fail: bool = (ferror (stream) != 0);
   let fclose_fail: bool = (fclose (stream) != 0);
@@ -59,7 +60,13 @@ pub unsafe extern "C" fn close_stream (stream: *mut FILE) -> c_int
      closed) and doesn't generate any output (hence no previous error
      and nothing to be flushed).  */
 
-  if prev_fail || (fclose_fail && (some_pending || *errno () != EBADF))
+  #[cfg(not(windows))]
+  let close_error = fclose_fail && (some_pending || *errno () != EBADF);
+  // UCRT exposes no buffered-byte count. Keep a failed close visible when
+  // the stream cannot prove there were zero bytes left to flush.
+  #[cfg(windows)]
+  let close_error = fclose_fail;
+  if prev_fail || close_error
     {
       if ! fclose_fail
         { *errno () = 0; }

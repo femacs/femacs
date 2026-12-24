@@ -76,7 +76,11 @@ pub struct __sFILE
 }
 
 /// The name C's <stdio.h> gives it, so every unit keeps writing `*mut FILE`.
+#[cfg(not(windows))]
 pub type FILE = __sFILE;
+/// UCRT keeps its stream representation private.
+#[cfg(windows)]
+pub type FILE = core::ffi::c_void;
 
 const _: () = core::assert! (std::mem::size_of::<__sFILE> () == 152);
 const _: () = core::assert! (std::mem::offset_of! (__sFILE, _p) == 0);

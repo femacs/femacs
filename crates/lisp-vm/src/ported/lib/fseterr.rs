@@ -19,6 +19,7 @@ use std::ffi::{c_char, c_double, c_int, c_long, c_short, c_uint, c_ulong, c_void
    namely OpenBSD >= 7.6, musl libc, Haiku >= hrev58760.  */
 
 #[unsafe(no_mangle)]
+#[cfg(not(windows))]
 pub unsafe extern "C" fn fseterr (fp: *mut FILE)
 {
   // SAFETY: POSIX/gnulib C-ABI boundary wrapper; caller upholds pointer/descriptor preconditions and checks `errno`/return status on failure.

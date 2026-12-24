@@ -1439,6 +1439,7 @@ unsafe extern "C" {
   /// C: <stdio.h>: `int fseek (FILE *, long, int);`
   fn fseek (stream: *mut FILE, off: c_long, whence: c_int) -> c_int;
   /// C: <stdio.h>: `off_t ftello (FILE *);` (`HAVE_FSEEKO` is 1 in the frozen table).
+  #[cfg_attr(windows, link_name = "_ftelli64")]
   fn ftello (stream: *mut FILE) -> off_t;
   /// C: <stdlib.h>: `double atof (const char *);`
   fn atof (s: *const c_char) -> c_double;

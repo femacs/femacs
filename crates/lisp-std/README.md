@@ -51,7 +51,8 @@ Most users consume `lisp-std` indirectly through [`lisp`](https://crates.io/crat
 | macOS (`x86_64-apple-darwin`) | Verified | Unit suite (`10/10`), live HTTP/SQL/`std-proc-run`/`NoGil` integration tests, release system-only linkage |
 | macOS (`aarch64-apple-darwin`) | Cross-compile + Mach-O | Clean `--release` cross-compile + system-only Mach-O linkage |
 | Linux (`aarch64-unknown-linux-gnu`, `x86_64-unknown-linux-gnu`) | Verified | Remote `verify-linux.yml` (`ubuntu-latest` + `ubuntu-24.04-arm`) unit & release suites |
-| Windows (`x86_64-pc-windows-msvc`, `x86_64-pc-windows-gnu`) | **Cross-compile ONLY** | Clean `cargo check` across default & test targets; **no physical Windows host runtime verification has been performed** |
+| Windows (`x86_64-pc-windows-msvc`) | Verified via [standalone CLI](https://github.com/femacs/femacs/actions/runs/51519561359) | The CLI verified `std-proc-run` in a Unicode working directory and awaited four `std/task` workers. |
+| Windows (`x86_64-pc-windows-gnu`) | Cross-check only | `cargo check` only. Native execution remains unverified. |
 
 ## License
 

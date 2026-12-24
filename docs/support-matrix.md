@@ -1,6 +1,6 @@
 # Support obligations and validation layers
 
-G4 construction scope is defined in [tooling-modernization.md](tooling-modernization.md). This matrix records retained obligations and their verified boundaries through `6065cf1b` (2026-11-20), never unearned certificates.
+G4 construction scope is defined in [tooling-modernization.md](tooling-modernization.md). The editor table records checks through `6065cf1b`. See [Windows CLI acceptance](#windows-cli-acceptance) for the newer standalone results.
 
 | Surface | Retained obligation | Evidence boundary / present gap |
 | --- | --- | --- |
@@ -15,13 +15,33 @@ G4 construction scope is defined in [tooling-modernization.md](tooling-moderniza
 
 Android device modes create a fresh run-owned AVD, adb server and explicit serial. Inspection/dump requires an explicit receiver and is read-only. No user AVD replacement, global server reset, root, uninstall or shared diagnostic deletion is part of the new lifecycle. A structurally valid signed APK is not device acceptance; a diagnostic or old image is not readiness.
 
-## Standalone Lisp runtime & CLI (`elisp`, `lisp`, `lisp-std`, `lisp-vm` `v0.0.4`)
+## Standalone Lisp runtime & CLI (`elisp`, `lisp`, `lisp-std`, `lisp-vm`)
 
-The standalone general-purpose Lisp crates ([design spec](design/lisp-core.md)) are built without `cc`, CMake, or external C `-sys` libraries and carry the following verification boundaries at `v0.0.4`:
+The standalone general-purpose Lisp crates ([design spec](design/lisp-core.md)) are built without `cc`, CMake, or external C `-sys` libraries and have the following verification results. Windows MSVC results apply to the source revision linked below. Release archive availability is recorded in [the installation guide](install.md).
 
 | Surface | Status | Evidence boundary |
 | --- | --- | --- |
 | macOS (`x86_64-apple-darwin`) | Verified (real host) | Real Intel macOS `26.7.3` host runtime: `--lib --tests --bins` suites (`elisp`, `femacs`, `lisp`, `lisp-std`, `lisp-vm`), subprocess spawning (`call-process` with custom `default-directory`, `make-process`, `std-proc-run`) under `FEMACS_JIT=1/0`, `/Applications/Fe.app` & `femacs`/`fe` end-to-end checks, `otool -L` OS dylibs only, `nm` (`_posix_spawn_file_actions_addchdir_np`, zero macOS 26-only `_posix_spawn_file_actions_addchdir`), `minos 11.0`, and `cargo package`. |
 | macOS (`aarch64-apple-darwin`) | Cross-compile + Mach-O audited | Clean `--release` cross-compile + Mach-O (`arm64`, `minos 11.0`), `otool -L` (`/usr/lib/libiconv.2.dylib` & `/usr/lib/libSystem.B.dylib` only), `nm`/`dyld_info` (`_posix_spawn_file_actions_addchdir_np` present, zero macOS >= 12.0 SDK symbols, zero `$INODE64`/`$1050` leaks, Cranelift `aarch64` ISA present); no physical Apple Silicon host on build machine. |
 | Linux (`x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`) | GitHub Actions + Zig ELF verified | Zig-linked `--release` ELF archives (`max_GLIBC=2.30 <= 2.31`, `malloc_trim(0)` teardown relief, ARM64 JIT I-cache flush after `mprotect(RX)`) and remote GitHub Actions `verify-linux.yml` [Run 49329075027](https://github.com/femacs/femacs/actions/runs/49329075027) (`ubuntu-latest` + `ubuntu-24.04-arm`) unit/integration/A01–A03/phase4 suites + release runtime (subprocesses under `FEMACS_JIT=1/0`, JIT loop, 4-worker `NoGil`). |
-| Windows (`x86_64-pc-windows-msvc`, `x86_64-pc-windows-gnu`) | **Historical cross-check; MSVC link blocked on `master`** | Earlier `cargo check` covered default and minimal features. Native [Windows x64 CI](https://github.com/femacs/femacs/actions/runs/51496079814) reached the `elisp` link and reported `LNK1120` for 160 unresolved externals, including POSIX process and memory calls in `lisp-vm`. Runtime verification requires a successful link. |
+| Windows (`x86_64-pc-windows-msvc`) | **Standalone CLI passed** | [Windows Server 2025, 5aee8e28](https://github.com/femacs/femacs/actions/runs/51519561359) built and ran `elisp.exe` with MSVC. See the [Windows checklist](#windows-cli-acceptance). |
+| Windows (`x86_64-pc-windows-gnu`) | Cross-check only | Earlier `cargo check` coverage. Native execution remains unverified. |
+
+### Windows CLI acceptance
+
+[Verify Windows](../.github/workflows/verify-windows.yml) runs on demand on the standard `windows-2025` runner. [The passing run](https://github.com/femacs/femacs/actions/runs/51519561359) covers the following checks.
+
+- [x] Check that `femacs` and `fe` each report the macOS requirement with their own command prefix and exit with status 1.
+- [x] Link the standalone MSVC debug binary, run `--version` and warm the cache.
+- [x] Run [the smoke script](../tools/testing/windows-smoke.el) with `FEMACS_JIT=0` and `1`. Check the compiled loop result, drive prefixes, long filename lookup, Unicode directory enumeration and UTF-8 file contents.
+- [x] Check the child working directory and output with `call-process` and `std-proc-run`.
+- [x] Await four NoGil tasks and verify `(4 9 16 25)`.
+- [x] Check that subprocess supervision times out, drains output and reaps children.
+
+Still open:
+
+- [ ] Run the Windows GNU build on a Windows host.
+- [ ] Exercise the desktop editor and IME on physical Windows hardware.
+- [ ] Build, package and install a Windows release archive.
+
+The CLI uses pipes for child processes. POSIX PTYs, fork-based background daemons and `ITIMER_PROF` remain unsupported.

@@ -57,7 +57,7 @@ Once cached (in `~/Library/Caches/femacs-npm` on macOS or `${XDG_CACHE_HOME:-~/.
 ### What Is NOT Included
 
 - **Cocoa `.app` bundle (`Femacs.app` / `Fe.app`)**: Not distributed inside this npm package; build from source on macOS via `cargo x build-macos` ([Build guide](https://femacs.com/pages/start.html)).
-- **Prebuilt Windows binaries (`v0.0.4`)**: Windows does not have prebuilt archives in `v0.0.4`; install from Rust source via `cargo install elisp femacs` instead.
+- **Windows**: `v0.0.4` has no prebuilt Windows archive. The [Windows x64 MSVC run](https://github.com/femacs/femacs/actions/runs/51519561359) tested the standalone `elisp.exe` [built from a source checkout](https://github.com/femacs/femacs/blob/master/docs/install.md#windows-x64-msvc). The `femacs` and `fe` editor launchers require macOS.
 
 ## Supported Prebuilt Platforms (`v0.0.4`)
 

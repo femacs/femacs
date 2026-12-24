@@ -85,7 +85,7 @@ npm install -g femacs
 npx --package femacs elisp --version
 ```
 
-### Cargo / From Source (All Platforms)
+### Cargo / From Source
 
 ```sh
 # Standalone CLI & REPL
@@ -100,14 +100,17 @@ cargo add lisp
 
 For feature flags (`default-features = false`, minimal VM, excluding `rustyline` or `std/*`), see [crates/elisp/README.md](crates/elisp/README.md), [crates/lisp/README.md](crates/lisp/README.md), and [docs/install.md](docs/install.md).
 
-### Platform Support (`v0.0.4`)
+### Platform Support and `v0.0.4` Downloads
 
 | Target | Status | Scope &amp; Prebuilt Availability |
 | --- | --- | --- |
 | macOS Intel (`x86_64-apple-darwin`) | Verified (real host) | Real host runtime verified (`elisp`, `femacs`, `fe`, `/Applications/Fe.app`, `minos 11.0`, `posix_spawn_file_actions_addchdir_np`). Prebuilt archives available. |
 | macOS Apple Silicon (`aarch64-apple-darwin`) | Cross-compile + Mach-O audited | Clean `--release` cross-compile, `otool -L` / `nm` / SDK symbol audit (`minos 11.0`, zero macOS &gt;= 12.0 SDK symbols, Cranelift `aarch64` ISA); no physical ARM Mac on build host. Prebuilt archives available. |
 | Linux (`x86_64`, `aarch64` GNU) | GitHub Actions + Zig ELF verified | Remote CI runtime verified (`NoGil`, subprocesses, JIT, ARM64 I-cache flush); Zig release ELFs (`max_GLIBC=2.30 <= 2.31`). Prebuilt archives available. |
-| Windows (`x86_64` MSVC / GNU) | **Cross-compile only** | Clean architecture check via `cargo check`; **no physical Windows host runtime verification** and **no prebuilt Windows archive** in `v0.0.4`. Build from source via Cargo. |
+| Windows x64 (MSVC) | **Standalone CLI passed** | [Windows CI](https://github.com/femacs/femacs/actions/runs/51519561359) built and ran `elisp.exe` from source. No prebuilt Windows archive in `v0.0.4`. |
+| Windows x64 (GNU) | Cross-check only | `cargo check` passed. Runtime verification is pending. |
+
+To reproduce the Windows result, [build the standalone CLI from source](docs/install.md#windows-x64-msvc). Desktop GUI and IME validation is pending.
 
 Full boundaries: [docs/support-matrix.md](docs/support-matrix.md).
 

@@ -37,6 +37,7 @@ In-repo index of active guides, crate documentation, design specifications, and 
 ## Status, Testing &amp; Platform Support
 
 - [Support Matrix](support-matrix.md) — verified runtime and cross-compile boundaries across macOS, Linux, Windows, and Android.
+- [Windows x64 CLI checks](support-matrix.md#windows-cli-acceptance) — MSVC build and smoke tests, with runner logs.
 - [Current State](current-state.md) — latest dated local build and acceptance notes.
 - [Testing Strategy](testing-strategy.md) — local, functional, and differential acceptance runs.
 - [Acceptance Notes](acceptance.md) — historical acceptance records and command recipes.

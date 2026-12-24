@@ -98,7 +98,8 @@ See [docs/release-process.md](../release-process.md) for the full programmatic 5
 ### Platform Support Disclosure
 - **macOS (`aarch64-apple-darwin`)**: Full real-host verified (`cargo test`, `isolate_vm`, release `otool -L` OS-libs-only, `cargo package` isolated rebuild, and `fe-test`).
 - **Linux (`aarch64-unknown-linux-gnu` / `x86_64-unknown-linux-gnu`)**: `aarch64` verified inside ephemeral Debian 12 Lima VM (`ldd` glibc-only, warm `.pdmp`, PTY REPL, `NoGil` 4-worker speedup, `init`/`pkg`); `x86_64` cross-compile verified.
-- **Windows (`x86_64-pc-windows-msvc` / `x86_64-pc-windows-gnu`)**: **Cross-compile architecture verified ONLY** (`cargo check` green across all 4 crates); **no physical Windows host runtime verification has been performed**.
+- **Windows (`x86_64-pc-windows-msvc`)**: [Standalone CLI passed](https://github.com/femacs/femacs/actions/runs/51519561359) on Windows Server 2025. The [acceptance checklist](../support-matrix.md#windows-cli-acceptance) covers both JIT settings, Unicode paths, child processes and NoGil tasks.
+- **Windows (`x86_64-pc-windows-gnu`)**: `cargo check` only. The GNU runtime has not been exercised.
 
 ## 7. Unified Polyglot Runtime Extension (`lisp-vm::poly`)
 

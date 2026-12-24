@@ -80,9 +80,20 @@ Environment variables:
 - `FEMACS_DOWNLOAD_BASE_URL` — mirror base URL for release archives.
 - `FEMACS_SKIP_DOWNLOAD=1` — defer archive download from `postinstall` to first invocation.
 
-## Cargo / crates.io (All Platforms)
+## Cargo / crates.io
 
-Building from source works on every supported Rust target, including Windows (which has no prebuilt `v0.0.4` archive).
+The Windows checks below used a source checkout. The `v0.0.4` release has no Windows archive.
+
+### Windows x64 (MSVC)
+
+Use the x64 MSVC Rust toolchain with Visual Studio C++ Build Tools and the Windows SDK installed. Run these commands in PowerShell from the repository root:
+
+```powershell
+cargo build --locked --target x86_64-pc-windows-msvc -p elisp
+& .\target\x86_64-pc-windows-msvc\debug\elisp.exe --version
+```
+
+[Windows CI](https://github.com/femacs/femacs/actions/runs/51519561359) verified this debug build at `5aee8e28`. The registry commands below install published crates and may select a different revision.
 
 ### Standalone `elisp` CLI
 
@@ -148,14 +159,15 @@ export FEMACS_APP="$PWD/dist/macos/Femacs.app"
 femacs notes.org
 ```
 
-## Verification Scope (`v0.0.4`)
+## Runtime Verification and `v0.0.4` Archives
 
 | Platform | Prebuilt archive | Runtime verification |
 | --- | --- | --- |
 | macOS Intel (`x86_64-apple-darwin`) | Yes | Verified on real Intel macOS host (`minos 11.0`, `posix_spawn_file_actions_addchdir_np`). |
 | macOS Apple Silicon (`aarch64-apple-darwin`) | Yes | Cross-compiled + Mach-O / `otool -L` / `nm` / SDK audited (no physical ARM Mac on build host). |
 | Linux (`x86_64`, `aarch64` GNU) | Yes | Verified remotely via GitHub Actions (`NoGil`, subprocesses, JIT, ARM64 I-cache flush); Zig ELF `max_GLIBC=2.30 <= 2.31`. |
-| Windows (`x86_64` MSVC / GNU) | **No** | Cross-compile architecture check ONLY; no physical Windows host runtime verification. |
+| Windows x64 (MSVC) | **No** | [Standalone CLI verified from source](https://github.com/femacs/femacs/actions/runs/51519561359) after `v0.0.4`. |
+| Windows x64 (GNU) | **No** | Cross-check only. |
 
 Details: [support-matrix.md](support-matrix.md).
 

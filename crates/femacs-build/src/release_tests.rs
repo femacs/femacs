@@ -148,7 +148,9 @@ fn release_notes_include_all_channels_and_windows_disclosure() {
         assert!(notes.contains(name), "missing `{name}` in release notes");
     }
     assert!(notes.contains("published earlier; unified into `v0.0.1`"));
-    assert!(notes.contains("Cross-compile architecture verified ONLY"));
-    assert!(notes.contains("no physical Windows host runtime verification"));
+    assert!(notes.contains("Standalone CLI verified from source"));
+    assert!(notes.contains("x86_64-pc-windows-msvc"));
+    assert!(notes.contains("x86_64-pc-windows-gnu`)** | Cross-check only"));
+    assert!(notes.contains("No prebuilt Windows binary in `v0.0.1`"));
     assert!(notes.contains("https://femacs.com/pages/lisp.html"));
 }

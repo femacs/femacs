@@ -139,7 +139,8 @@ elisp --rpc http --rpc-addr 127.0.0.1:8080
 | macOS (`x86_64-apple-darwin`) | Real host | Verified | CLI integration (`eval`, `run`/shebang, `compile --strict`, `test`, `cache`, `exec`, `--rpc-addr`, `init`/`pkg`, subprocess spawn under `FEMACS_JIT=1/0`), release `otool -L` (OS libs only), `nm` (`_posix_spawn_file_actions_addchdir_np`), `cargo package` |
 | macOS (`aarch64-apple-darwin`) | Cross-compile + Mach-O | Audited | Clean `--release` cross-compile + Mach-O (`arm64`, `minos 11.0`), `otool -L` (OS libs only), `nm`/`dyld_info` (`_posix_spawn_file_actions_addchdir_np`, zero macOS >= 12.0 SDK symbols), Cranelift `aarch64` ISA |
 | Linux (`aarch64-unknown-linux-gnu`, `x86_64-unknown-linux-gnu`) | GitHub Actions + Zig ELF | Verified | Remote `verify-linux.yml` (`ubuntu-latest` + `ubuntu-24.04-arm`) test + release runtime (subprocesses, JIT, `NoGil`), Zig ELF (`max_GLIBC=2.30 <= 2.31`) |
-| Windows (`x86_64-pc-windows-msvc`, `x86_64-pc-windows-gnu`) | **Cross-compile ONLY** | Architecture Verified (No Windows Host Runtime) | Pure-Rust `windows-sys` Job Objects, Toolhelp32 process snapshots, `--rpc-addr` TCP loopback, and `LOCALAPPDATA` cache root pass `cargo check` (`default` & `--no-default-features`) with 0 warnings; **no physical Windows host runtime verification has been performed** |
+| Windows (`x86_64-pc-windows-msvc`) | MSVC x64 | Verified via [standalone CLI](https://github.com/femacs/femacs/actions/runs/51519561359) | Version, cache warmup, both JIT settings, Unicode paths, subprocesses, timeout cleanup and NoGil tasks. |
+| Windows (`x86_64-pc-windows-gnu`) | GNU x64 | Cross-check only | `cargo check` only. Native execution remains unverified. |
 
 ## Related Crates
 

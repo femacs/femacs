@@ -90,7 +90,8 @@ Key public types in `lisp`:
 | macOS (`x86_64-apple-darwin`) | Real host | Verified | Full `cargo test` (`--lib --tests --bins`), `engine_integration`, `std_batteries_integration`, `cli_integration` subprocesses, release `otool -L` & `nm`, `cargo package` |
 | macOS (`aarch64-apple-darwin`) | Cross-compile + Mach-O | Audited | Clean `--release` cross-compile + Mach-O (`arm64`, `minos 11.0`), `otool -L` (OS libs only), `nm` (`_posix_spawn_file_actions_addchdir_np`, zero macOS >= 12.0 SDK symbols) |
 | Linux (`aarch64-unknown-linux-gnu`, `x86_64-unknown-linux-gnu`) | GitHub Actions + Zig ELF | Verified | Remote `verify-linux.yml` (`ubuntu-latest` + `ubuntu-24.04-arm`) unit/integration + release runtime (`NoGil`, subprocesses, JIT), Zig ELF (`max_GLIBC=2.30 <= 2.31`) |
-| Windows (`x86_64-pc-windows-msvc`, `x86_64-pc-windows-gnu`) | **Cross-compile ONLY** | Architecture Verified (No Windows Host Runtime) | Pure-Rust `windows-sys` Job Objects, Toolhelp32 process snapshots, memory accounting, `RpcTransport` TCP loopback, and `LOCALAPPDATA` cache root pass `cargo check` across all targets with 0 warnings; **no physical Windows host runtime verification has been performed** |
+| Windows (`x86_64-pc-windows-msvc`) | MSVC x64 | Verified via [standalone CLI](https://github.com/femacs/femacs/actions/runs/51519561359) | The CLI ran four NoGil tasks and checked timeout, output draining and child cleanup. |
+| Windows (`x86_64-pc-windows-gnu`) | GNU x64 | Cross-check only | `cargo check` only. Native execution remains unverified. |
 
 ## License
 

@@ -1,8 +1,8 @@
-# 当前状态（2026-12-04）
+# 当前状态
 
 **本段为当前实际读数（Phase 1–4 统一 Rust 内核 + 各平台原生前端及现代 TTY 现代化改造施工收口，含 `C01–C28` 全部施工项与 `A01–A16, A20` 本机实测读数），取代下方历史 Stage `C2/A2-R3` 及更早段落。**
 
-- **已在本机实测并通过的交付链路（Apple Silicon macOS 宿主 + `build/terminal/port/src/emacs` + `dist/macos/Femacs.app`）**：
+- **2026-12-04 已在本机实测并通过的交付链路（Apple Silicon macOS 宿主 + `build/terminal/port/src/emacs` + `dist/macos/Femacs.app`）**：
   - **Phase 1（`54f1423d`）**：`crates/femacs-render-abi` 双缓冲 Display List 与有界 SPSC 输入环 + Swift 6 / SwiftUI Liquid Glass / Metal 4 实例化管线 + CoreText 4x 亚像素字形图集，退役旧 8 个 `platform/macos/{ns*,macfont}.swift` 与 `-framework Carbon`（macOS live Metal 4 `p99=8.201ms <= 8.333ms` 120Hz、IME、稳定性全过）。
   - **Phase 2（`6af1f6d1`）**：`crates/femacs-runtime-backends` 纯 Rust 替换 TLS（`rustls`）、图像解码（`png`/`zune-jpeg`/`image-webp`/`resvg`/`gif`）、色管（`moxcms`）、XML/HTML5（`roxmltree`+`html5ever`）、`zlib-rs` 与静态 `tree-sitter` ABI 15（`otool -L` 仅保留兼容隔离的 `libsqlite3.dylib`，零其余外部 C dylib；ERT/TLS/LCMS/XML/Zlib/Image/Treesit 全过）。
   - **Phase 3（`f60ccdfa`）**：`RopeText` B-tree `SumTree` + NEON SIMD（100MiB 缓冲中间插入 `p99=5.0us`、SIMD 全文搜索 `11.4ms`）、字节码内联缓存 + unboxed fixnum + Cranelift Tier-1/Tier-2 JIT（100万循环相对字节码 `1.23x`，退役 `libgccjit`）、分代 Nursery + `< 1ms` 写屏障三色增量 GC（minor `p99=202us` / major `p99=406us`）、`No-GIL` 多核后台池，且全量 31 组 `ERT` 文件零意外失败。
@@ -12,6 +12,8 @@
     - 多端原生前端静态与交叉构建验证：`platform/linux/`（Wayland + Vulkan 1.3 + 6 个 GLSL 450 SPIR-V 着色器，覆盖 `x86_64/aarch64-unknown-linux-gnu`）、`platform/windows/`（WinUI 3 + D3D12/DirectComposition + DirectWrite + TSF IME + HLSL SM6，覆盖 `x86_64-pc-windows-msvc/gnu`）、`platform/android/`（Jetpack Compose + Vulkan 1.3 NDK `aarch64-linux-android` + JDK 25 签名 APK 验证通过）。
     - 全部阶段保护性单测（含 `C28`：`femacs-tty` `6/6`、`femacs-linux` `5/5`、`femacs-win-native` `4/4`、`femacs-android-vulkan` `1/1`、`femacs-render-abi` `5/5`、`femacs-runtime-backends` `12/12`、`femacs-build` `119/119`）与全仓静态/边界检查通过。
 - **物理设备运行时验收边界**：当前 macOS 宿主未连接物理 Linux Wayland 桌面、物理 Windows 11 宿主或物理 Android 真机（`adb devices` 为空）；因此非 macOS 三端已完成静态源码、着色器、交叉编译与签名 APK 验证，对应物理硬件上的 live GUI/IME/120Hz 运行时实测留待接入对应物理环境执行。
+
+- **2026-12-24 补充验收：Windows x64 MSVC 独立命令行通过**：[标准 Windows Server 2025 运行器](https://github.com/femacs/femacs/actions/runs/51519561359) 在 `5aee8e28` 上完成 `elisp.exe` 编译、链接和运行。[验收清单](support-matrix.md#windows-cli-acceptance)覆盖两种 JIT 配置、中文路径与文件、子进程、NoGil 和超时清理。GNU 目标只做了交叉检查，编辑器 GUI、输入法和 Windows 安装包仍待验收。
 
 ## 历史记录（2026-11-24 Stage C2/A2-R3，已被上方 Phase 1–4 现代化改造取代）
 

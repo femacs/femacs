@@ -64,6 +64,9 @@ shows the path of the editor executable in the app bundle. On Linux and Windows
 each launcher reports the macOS requirement with its own command prefix (`fe:`
 or `femacs:`) when invoked.
 
+[Windows CI](https://github.com/femacs/femacs/actions/runs/51519561359) verified both command prefixes and exit status 1.
+The [standalone `elisp.exe` runtime](https://github.com/femacs/femacs/blob/master/docs/support-matrix.md#windows-cli-acceptance) passed separately.
+
 `--version` reports the editor version. Cargo reports the launcher version
 in `cargo install --list`.
 

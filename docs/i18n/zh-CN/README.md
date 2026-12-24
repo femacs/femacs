@@ -85,7 +85,7 @@ npm install -g femacs
 npx --package femacs elisp --version
 ```
 
-### Cargo / 从源码安装（全平台）
+### Cargo / 从源码安装
 
 ```sh
 # 独立 CLI 与 REPL
@@ -100,14 +100,17 @@ cargo add lisp
 
 精简 feature 组合（`default-features = false`、仅 VM、去除 `rustyline` 或 `std/*`）见 [crates/elisp/README.md](../../../crates/elisp/README.md)、[crates/lisp/README.md](../../../crates/lisp/README.md) 与[安装指南](../../install.md)。
 
-### 平台支持（`v0.0.4`）
+### 平台支持和 `v0.0.4` 下载
 
 | 目标平台 | 状态 | 验证范围与预编译包 |
 | --- | --- | --- |
 | macOS Intel（`x86_64-apple-darwin`） | 已验证（实机） | 真机运行态验证通过（`elisp`、`femacs`、`fe`、`/Applications/Fe.app`、`minos 11.0`、`posix_spawn_file_actions_addchdir_np`）。提供预编译包。 |
 | macOS Apple Silicon（`aarch64-apple-darwin`） | 交叉编译 + Mach-O 审计 | 完成 `--release` 交叉编译及 `otool -L` / `nm` / SDK 符号审计（`minos 11.0`、零 macOS &gt;= 12.0 SDK 符号、Cranelift `aarch64` ISA；本机无物理 ARM Mac）。提供预编译包。 |
 | Linux（`x86_64`、`aarch64` GNU） | GitHub Actions + Zig ELF 验证 | 远程 CI 运行态验证通过（`NoGil`、子进程、JIT、ARM64 I-cache 刷新）；Zig 发布包 `max_GLIBC=2.30 <= 2.31`。提供预编译包。 |
-| Windows（`x86_64` MSVC / GNU） | **仅交叉编译** | `cargo check` 架构验证通过；**未在物理 Windows 主机上执行运行态验证**，**`v0.0.4` 不提供预编译 Windows 包**。请通过 Cargo 从源码构建。 |
+| Windows x64（MSVC） | **独立命令行验证通过** | [Windows 原生测试](https://github.com/femacs/femacs/actions/runs/51519561359)已从源码构建并运行 `elisp.exe`。`v0.0.4` 没有 Windows 预编译包。 |
+| Windows x64（GNU） | 仅交叉检查 | `cargo check` 通过，尚未验证运行时。 |
+
+Windows x64 的源码构建步骤见[安装指南](../../install.md#windows-x64-msvc)。编辑器图形界面和输入法仍待真机验收。
 
 完整边界见[平台支持矩阵](../../support-matrix.md)。
 

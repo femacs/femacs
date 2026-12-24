@@ -2038,6 +2038,7 @@ pub unsafe extern "C-unwind" fn emacs_spawn (mut newpid: *mut pid_t, mut std_in:
       if pid == 0
 	{
 	  /* Make the pty be the controlling terminal of the process.  */
+	  #[cfg (not (windows))]
 	  dissociate_controlling_tty ();
 
 	  /* Make the pty's terminal the controlling terminal.  */

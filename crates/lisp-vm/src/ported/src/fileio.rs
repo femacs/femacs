@@ -2890,6 +2890,7 @@ DEFUN! ("set-file-times", Fset_file_times, Sset_file_times, 1, 3, 0,
 });
 
 /* C 3786: `#ifdef HAVE_SYNC` (HAVE_SYNC is 1 on the frozen target, so the text is live).  */
+#[cfg (not (windows))]
 DEFUN! ("unix-sync", Funix_sync, Sunix_sync, 0, 0, "",
        doc: "Tell Unix to finish all pending disk updates.",
        (),
@@ -6211,6 +6212,7 @@ pub unsafe extern "C-unwind" fn syms_of_fileio ()
   /* C 7043/7048/7052: `#ifndef DOS_NT` - the frozen configuration takes the live arm.  */
   defsubr (Sfile_system_info.as_mut_ptr ());
   /* C 7043/7048/7052: `#ifdef HAVE_SYNC` - the frozen configuration takes the live arm.  */
+  #[cfg (not (windows))]
   defsubr (Sunix_sync.as_mut_ptr ());
   DEFSYM! (Qif_regular, c"if-regular");
   DEFSYM! (Qbuffer_file_name, c"buffer-file-name");

@@ -681,8 +681,10 @@ unsafe extern "C" {
 /// (`signal.rs` carries only `pthread_sigmask`).
 unsafe extern "C" {
   /* pthread_t pthread_self (void);  */
+  #[cfg (not (windows))]
   pub fn pthread_self () -> pthread_t;
   /* int pthread_equal (pthread_t, pthread_t);  */
+  #[cfg (not (windows))]
   pub fn pthread_equal (t1: pthread_t, t2: pthread_t) -> c_int;
   /* int pthread_kill (pthread_t, int);  */
   pub fn pthread_kill (thread: pthread_t, sig: c_int) -> c_int;
@@ -691,6 +693,20 @@ unsafe extern "C" {
 /// `<pthread.h>`, measured: Darwin's `pthread_t` is a pointer to `struct _opaque_pthread_t`.
 #[cfg (not (all (feature = "threads_enabled", feature = "have_pthread")))]
 pub type pthread_t = *mut c_void;
+
+// The VM stores this identity as an opaque token, never a dereferenceable
+// pointer. GetCurrentThread returns a pseudo-handle shared by all threads.
+#[cfg (windows)]
+fn pthread_self () -> pthread_t {
+  // SAFETY: GetCurrentThreadId takes no arguments and returns a live thread ID.
+  let id = unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId () };
+  std::ptr::without_provenance_mut (id as usize)
+}
+
+#[cfg (windows)]
+fn pthread_equal (left: pthread_t, right: pthread_t) -> c_int {
+  c_int::from (left == right)
+}
 
 /* `"systty.h"`: `#define CDISABLE _POSIX_VDISABLE` (255 on this target) now comes from
    `include/systty.rs` (C 106).  */
@@ -2280,6 +2296,7 @@ pub unsafe extern "C-unwind" fn restore_signal_mask (oldset: *const sigset_t) {
 
 static inherited_pgroup: VmGlobal<pid_t> = VmGlobal::<pid_t>::new (0);
 
+#[cfg (not (windows))]
 #[unsafe(no_mangle)]
 pub unsafe extern "C-unwind" fn init_foreground_group () {
   // SAFETY: low-level VM/OS subsystem boundary; caller upholds active Lisp thread ownership, tagged `Lisp_Object` / buffer pointer validity, and `NonLocalExit` error propagation.
@@ -3515,6 +3532,7 @@ static old_sigsegv_handler: VmGlobal<sigaction> = VmGlobal::<sigaction>::new (/*
 
 /* Attempt to recover from SIGSEGV caused by C stack overflow.  */
 
+#[cfg (not (windows))]
 unsafe extern "C" fn handle_sigsegv (sig: c_int, siginfo: *mut siginfo_t, arg: *mut c_void) {
   // SAFETY: low-level VM/OS subsystem boundary; caller upholds active Lisp thread ownership, tagged `Lisp_Object` / buffer pointer validity, and `NonLocalExit` error propagation.
   unsafe {
@@ -3552,6 +3570,7 @@ unsafe extern "C" fn handle_sigsegv (sig: c_int, siginfo: *mut siginfo_t, arg: *
 /* Return true if we have successfully set up SIGSEGV handler on alternate
    stack.  Otherwise we just treat SIGSEGV among the rest of fatal signals.  */
 
+#[cfg (not (windows))]
 unsafe extern "C-unwind" fn init_sigsegv () -> bool {
   // SAFETY: low-level VM/OS subsystem boundary; caller upholds active Lisp thread ownership, tagged `Lisp_Object` / buffer pointer validity, and `NonLocalExit` error propagation.
   unsafe {
@@ -3583,7 +3602,7 @@ unsafe extern "C-unwind" fn init_sigsegv () -> bool {
 
 // C 1969-1977's `#else /* not HAVE_STACK_OVERFLOW_HANDLING or WINDOWSNT */` arm is dead
 // (clang takes the live arm above); carried.
-#[cfg (feature = "no_stack_overflow_handling")]
+#[cfg (any (windows, feature = "no_stack_overflow_handling"))]
 unsafe extern "C-unwind" fn init_sigsegv () -> bool {
   return false;
 }

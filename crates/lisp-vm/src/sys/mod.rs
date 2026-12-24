@@ -24,6 +24,12 @@ mod windows_directory;
 #[cfg(windows)]
 mod windows_files;
 #[cfg(windows)]
+mod windows_descriptors;
+#[cfg(windows)]
+mod windows_terminal;
+#[cfg(windows)]
+mod windows_interfaces;
+#[cfg(windows)]
 pub(crate) mod windows_paths;
 #[cfg(windows)]
 pub(crate) mod windows_process;

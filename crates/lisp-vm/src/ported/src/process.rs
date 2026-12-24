@@ -2934,6 +2934,7 @@ unsafe fn close_process_fd (fd_addr: *mut c_int)
 pub const TIOCNOTTY: c_int = 536900721;
 #[cfg (target_os = "linux")]
 pub const TIOCNOTTY: c_int = 0x5422;
+#[cfg (not (windows))]
 #[unsafe(no_mangle)]
 pub unsafe fn dissociate_controlling_tty ()
 {

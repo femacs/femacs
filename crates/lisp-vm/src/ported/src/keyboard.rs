@@ -1440,6 +1440,8 @@ unsafe extern "C-unwind" fn command_loop () -> Lisp_Object
   // SAFETY (U3 boundary audit): `return_to_command_loop` is solely the OS hardware `SIGSEGV`
   // stack-overflow recovery target (`sysdep.rs::handle_sigsegv`), never used for Lisp `signal`,
   // `throw`, or `quit`.
+  // Windows uses structured exceptions and has no POSIX alternate signal stack.
+  #[cfg (not (windows))]
   if sigsetjmp (return_to_command_loop.as_mut_ptr () as *mut c_void, 1) != 0
     {
       /* Comes here from handle_sigsegv (see sysdep.c) and
@@ -1453,6 +1455,8 @@ unsafe extern "C-unwind" fn command_loop () -> Lisp_Object
     }
   else
     { (*Vinternal__top_level_message.as_mut_ptr ()) = (*regular_top_level_message.as_mut_ptr ()); }
+  #[cfg (windows)]
+  { (*Vinternal__top_level_message.as_mut_ptr ()) = (*regular_top_level_message.as_mut_ptr ()); }
   if (*command_loop_level.as_mut_ptr ()) > 0 || (*minibuf_level.as_mut_ptr ()) > 0
     {
       let val: Lisp_Object;

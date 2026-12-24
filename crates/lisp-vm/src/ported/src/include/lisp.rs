@@ -2415,8 +2415,14 @@ pub fn flush_stack_call_func (func: Option<unsafe extern "C-unwind" fn(*mut c_vo
     // duration of `func(arg)`. `_setjmp` spills all callee-saved registers into `buf`, and
     // `black_box` after `flush_stack_call_func1` prevents tail-call optimization or slot reuse.
     unsafe {
+        #[cfg (not (windows))]
         let mut buf = std::mem::MaybeUninit::<[usize; 64]>::zeroed ();
+        #[cfg (not (windows))]
         setjmp_for_barrier (buf.as_mut_ptr () as *mut c_void);
+        #[cfg (windows)]
+        let mut buf = std::mem::MaybeUninit::<[u128; 32]>::zeroed ();
+        #[cfg (windows)]
+        _setjmp (buf.as_mut_ptr ().cast (), std::ptr::null_mut ());
         std::hint::black_box (buf.as_mut_ptr ());
         flush_stack_call_func1 (func, arg);
         std::hint::black_box (&mut buf);
@@ -2425,6 +2431,7 @@ pub fn flush_stack_call_func (func: Option<unsafe extern "C-unwind" fn(*mut c_vo
 
 // The setjmp used as the register barrier of `flush_stack_call_func` (P-18).  This is the
 // port's own alias for `_setjmp`, not a name from lisp.h, so it stays at the crate root.
+#[cfg (not (windows))]
 unsafe extern "C" {
     #[link_name = "_setjmp"]
     fn setjmp_for_barrier (b: *mut c_void) -> c_int;
@@ -2434,8 +2441,14 @@ unsafe extern "C" {
 pub fn flush_stack_barrier () {
     // SAFETY: kept for any direct caller; `flush_stack_call_func` spills into its own live frame.
     unsafe {
+        #[cfg (not (windows))]
         let mut buf = std::mem::MaybeUninit::<[usize; 64]>::zeroed ();
+        #[cfg (not (windows))]
         setjmp_for_barrier (buf.as_mut_ptr () as *mut c_void);
+        #[cfg (windows)]
+        let mut buf = std::mem::MaybeUninit::<[u128; 32]>::zeroed ();
+        #[cfg (windows)]
+        _setjmp (buf.as_mut_ptr ().cast (), std::ptr::null_mut ());
         std::hint::black_box (&mut buf);
     }
 }
@@ -4235,11 +4248,32 @@ macro_rules! AUTO_STRING { ($name:ident, $str:expr) => {
 
 #[inline(always)]
 pub unsafe fn sys_setjmp (j: *mut jmp_buf) -> c_int {
+    // MSVC x64 takes a second argument. The null-frame form saves registers
+    // without requesting SEH unwinding across the VM's raw keyboard waits.
+    #[cfg (windows)]
+    // SAFETY: the VM stores the saved bytes inside an 8-aligned thread
+    // record. Use 16-aligned scratch space for MSVC's XMM register slots.
+    unsafe {
+        let mut registers = [0u128; 16];
+        let value = _setjmp (registers.as_mut_ptr ().cast (), std::ptr::null_mut ());
+        if value == 0 { std::ptr::copy_nonoverlapping (registers.as_ptr ().cast::<u8> (), j.cast (), 256); }
+        value
+    }
+    #[cfg (not (windows))]
     /* SAFETY: VM GC heap, tagged `Lisp_Object` layout, or conservative stack/alloca boundary; executed on the owning Lisp thread under the VM global lock with valid object/block pointers. */ unsafe { _setjmp (j as *mut c_void) }
 }
 
 #[inline(always)]
 pub unsafe fn sys_longjmp (j: *mut jmp_buf, v: c_int) -> ! {
+    #[cfg (windows)]
+    // SAFETY: the VM copies saved registers between input contexts. Restore
+    // from aligned memory while the corresponding keyboard wait is active.
+    unsafe {
+        let mut registers = [0u128; 16];
+        std::ptr::copy_nonoverlapping (j.cast::<u8> (), registers.as_mut_ptr ().cast (), 256);
+        _longjmp (registers.as_mut_ptr ().cast (), v)
+    }
+    #[cfg (not (windows))]
     /* SAFETY: VM GC heap, tagged `Lisp_Object` layout, or conservative stack/alloca boundary; executed on the owning Lisp thread under the VM global lock with valid object/block pointers. */ unsafe { _longjmp (j as *mut c_void, v) }
 }
 
@@ -4739,9 +4773,14 @@ pub mod other_units {
         pub fn defvar_kboard (fwd: *const Lisp_Fwd, lname: *const c_char);
     }
     unsafe extern "C-unwind" {
+        #[cfg (not (windows))]
         #[link_name = "_setjmp"]
         pub fn _setjmp (buf: *mut c_void) -> c_int;
-        #[link_name = "_longjmp"]
+        #[cfg (windows)]
+        #[link_name = "_setjmp"]
+        pub fn _setjmp (buf: *mut c_void, frame: *mut c_void) -> c_int;
+        #[cfg_attr (windows, link_name = "longjmp")]
+        #[cfg_attr (not (windows), link_name = "_longjmp")]
         pub fn _longjmp (buf: *mut c_void, val: c_int) -> !;
     }
     // src/lisp.h 4818 (the alloc.c group).

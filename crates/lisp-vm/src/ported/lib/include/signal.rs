@@ -374,6 +374,7 @@ pub mod signal_decls {
     /* int pthread_sigmask (int, const sigset_t *, sigset_t *);  */
     pub fn pthread_sigmask (how: c_int, set: *const sigset_t, oset: *mut sigset_t) -> c_int;
     /* int raise (int);  -- syssignal.h 80's `emacs_raise` is `raise (sig)` on this target.  */
+    #[cfg_attr (windows, link_name = "femacs_windows_raise")]
     pub fn raise (sig: c_int) -> c_int;
     /* int sigaction (int, const struct sigaction *, struct sigaction *);  */
     pub fn sigaction (signum: c_int, act: *const sigaction, oact: *mut sigaction) -> c_int;
@@ -381,6 +382,7 @@ pub mod signal_decls {
        `sig_t`; the port passes the handler word through as `usize` so that `SIG_IGN`
        (the integer 1) reaches it unchanged, the only call profiler.c makes.  */
     #[cfg (not (feature = "windowsnt"))]
+    #[cfg_attr (windows, link_name = "femacs_windows_signal")]
     pub fn signal (signum: c_int, handler: usize) -> usize;
 
     /* The same entry on the runtime arm (`windowsnt`): MinGW's <signal.h> declares the handler

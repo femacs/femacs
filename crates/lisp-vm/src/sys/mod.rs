@@ -30,6 +30,10 @@ mod windows_terminal;
 #[cfg(windows)]
 mod windows_interfaces;
 #[cfg(windows)]
+pub(crate) mod windows_events;
+#[cfg(windows)]
+mod windows_wait;
+#[cfg(windows)]
 pub(crate) mod windows_paths;
 #[cfg(windows)]
 pub(crate) mod windows_process;

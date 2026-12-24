@@ -698,8 +698,7 @@ pub type pthread_t = *mut c_void;
 // pointer. GetCurrentThread returns a pseudo-handle shared by all threads.
 #[cfg (windows)]
 fn pthread_self () -> pthread_t {
-  // SAFETY: GetCurrentThreadId takes no arguments and returns a live thread ID.
-  let id = unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId () };
+  let id = crate::sys::windows_events::thread_id ();
   std::ptr::without_provenance_mut (id as usize)
 }
 

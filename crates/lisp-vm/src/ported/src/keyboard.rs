@@ -5696,6 +5696,8 @@ unsafe fn timer_check_2 (timers: Lisp_Object, idle_timers: Lisp_Object) -> times
 #[unsafe(no_mangle)]
 pub unsafe extern "C-unwind" fn timer_check () -> timespec
 {
+  #[cfg (windows)]
+  crate::sys::windows_events::dispatch ();
   // SAFETY: low-level VM/OS subsystem boundary; caller upholds active Lisp thread ownership, tagged `Lisp_Object` / buffer pointer validity, and `NonLocalExit` error propagation.
   unsafe {
   let mut nexttime: timespec;
@@ -9581,6 +9583,8 @@ unsafe fn handle_async_input ()
 #[unsafe(no_mangle)]
 pub extern "C-unwind" fn process_pending_signals ()
 {
+  #[cfg (windows)]
+  crate::sys::windows_events::dispatch ();
   // SAFETY: low-level VM/OS subsystem boundary; caller upholds active Lisp thread ownership, tagged `Lisp_Object` / buffer pointer validity, and `NonLocalExit` error propagation.
   unsafe {
   if crate::host_runtime::has_pending_host_exit ()

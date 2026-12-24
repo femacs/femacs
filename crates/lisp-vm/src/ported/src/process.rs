@@ -8622,7 +8622,10 @@ unsafe extern "C" {
   fn shutdown (socket: c_int, how: c_int) -> c_int;
 }
 /// C: config.h 1's `#define NULL_DEVICE "/dev/null"`.
+#[cfg (not (windows))]
 const NULL_DEVICE: *const c_char = c"/dev/null".as_ptr ();
+#[cfg (windows)]
+const NULL_DEVICE: *const c_char = c"NUL".as_ptr ();
 
 /* Set up `child_signal_read_fd' and `child_signal_write_fd'.  */
 /* C 7582-7610: `child_signal_init`.  */

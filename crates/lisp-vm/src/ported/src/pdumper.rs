@@ -162,7 +162,7 @@ unsafe extern "C" {
     /* int fprintf (FILE *, const char *, ...); int vfprintf (FILE *, const char *, va_list);
        int putc (int, FILE *);  - `int snprintf (char *, size_t, const char *, ...)` comes
        from `lib/include/stdio.rs` (status 3.263).  */
-    #[cfg_attr(windows, link_name = "femacs_ucrt_vfprintf")]
+    #[cfg(not(windows))]
     pub fn vfprintf (stream: *mut FILE, format: *const c_char, ap: VaList<'_>) -> c_int;
 
     /* void abort (void);  */

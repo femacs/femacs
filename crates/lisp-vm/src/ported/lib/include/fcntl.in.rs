@@ -238,8 +238,14 @@ pub const O_TTY_INIT: c_int = 0;
 /* C 433-450's `O_BINARY`/`O_TEXT`: two template arms each, and this target's system header has
    neither, so the `#ifndef` fallback is the frozen value (0) - it is what lib/pipe2.c's flag
    check compares against.  */
+#[cfg (not (windows))]
 pub const O_BINARY: c_int = 0;
+#[cfg (windows)]
+pub const O_BINARY: c_int = 0x8000;
+#[cfg (not (windows))]
 pub const O_TEXT: c_int = 0;
+#[cfg (windows)]
+pub const O_TEXT: c_int = 0x4000;
 /* C 375-386's `#if @GNULIB_NONBLOCKING@` block is dead (the frozen substitution is 0), and
    inside it `# if O_NONBLOCK` is *true* here (0x4 is nonzero), so a target that had the
    module would take the arm whose witness is 0.  Kept under the feature naming the non-frozen
@@ -358,6 +364,7 @@ pub mod fcntl_decls {
 
   unsafe extern "C" {
     pub fn fcntl (fd: c_int, action: c_int, ...) -> c_int;
+    #[cfg_attr (windows, link_name = "femacs_windows_open")]
     pub fn open (filename: *const c_char, flags: c_int, ...) -> c_int;
     pub fn openat (fd: c_int, filename: *const c_char, flags: c_int, ...) -> c_int;
     pub fn creat (filename: *const c_char, mode: mode_t) -> c_int;

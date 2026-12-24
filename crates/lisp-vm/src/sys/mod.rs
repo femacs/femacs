@@ -18,6 +18,10 @@ pub mod signal_names;
 pub mod strcase;
 pub mod timespec;
 #[cfg(windows)]
+mod windows_files;
+#[cfg(windows)]
 mod windows_paths;
+#[cfg(windows)]
+pub(crate) mod windows_stdio;
 
 pub use globals_cell::VmGlobal;

@@ -24,6 +24,8 @@ unsafe extern "C" {
 /// declares `fwrite`) then shadows the glob instead of clashing with it (PORTING.md 0.1-10).
 pub mod stdio_decls {
   use super::*;
+  #[cfg(windows)]
+  pub use crate::sys::windows_stdio::{fprintf, printf, snprintf, sprintf, sscanf, vfprintf, vsnprintf};
 
   unsafe extern "C" {
     pub fn feof (stream: *mut FILE) -> c_int;
@@ -39,13 +41,13 @@ pub mod stdio_decls {
     /* int sprintf (char *s, const char *format, ...); - src/character.c is the first unit
        that formats into a caller-supplied buffer (`string_escape_byte8`'s "\\%03o"); the
        declaration is C-variadic, like lisp.rs's `error` (PORTING.md P-04).  */
-    #[cfg_attr(windows, link_name = "femacs_ucrt_sprintf")]
+    #[cfg(not(windows))]
     pub fn sprintf (s: *mut c_char, format: *const c_char, ...) -> c_int;
     /* int snprintf (char *s, size_t n, const char *format, ...); - the same <stdio.h> as
        `sprintf`, and the entry the GLYPH_DEBUG arms call (src/dispnew.rs 169, src/font.rs);
        lib/stdio.in.h 1646 redirects the name to `rpl_snprintf` only where the system lacks it,
        which this target does not (the frozen `HAVE_SNPRINTF` is 1).  */
-    #[cfg_attr(windows, link_name = "femacs_ucrt_snprintf")]
+    #[cfg(not(windows))]
     pub fn snprintf (s: *mut c_char, n: usize, format: *const c_char, ...) -> c_int;
 
     /* The entries the debug/dump paths print with.  Thirteen units declared `fprintf`
@@ -60,14 +62,14 @@ pub mod stdio_decls {
     /// C: <stdio.h>: `int printf (const char *format, ...);`  (`src/emacs.c` declared
     /// this itself until the mirror was completed; lib-src/make-fingerprint.c is the second
     /// unit that prints without a stream).
-    #[cfg_attr(windows, link_name = "femacs_ucrt_printf")]
+    #[cfg(not(windows))]
     pub fn printf (format: *const c_char, ...) -> c_int;
     /// C: <stdio.h>: `FILE *fopen (const char *restrict, const char *restrict);`
     pub fn fopen (path: *const c_char, mode: *const c_char) -> *mut FILE;
     /// C: <stdio.h>: `void perror (const char *);`
     pub fn perror (s: *const c_char);
     /// C: <stdio.h>: `int fprintf (FILE *stream, const char *format, ...);`
-    #[cfg_attr(windows, link_name = "femacs_ucrt_fprintf")]
+    #[cfg(not(windows))]
     pub fn fprintf (stream: *mut FILE, format: *const c_char, ...) -> c_int;
     /// C: <stdio.h>: `int putc (int c, FILE *stream);`
     pub fn putc (c: c_int, stream: *mut FILE) -> c_int;
@@ -103,109 +105,9 @@ pub mod stdio_objs {
   }
 
   #[cfg(windows)]
-  mod ucrt {
-    use super::FILE;
-    use std::cell::Cell;
-    use std::thread::LocalKey;
-
-    unsafe extern "C" {
-      fn __acrt_iob_func(index: u32) -> *mut FILE;
-    }
-
-    thread_local! {
-      static INPUT: Cell<*mut FILE> = const { Cell::new(core::ptr::null_mut()) };
-      static OUTPUT: Cell<*mut FILE> = const { Cell::new(core::ptr::null_mut()) };
-      static ERROR: Cell<*mut FILE> = const { Cell::new(core::ptr::null_mut()) };
-    }
-
-    pub struct StandardStream {
-      index: u32,
-      slot: &'static LocalKey<Cell<*mut FILE>>,
-    }
-
-    impl StandardStream {
-      pub fn as_mut_ptr(&self) -> *mut *mut FILE {
-        self.slot.with(|slot| {
-          if slot.get().is_null() {
-            // SAFETY: the indices below select the three streams owned by UCRT.
-            slot.set(unsafe { __acrt_iob_func(self.index) });
-          }
-          slot.as_ptr()
-        })
-      }
-    }
-
-    pub static stdin: StandardStream = StandardStream { index: 0, slot: &INPUT };
-    pub static stdout: StandardStream = StandardStream { index: 1, slot: &OUTPUT };
-    pub static stderr: StandardStream = StandardStream { index: 2, slot: &ERROR };
-  }
-
-  #[cfg(windows)]
-  pub use ucrt::{stderr, stdin, stdout};
+  pub use crate::sys::windows_stdio::{stderr, stdin, stdout};
 }
 pub use self::stdio_objs::*;
-
-#[cfg(windows)]
-mod ucrt_format {
-  use super::{FILE, c_char, c_int, c_void, stdout};
-  use core::ffi::VaList;
-
-  const STANDARD_SNPRINTF_BEHAVIOR: u64 = 2;
-  const VSPRINTF_NULL_TERMINATION: u64 = 1;
-
-  unsafe extern "C" {
-    fn __stdio_common_vfprintf(options: u64, stream: *mut FILE,
-      format: *const c_char, locale: *const c_void, args: VaList<'_>) -> c_int;
-    fn __stdio_common_vsprintf(options: u64, buffer: *mut c_char, count: usize,
-      format: *const c_char, locale: *const c_void, args: VaList<'_>) -> c_int;
-    fn __stdio_common_vsscanf(options: u64, input: *const c_char, count: usize,
-      format: *const c_char, locale: *const c_void, args: VaList<'_>) -> c_int;
-  }
-
-  #[unsafe(export_name = "femacs_ucrt_vfprintf")]
-  unsafe extern "C" fn vfprintf(stream: *mut FILE, format: *const c_char, args: VaList<'_>) -> c_int {
-    // SAFETY: the caller supplies a live stream and the argument list for format.
-    unsafe { __stdio_common_vfprintf(0, stream, format, core::ptr::null(), args) }
-  }
-
-  #[unsafe(export_name = "femacs_ucrt_fprintf")]
-  unsafe extern "C" fn fprintf(stream: *mut FILE, format: *const c_char, args: ...) -> c_int {
-    // SAFETY: same argument and stream requirements as vfprintf.
-    unsafe { vfprintf(stream, format, args) }
-  }
-
-  #[unsafe(export_name = "femacs_ucrt_printf")]
-  unsafe extern "C" fn printf(format: *const c_char, args: ...) -> c_int {
-    // SAFETY: stdout is a UCRT stream and the caller supplies the argument list for format.
-    unsafe { vfprintf(*stdout.as_mut_ptr(), format, args) }
-  }
-
-  #[unsafe(export_name = "femacs_ucrt_vsnprintf")]
-  unsafe extern "C" fn vsnprintf(buffer: *mut c_char, count: usize, format: *const c_char,
-                                args: VaList<'_>) -> c_int {
-    // SAFETY: caller supplies count writable bytes and the argument list for format.
-    unsafe { __stdio_common_vsprintf(STANDARD_SNPRINTF_BEHAVIOR, buffer, count, format, core::ptr::null(), args) }
-  }
-
-  #[unsafe(export_name = "femacs_ucrt_snprintf")]
-  unsafe extern "C" fn snprintf(buffer: *mut c_char, count: usize, format: *const c_char,
-                               args: ...) -> c_int {
-    // SAFETY: same buffer and argument requirements as vsnprintf.
-    unsafe { vsnprintf(buffer, count, format, args) }
-  }
-
-  #[unsafe(export_name = "femacs_ucrt_sprintf")]
-  unsafe extern "C" fn sprintf(buffer: *mut c_char, format: *const c_char, args: ...) -> c_int {
-    // SAFETY: callers of sprintf must provide room for all formatted bytes and the NUL.
-    unsafe { __stdio_common_vsprintf(VSPRINTF_NULL_TERMINATION, buffer, usize::MAX, format, core::ptr::null(), args) }
-  }
-
-  #[unsafe(export_name = "femacs_ucrt_sscanf")]
-  unsafe extern "C" fn sscanf(input: *const c_char, format: *const c_char, args: ...) -> c_int {
-    // SAFETY: the caller supplies a NUL-terminated input and valid output destinations.
-    unsafe { __stdio_common_vsscanf(0, input, usize::MAX, format, core::ptr::null(), args) }
-  }
-}
 
 /// <stdio.h>: `#define EOF (-1)` (the same value lib/getdelim.c declares in-unit).
 pub const EOF: c_int = -1;

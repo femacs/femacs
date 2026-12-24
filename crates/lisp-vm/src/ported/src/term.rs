@@ -199,7 +199,7 @@ unsafe extern "C" {
   fn term_mouse_position (fp: *mut *mut c_void, insist: c_int, bar_window: *mut Lisp_Object,
                           part: *mut scroll_bar_part, x: *mut Lisp_Object, y: *mut Lisp_Object,
                           timeptr: *mut Time);
-  #[cfg_attr(windows, link_name = "femacs_ucrt_vfprintf")]
+  #[cfg(not(windows))]
   fn vfprintf (stream: *mut FILE, format: *const c_char,
                ap: core::ffi::VaList<'_>) -> c_int;
   fn exit (status: c_int) -> !;

@@ -283,12 +283,15 @@ unsafe extern "C" {
      `unistd.in.rs` 67 `getwd` device; `docs/ports/w32.md` Owed 16 measured five such rows).  */
   #[cfg (not (feature = "windowsnt"))]
   #[cfg_attr (all (target_os = "macos", target_arch = "x86_64"), link_name = "stat$INODE64")]
+  #[cfg_attr (windows, link_name = "femacs_windows_stat")]
   pub fn stat (file: *const c_char, buf: *mut stat) -> c_int;
   #[cfg (not (feature = "windowsnt"))]
   #[cfg_attr (all (target_os = "macos", target_arch = "x86_64"), link_name = "lstat$INODE64")]
+  #[cfg_attr (windows, link_name = "femacs_windows_lstat")]
   pub fn lstat (file: *const c_char, buf: *mut stat) -> c_int;
   #[cfg (not (feature = "windowsnt"))]
   #[cfg_attr (all (target_os = "macos", target_arch = "x86_64"), link_name = "fstat$INODE64")]
+  #[cfg_attr (windows, link_name = "femacs_windows_fstat")]
   pub fn fstat (fd: c_int, buf: *mut stat) -> c_int;
   /* C 542-568's `fstatat`.  */
   #[cfg (not (feature = "windowsnt"))]

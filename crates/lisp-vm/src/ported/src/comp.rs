@@ -1147,7 +1147,7 @@ static helper_link_table: VmGlobal<[*mut c_void; COMP_HELPER_BASE_COUNT + cfg!(f
 unsafe extern "C"
 {
   /// C: `<stdio.h>`: `int vsnprintf (char *, size_t, const char *, va_list);`
-  #[cfg_attr(windows, link_name = "femacs_ucrt_vsnprintf")]
+  #[cfg(not(windows))]
   pub fn vsnprintf (s: *mut c_char, n: usize, format: *const c_char,
                     ap: core::ffi::VaList<'_>) -> c_int;
 }

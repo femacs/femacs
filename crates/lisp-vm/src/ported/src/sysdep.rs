@@ -515,7 +515,7 @@ unsafe extern "C" {
   /* int fscanf (FILE *, const char *, ...);  */
   pub fn fscanf (stream: *mut FILE, format: *const c_char, ...) -> c_int;
   /* int sscanf (const char *, const char *, ...);  */
-  #[cfg_attr(windows, link_name = "femacs_ucrt_sscanf")]
+  #[cfg(not(windows))]
   pub fn sscanf (s: *const c_char, format: *const c_char, ...) -> c_int;
   /* `int snprintf (char *, size_t, const char *, ...)` comes from `lib/include/stdio.rs`
      (status 3.263): the mirror carries it, so this block does not (0.1-3).  */
@@ -824,7 +824,10 @@ macro_rules! frame { () => { freebsd_frame } }
 pub const _FILE_OFFSET_BITS: c_int = 64;
 
 /// `<config.h>`: `#define NULL_DEVICE "/dev/null"` (the frozen macro table).
-const NULL_DEVICE: &str = "/dev/null";
+#[cfg (not (windows))]
+const NULL_DEVICE: &std::ffi::CStr = c"/dev/null";
+#[cfg (windows)]
+const NULL_DEVICE: &std::ffi::CStr = c"NUL";
 
 /// `<config.h>`: `#define DIRECTORY_SEP '/'`, and the two predicates the frozen
 /// `config.h` defines as function-like macros (`DRAFT`'s `IS_DEVICE_SEP(c)` is `0` on this
@@ -1412,10 +1415,10 @@ unsafe fn force_open (fd: c_int, flags: c_int) {
   unsafe {
   if dup2 (fd, fd) < 0 && *errno () == EBADF
     {
-      let n: c_int = open (NULL_DEVICE.as_ptr () as *const c_char, flags);
+      let n: c_int = open (NULL_DEVICE.as_ptr (), flags);
       if n < 0 || (fd != n && (dup2 (n, fd) < 0 || emacs_close (n) != 0))
 	{
-	  emacs_perror (NULL_DEVICE.as_ptr () as *const c_char);
+	  emacs_perror (NULL_DEVICE.as_ptr ());
 	  exit (EXIT_FAILURE);
 	}
     }

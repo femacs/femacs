@@ -286,7 +286,10 @@ const _SC_ARG_MAX: c_int = 1;
 #[inline(always)] fn WEXITSTATUS (status: c_int) -> c_int { (status >> 8) & 0xff }
 
 /// <config.h>/<paths.h>: `#define NULL_DEVICE "/dev/null"` (the frozen macro table).
+#[cfg (not (windows))]
 const NULL_DEVICE: &std::ffi::CStr = c"/dev/null";
+#[cfg (windows)]
+const NULL_DEVICE: &std::ffi::CStr = c"NUL";
 
 /* `<epaths.h>` is the `include/epaths.rs` mirror now (one landing point, P-26): its values are
    per-target - the installed tree on Darwin, the `assets/` pseudo-paths on Android - so a frozen

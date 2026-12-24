@@ -938,7 +938,7 @@ unsafe extern "C" {
 
   /// C: <stdio.h>: `int vfprintf (FILE *, const char *, va_list);` (`stdio.rs` keeps only
   /// the non-variadic half, the pdumper.rs shape).
-  #[cfg_attr(windows, link_name = "femacs_ucrt_vfprintf")]
+  #[cfg(not(windows))]
   pub fn vfprintf (stream: *mut FILE, format: *const c_char, args: VaList<'_>) -> c_int;
 
 

@@ -19,7 +19,7 @@ unsafe extern "C" {
     fn _wmkdir(path: *const u16) -> c_int;
 }
 
-fn error_code(error: io::Error) -> c_int {
+pub(super) fn error_code(error: io::Error) -> c_int {
     match error.kind() {
         ErrorKind::NotFound => ENOENT,
         ErrorKind::PermissionDenied => EACCES,
@@ -36,7 +36,7 @@ fn error_code(error: io::Error) -> c_int {
     }
 }
 
-fn fail<T>(code: c_int, value: T) -> T {
+pub(super) fn fail<T>(code: c_int, value: T) -> T {
     // SAFETY: errno returns this thread's live UCRT error slot.
     unsafe { *errno() = code; }
     value
@@ -49,7 +49,7 @@ fn status(result: io::Result<()>) -> c_int {
     }
 }
 
-unsafe fn path<'a>(raw: *const c_char) -> Result<&'a Path, c_int> {
+pub(super) unsafe fn path<'a>(raw: *const c_char) -> Result<&'a Path, c_int> {
     if raw.is_null() {
         return Err(EFAULT);
     }
@@ -115,15 +115,18 @@ unsafe extern "C" fn access(raw: *const c_char, mode: c_int) -> c_int {
         Ok(attributes) => attributes,
         Err(error) => return fail(error_code(error), -1),
     };
-    let executable = path.extension().and_then(|suffix| suffix.to_str()).is_some_and(|suffix| {
-        ["exe", "com", "bat", "cmd"].iter().any(|ext| suffix.eq_ignore_ascii_case(ext))
-    });
-    if (mode & X_OK != 0 && !attributes.is_dir() && !executable)
+    if (mode & X_OK != 0 && !attributes.is_dir() && !is_executable(path))
         || (mode & W_OK != 0 && attributes.permissions().readonly())
     {
         return fail(EACCES, -1);
     }
     0
+}
+
+pub(super) fn is_executable(path: &Path) -> bool {
+    path.extension().and_then(|suffix| suffix.to_str()).is_some_and(|suffix| {
+        ["exe", "com", "bat", "cmd"].iter().any(|ext| suffix.eq_ignore_ascii_case(ext))
+    })
 }
 
 #[unsafe(export_name = "femacs_windows_chdir")]

@@ -1557,7 +1557,7 @@ unsafe extern "C-unwind"
 #[cfg (feature = "have_modules")]
 unsafe extern "C"
 {
-  #[cfg_attr(windows, link_name = "femacs_ucrt_vfprintf")]
+  #[cfg(not(windows))]
   pub fn vfprintf (stream: *mut FILE, format: *const c_char, ap: VaList<'_>) -> c_int;
 }
 // C: lisp.h 4828: extern void record_unwind_protect_module (enum specbind_tag, void *);

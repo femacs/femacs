@@ -1,0 +1,55 @@
+name: Verify Windows
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: verify-windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify-windows:
+    if: github.event.repository.private == false
+    runs-on: windows-2025
+    timeout-minutes: 30
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - name: Build the standalone MSVC executables
+        run: |
+          rustc --version --verbose
+          cargo build --locked --target x86_64-pc-windows-msvc -p elisp -p femacs
+      - name: Check launcher behavior on Windows
+        run: cargo test --locked --target x86_64-pc-windows-msvc -p femacs --test launcher
+      - name: Exercise JIT modes, files, subprocesses and NoGil
+        env:
+          LISP_CACHE_DIR: ${{ runner.temp }}/femacs-cache
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $elisp = 'target/x86_64-pc-windows-msvc/debug/elisp.exe'
+          & $elisp --version
+          & $elisp cache warm --quiet
+          foreach ($jit in '0', '1') {
+            $env:FEMACS_JIT = $jit
+            & $elisp --batch -Q --script tools/testing/windows-smoke.el
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          $result = & $elisp --concurrency=no-gil eval "(progn (require 'std/task) (let ((tasks (mapcar (lambda (x) (std-task-spawn (lambda () (* x x)))) '(2 3 4 5)))) (mapcar #'std-task-await tasks)))"
+          if ($LASTEXITCODE -ne 0 -or $result -ne '(4 9 16 25)') {
+            throw "Unexpected NoGil result: $result"
+          }
+      - name: Verify subprocess timeout and cleanup
+        run: |
+          $receipt = target/x86_64-pc-windows-msvc/debug/elisp.exe exec supervise --timeout-ms 1500 -- ping.exe -n 30 127.0.0.1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Write-Output $receipt
+          $result = $receipt | ConvertFrom-Json
+          if (-not ($result.timed_out -and $result.output_drained -and $result.children_reaped)) {
+            throw 'Subprocess timeout or cleanup failed'
+          }

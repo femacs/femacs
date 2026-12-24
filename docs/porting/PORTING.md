@@ -18,6 +18,10 @@
 
 ## 0. 总则
 
+### P-528：Windows x64 运行验收（2026-12-24）
+
+用户授权通过 `.github/workflows/verify-windows.yml` 手动验证 Windows，限公开仓库的免费标准 `windows-2025` runner。验收范围含 MSVC 构建、独立 `elisp` 运行与两个 macOS 启动器在 Windows 上的预期退出行为。WinUI 3、TSF 输入法及 D3D12 桌面验收另在 Windows 桌面环境执行。
+
 ### P-527：OSR 局部循环收益判定、缓冲 charset 读取、线程 CPU 编译预算与全链路验收（2026-12-14）
 
 - **提交链**：`1bb7cb66`（P-526 热点批）→ `e491f55d`（tooling-inventory 与 SAFETY 刷新）→ `a99f5e90`（`jit: scope OSR profitability to loop body, clear stale budget debt, and unlock WarmLockGuard`）→ `c053c536`（`charset: buffer map file reads instead of per-byte FFI getc`）→ `58db56f5`（`jit: charge automatic compile budget by thread CPU time and widen OSR burst`）→ `2087ab3b`（`tools: avoid greedy hex escape in test-macos-delivery C-s fixture`）。

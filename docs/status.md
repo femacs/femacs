@@ -27918,3 +27918,7 @@ CLN269 retired the superseded single-product candidate and two rule-check output
   - Eliminated root `src/`, `lib/`, `lib-src/`, `lwlib/`, `oldXMenu/`, `nt/`, `msdos/`, `exec/`, and `platform/haiku/`, logging explicit retirements in `docs/retired-scaffolding.md` and `docs/support-matrix.md`.
 - **Editor Subtree Grouping**:
   - Moved `lisp/`, `etc/`, `leim/`, `doc/`, `admin/`, `test/` verbatim under `editor/` (15 tracked root entries total), preserving 1:1 upstream directory parity while keeping `docs/` at root for Pages (`docs/index.html`, `docs/pages/`).
+
+## 2026-12-24: Windows x64 runtime verification workflow
+
+Added the manual `Verify Windows` workflow for the public repository's standard Windows runner. It checks MSVC linking, launcher exit behavior, standalone JIT modes and NoGil, Unicode filenames, and Windows child process supervision. The first run determines the Windows runtime result.

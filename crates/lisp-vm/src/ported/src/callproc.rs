@@ -1438,6 +1438,7 @@ unsafe fn add_env (env: *mut *mut c_char, new_env: *mut *mut c_char,
    mess up the allocator's data structures in the parent.
    Report the error and exit the child.  */
 
+#[cfg (not (windows))]
 unsafe fn exec_failed (name: *const c_char, err: c_int) -> !
 {
   // SAFETY: low-level VM/OS subsystem boundary; caller upholds active Lisp thread ownership, tagged `Lisp_Object` / buffer pointer validity, and `NonLocalExit` error propagation.
@@ -1469,6 +1470,7 @@ unsafe fn exec_failed (name: *const c_char, err: c_int) -> !
    On MS-Windows, either return a pid or return -1 and set errno.
    On MS-DOS, either return an exit status or signal an error.  */
 
+#[cfg (not (windows))]
 unsafe fn child_setup (in_: c_int, out: c_int, err: c_int, new_argv: *mut *mut c_char,
 		       env: *mut *mut c_char, current_dir: *const c_char) -> !
 {
@@ -1587,7 +1589,7 @@ unsafe fn child_setup (in_: c_int, out: c_int, err: c_int, new_argv: *mut *mut c
 
 // C 1325's `#if USABLE_POSIX_SPAWN` encloses both helpers; on Android C compiles neither, so the
 // port must not define or call them there (status 4.749).
-#[cfg (not (feature = "not_usable_posix_spawn"))]
+#[cfg (not (any (windows, feature = "not_usable_posix_spawn")))]
 unsafe fn emacs_posix_spawn_init_actions (actions: *mut posix_spawn_file_actions_t,
 					  std_in: c_int, std_out: c_int, std_err: c_int,
 					  cwd: *const c_char) -> c_int
@@ -1639,7 +1641,7 @@ unsafe fn emacs_posix_spawn_init_actions (actions: *mut posix_spawn_file_actions
   }
 }
 
-#[cfg (not (feature = "not_usable_posix_spawn"))]
+#[cfg (not (any (windows, feature = "not_usable_posix_spawn")))]
 unsafe fn emacs_posix_spawn_init_attributes (attributes: *mut posix_spawnattr_t,
 					     oldset: *const sigset_t) -> c_int
 {
@@ -1851,6 +1853,26 @@ unsafe fn child_diagnostic_group_setup (pid: pid_t, setpgid_result: c_int,
    sure to call `unblock_child_signal' only after registering NEWPID
    in a list where `handle_child_signal' can find it!  */
 
+#[cfg (windows)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C-unwind" fn emacs_spawn (newpid: *mut pid_t, std_in: c_int,
+                                             std_out: c_int, std_err: c_int,
+                                             argv: *mut *mut c_char, envp: *mut *mut c_char,
+                                             cwd: *const c_char, pty_name: *const c_char,
+                                             _pty_in: bool, _pty_out: bool,
+                                             _oldset: *const sigset_t) -> c_int {
+  // SAFETY: caller supplies the live descriptors, path and pointer vectors from the VM.
+  match unsafe { crate::sys::windows_process::spawn ([std_in, std_out, std_err], argv, envp, cwd, pty_name) } {
+    Ok (pid) => {
+      // SAFETY: the emacs_spawn ABI requires a writable newpid pointer.
+      unsafe { newpid.write (pid); }
+      0
+    }
+    Err (code) => code,
+  }
+}
+
+#[cfg (not (windows))]
 #[unsafe(no_mangle)]
 pub unsafe extern "C-unwind" fn emacs_spawn (mut newpid: *mut pid_t, mut std_in: c_int,
 				      mut std_out: c_int, mut std_err: c_int,

@@ -1182,6 +1182,7 @@ unsafe extern "C" {
   /* int kill (pid_t, int);  */
   pub fn kill (pid: pid_t, sig: c_int) -> c_int;
   /* pid_t waitpid (pid_t, int *, int);  */
+  #[cfg (not (windows))]
   pub fn waitpid (pid: pid_t, status: *mut c_int, options: c_int) -> pid_t;
   /* pid_t vfork (void);  -- conf_post.h 290's `VFORK ()` is `vfork ()` here.  */
   pub fn vfork () -> pid_t;
@@ -1394,6 +1395,7 @@ pub unsafe extern "C-unwind" fn maybe_disable_address_randomization (argc: c_int
    ENVP.  Return an error number if unsuccessful.  This is like execve
    except it reenables ASLR in the executed program if necessary, and
    on error it returns an error number rather than -1.  */
+#[cfg (not (windows))]
 #[unsafe(no_mangle)]
 pub unsafe extern "C-unwind" fn emacs_exec_file (file: *const c_char, argv: *const *mut c_char,
                                           envp: *const *mut c_char) -> c_int {
@@ -1722,7 +1724,17 @@ unsafe fn get_child_status (child: pid_t, status: *mut c_int, options: c_int,
     if interruptible
       { maybe_quit (); }
 
-    pid = waitpid (child, status, options);
+    #[cfg (not (windows))]
+    { pid = waitpid (child, status, options); }
+    #[cfg (windows)]
+    {
+      pid = crate::sys::windows_process::try_wait (child, status);
+      if pid == 0 && options & WNOHANG == 0
+        {
+          std::thread::sleep (std::time::Duration::from_millis (10));
+          continue;
+        }
+    }
     if 0 <= pid
       { break; }
     if *errno () != EINTR

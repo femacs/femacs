@@ -20,6 +20,28 @@ use std::ffi::{c_char, c_int, c_long, c_uint, c_ulong, c_void};
 /* C 39-166's `int pipe2 (int fd[2], int flags)`.  C's three `goto fail` jumps become
    `break 'fail` out of the labelled block that wraps the live body (PORTING.md 2.2); the
    forward jump lands on the same cleanup C writes at its `fail:` label.  */
+#[cfg (windows)]
+#[unsafe(export_name = "rpl_pipe2")]
+pub unsafe extern "C" fn pipe2 (fd: *mut c_int, flags: c_int) -> c_int {
+  const UCRT_NOINHERIT: c_int = 0x80;
+  let mode = flags & (O_BINARY | O_TEXT);
+  if flags & !(O_CLOEXEC | O_BINARY | O_TEXT) != 0 || mode == (O_BINARY | O_TEXT) {
+    // SAFETY: errno addresses the current thread's UCRT slot.
+    unsafe { *errno () = EINVAL; }
+    return -1;
+  }
+  let inheritance = if flags & O_CLOEXEC != 0 { UCRT_NOINHERIT } else { 0 };
+  let mut pair = [-1; 2];
+  // SAFETY: pair provides two writable descriptor slots.
+  let result = unsafe { windows_pipe (pair.as_mut_ptr (), mode | inheritance) };
+  if result == 0 {
+    // SAFETY: the pipe2 ABI requires two writable descriptor slots at fd.
+    unsafe { core::ptr::copy_nonoverlapping (pair.as_ptr (), fd, pair.len ()); }
+  }
+  result
+}
+
+#[cfg (not (windows))]
 #[unsafe(export_name = "rpl_pipe2")]
 pub unsafe extern "C" fn pipe2 (fd: *mut c_int, flags: c_int) -> c_int
 {

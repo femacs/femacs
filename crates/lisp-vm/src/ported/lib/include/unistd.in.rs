@@ -170,9 +170,14 @@ pub unsafe fn dup2(fd: c_int, new_fd: c_int) -> c_int {
 
 #[cfg(windows)]
 pub unsafe fn pipe(fds: *mut c_int) -> c_int {
-  const O_BINARY: c_int = 0x8000;
   // SAFETY: the caller supplies two writable descriptors; binary mode preserves every byte.
-  unsafe { _pipe(fds, 4096, O_BINARY) }
+  unsafe { windows_pipe(fds, crate::sys_common::O_BINARY) }
+}
+
+#[cfg(windows)]
+pub unsafe fn windows_pipe(fds: *mut c_int, flags: c_int) -> c_int {
+  // SAFETY: the caller supplies two writable descriptor slots and UCRT mode flags.
+  unsafe { _pipe(fds, 4096, flags) }
 }
 
 #[cfg(windows)]

@@ -154,6 +154,8 @@ pub struct IsolateContext {
     pub(crate) gc: Box<crate::gc_engine::IsolateGcState>,
     pub(crate) jit: Box<crate::jit::IsolateJitState>,
     pub(crate) poly: Box<crate::poly::IsolatePolyState>,
+    #[cfg(windows)]
+    pub(crate) windows_children: super::windows_process::Children,
 }
 
 // SAFETY: Every allocation in `owned_allocs` and every slot/hot pointer (`hot_lispsym`,
@@ -227,6 +229,8 @@ impl IsolateContext {
             gc: Box::new(crate::gc_engine::IsolateGcState::new()),
             jit: Box::new(crate::jit::IsolateJitState::new()),
             poly: Box::new(crate::poly::IsolatePolyState::new()),
+            #[cfg(windows)]
+            windows_children: super::windows_process::Children::new(),
         });
         ctx.gc_ptr = &raw mut *ctx.gc;
         ctx.hot_lispsym = ctx.pre_register(&crate::lread::lispsym_def::lispsym) as *mut u8;

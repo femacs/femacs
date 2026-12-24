@@ -33,10 +33,13 @@ unsafe extern "C" {
     fn _get_osfhandle(fd: c_int) -> isize;
 }
 
-fn fd_handle(fd: c_int) -> Result<HANDLE, c_int> {
+pub(super) fn fd_handle(fd: c_int) -> Result<HANDLE, c_int> {
+    if fd < 0 {
+        return Err(EBADF);
+    }
     // SAFETY: UCRT looks up the descriptor without transferring ownership.
     let handle = unsafe { _get_osfhandle(fd) };
-    if handle == -1 || handle == -2 {
+    if handle == -1 || handle == -2 || handle == 0 {
         Err(EBADF)
     } else {
         Ok(handle as HANDLE)

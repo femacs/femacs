@@ -630,6 +630,7 @@ unsafe extern "C-unwind" {
 unsafe extern "C" {
   /// C: <stdio.h>: the two stdio entries `Fx_load_color_file` reads.
   fn fgets (s: *mut c_char, n: c_int, stream: *mut FILE) -> *mut c_char;
+  #[cfg_attr(windows, link_name = "femacs_ucrt_sscanf")]
   fn sscanf (s: *const c_char, format: *const c_char, ...) -> c_int;
 }
 

@@ -17,5 +17,7 @@ pub mod sha512;
 pub mod signal_names;
 pub mod strcase;
 pub mod timespec;
+#[cfg(windows)]
+mod windows_paths;
 
 pub use globals_cell::VmGlobal;

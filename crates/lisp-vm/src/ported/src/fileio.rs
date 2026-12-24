@@ -1738,6 +1738,7 @@ DEFUN! ("copy-file", Fcopy_file, Scopy_file, 2, 6,
       let mut newsize: off_t = 0;      /* C: `MAYBE_UNUSED off_t newsize = 0;`  */
 
       /* C 2416: `#ifndef MSDOS` (live).  */
+      #[cfg(not(windows))]
       if emacs_fd_to_int! (ifd) != -1
 	{
 	  let mut copied: ssize_t;

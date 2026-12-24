@@ -44,20 +44,27 @@ unsafe extern "C" {
      against those definitions (`docs/ports/w32.md` Owed 17 measured the first two,
      Owed 19 the third).  */
   #[cfg (not (feature = "windowsnt"))]
+  #[cfg_attr(windows, link_name = "femacs_windows_readlink")]
   pub fn readlink (file: *const c_char, buf: *mut c_char, bufsize: usize) -> ssize_t;
   #[cfg (not (feature = "windowsnt"))]
+  #[cfg_attr(windows, link_name = "femacs_windows_symlink")]
   pub fn symlink (contents: *const c_char, name: *const c_char) -> c_int;
   #[cfg (not (feature = "windowsnt"))]
   pub fn readlinkat (fd: c_int, file: *const c_char, buf: *mut c_char, bufsize: usize)
     -> ssize_t;
+  #[cfg_attr(windows, link_name = "femacs_windows_unlink")]
   pub fn unlink (file: *const c_char) -> c_int;
   pub fn unlinkat (fd: c_int, file: *const c_char, flag: c_int) -> c_int;
+  #[cfg_attr(windows, link_name = "femacs_windows_rmdir")]
   pub fn rmdir (file: *const c_char) -> c_int;
+  #[cfg_attr(windows, link_name = "femacs_windows_link")]
   pub fn link (from: *const c_char, to: *const c_char) -> c_int;
   pub fn linkat (fd1: c_int, from: *const c_char, fd2: c_int, to: *const c_char, flag: c_int)
     -> c_int;
+  #[cfg_attr(windows, link_name = "femacs_windows_chdir")]
   pub fn chdir (file: *const c_char) -> c_int;
   pub fn fchdir (fd: c_int) -> c_int;
+  #[cfg_attr(windows, link_name = "femacs_windows_getcwd")]
   pub fn getcwd (buf: *mut c_char, size: usize) -> *mut c_char;
   /// The frozen SDK's `<unistd.h>` 578: `char *getwd (char *)` - declared there with
   /// `__POSIX_C_DEPRECATED(200112L)` (measured on this target's header, not recalled);
@@ -72,6 +79,7 @@ unsafe extern "C" {
      arm compiles (status 3.483, docs/ports/pop.md Owed 7).  */
   #[cfg (not (feature = "windowsnt"))]
   pub fn getwd (buf: *mut c_char) -> *mut c_char;
+  #[cfg_attr(windows, link_name = "femacs_windows_access")]
   pub fn access (file: *const c_char, mode: c_int) -> c_int;
   #[cfg_attr(windows, link_name = "_close")]
   pub fn close (fd: c_int) -> c_int;

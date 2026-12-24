@@ -97,6 +97,9 @@ pub const ENOSPC: c_int = 28;
 pub const EROFS: c_int = 30;
 /// <errno.h>: `#define ERANGE 34`.
 pub const ERANGE: c_int = 34;
+/// UCRT errno for a nonempty directory.
+#[cfg(windows)]
+pub const ENOTEMPTY: c_int = 41;
 /// UCRT errno for an invalid byte sequence.
 #[cfg(windows)]
 pub const EILSEQ: c_int = 42;

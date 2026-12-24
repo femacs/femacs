@@ -1147,6 +1147,7 @@ static helper_link_table: VmGlobal<[*mut c_void; COMP_HELPER_BASE_COUNT + cfg!(f
 unsafe extern "C"
 {
   /// C: `<stdio.h>`: `int vsnprintf (char *, size_t, const char *, va_list);`
+  #[cfg_attr(windows, link_name = "femacs_ucrt_vsnprintf")]
   pub fn vsnprintf (s: *mut c_char, n: usize, format: *const c_char,
                     ap: core::ffi::VaList<'_>) -> c_int;
 }
@@ -3708,6 +3709,7 @@ unsafe extern "C-unwind" {
 unsafe extern "C" {
 
   #[cfg_attr (all (target_os = "macos", target_arch = "x86_64"), link_name = "realpath$DARWIN_EXTSN")]
+  #[cfg_attr(windows, link_name = "femacs_windows_realpath")]
   pub fn realpath (file_name: *const c_char, resolved_name: *mut c_char) -> *mut c_char;
 }
 

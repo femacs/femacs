@@ -515,6 +515,7 @@ unsafe extern "C" {
   /* int fscanf (FILE *, const char *, ...);  */
   pub fn fscanf (stream: *mut FILE, format: *const c_char, ...) -> c_int;
   /* int sscanf (const char *, const char *, ...);  */
+  #[cfg_attr(windows, link_name = "femacs_ucrt_sscanf")]
   pub fn sscanf (s: *const c_char, format: *const c_char, ...) -> c_int;
   /* `int snprintf (char *, size_t, const char *, ...)` comes from `lib/include/stdio.rs`
      (status 3.263): the mirror carries it, so this block does not (0.1-3).  */

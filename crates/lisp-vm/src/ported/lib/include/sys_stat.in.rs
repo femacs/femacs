@@ -300,6 +300,7 @@ unsafe extern "C" {
      out of the `windowsnt` arm: C's own `<sys/stat.h>` there is `nt/inc/sys/stat.h`, and a
      declaration at this scope is an `E0428` against those definitions (the `unistd.in.rs` 67
      `getwd` device; `docs/ports/w32.md` Owed 14 measured 3 such rows before this gate).  */
+  #[cfg_attr(windows, link_name = "femacs_windows_chmod")]
   pub fn chmod (file: *const c_char, mode: mode_t) -> c_int;
   #[cfg (not (feature = "windowsnt"))]
   pub fn fchmod (fd: c_int, mode: mode_t) -> c_int;
@@ -310,6 +311,7 @@ unsafe extern "C" {
   #[cfg (not (feature = "windowsnt"))]
   pub fn faccessat (fd: c_int, file: *const c_char, mode: c_int, flag: c_int) -> c_int;
   /* `mkdir`/`mkdirat` and `mknod`/`mknodat`.  */
+  #[cfg_attr(windows, link_name = "femacs_windows_mkdir")]
   pub fn mkdir (file: *const c_char, mode: mode_t) -> c_int;
   pub fn mkdirat (fd: c_int, file: *const c_char, mode: mode_t) -> c_int;
   pub fn mknod (file: *const c_char, mode: mode_t, dev: dev_t) -> c_int;

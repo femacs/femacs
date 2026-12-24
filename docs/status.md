@@ -27921,4 +27921,4 @@ CLN269 retired the superseded single-product candidate and two rule-check output
 
 ## 2026-12-24: Windows x64 runtime verification workflow
 
-Added the manual `Verify Windows` workflow for the public repository's standard Windows runner. It checks MSVC linking, launcher exit behavior, standalone JIT modes and NoGil, Unicode filenames, and Windows child process supervision. The first run determines the Windows runtime result.
+Added the manual `Verify Windows` workflow for the public repository's standard Windows runner. In [the first run](https://github.com/femacs/femacs/actions/runs/51496079814), standalone `elisp` reached MSVC linking and failed with 160 unresolved externals (`LNK1120`), including `vfork`, `waitpid`, and `mmap` in `lisp-vm`. Runtime checks for JIT modes, NoGil, Unicode filenames, and Windows child process supervision depend on a successful link. The launcher check runs independently before the `elisp` build.

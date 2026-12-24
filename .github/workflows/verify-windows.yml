@@ -21,12 +21,12 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
-      - name: Build the standalone MSVC executables
-        run: |
-          rustc --version --verbose
-          cargo build --locked --target x86_64-pc-windows-msvc -p elisp -p femacs
       - name: Check launcher behavior on Windows
         run: cargo test --locked --target x86_64-pc-windows-msvc -p femacs --test launcher
+      - name: Build standalone elisp with MSVC
+        run: |
+          rustc --version --verbose
+          cargo build --locked --target x86_64-pc-windows-msvc -p elisp
       - name: Exercise JIT modes, files, subprocesses and NoGil
         env:
           LISP_CACHE_DIR: ${{ runner.temp }}/femacs-cache

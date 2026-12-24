@@ -1771,6 +1771,7 @@ unsafe extern "C" {
 
   /// C: char *strsignal (int)   (syssignal.h 83's `#ifndef HAVE_STRSIGNAL` is dead:
   /// HAVE_STRSIGNAL is 1, so this is the libc entry, the callproc.rs shape)
+  #[cfg_attr (windows, link_name = "sigdescr_np")]
   fn strsignal (sig: c_int) -> *mut c_char;
 }
 

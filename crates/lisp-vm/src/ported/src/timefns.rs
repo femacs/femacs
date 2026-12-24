@@ -2220,13 +2220,13 @@ pub unsafe extern "C-unwind" fn emacs_setenv_TZ (tzstring: *const c_char) -> c_i
 
     /* C 2051-2065: the frozen build takes `#ifndef WINDOWSNT` (`new_tzvalbuf`); the
        `#else` arm (`true`) is carried.  */
-    #[cfg (not (feature = "windowsnt"))]
+    #[cfg (not (any (windows, feature = "windowsnt")))]
     /* Modifying *TZVAL merely requires calling tzset (which is the
        caller's responsibility).  However, modifying TZVAL requires
        calling putenv; although this is not thread-safe, in practice this
        runs only on startup when there is only one thread.  */
     let need_putenv: bool = new_tzvalbuf;
-    #[cfg (feature = "windowsnt")]
+    #[cfg (any (windows, feature = "windowsnt"))]
     /* MS-Windows 'putenv' copies the argument string into a block it
        allocates, so modifying *TZVAL will not change the environment.
        However, the other threads run by Emacs on MS-Windows never call

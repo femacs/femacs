@@ -1,8 +1,8 @@
 //! Windows path operations for the VM's UTF-8 C ABI.
 
 use crate::sys_common::{
-    EACCES, EEXIST, EFAULT, EILSEQ, EINVAL, EIO, ENAMETOOLONG, ENOENT, ENOMEM,
-    ENOSPC, ENOTDIR, ENOTEMPTY, EROFS, ERANGE, EXDEV, PATH_MAX, R_OK, W_OK, X_OK, errno, malloc,
+    AT_FDCWD, EACCES, EEXIST, EFAULT, EILSEQ, EINVAL, EIO, ENAMETOOLONG, ENOENT, ENOMEM,
+    ENOSPC, ENOTDIR, ENOTEMPTY, EROFS, ERANGE, EXDEV, PATH_MAX, errno, malloc,
     mode_t, ssize_t,
 };
 use std::ffi::{CStr, c_char, c_int};
@@ -103,24 +103,8 @@ unsafe fn write_filename(name: &str, buffer: *mut c_char, capacity: usize) -> *m
 
 #[unsafe(export_name = "femacs_windows_access")]
 unsafe extern "C" fn access(raw: *const c_char, mode: c_int) -> c_int {
-    if mode & !(R_OK | W_OK | X_OK) != 0 {
-        return fail(EINVAL, -1);
-    }
     // SAFETY: raw comes from the runtime's NUL-terminated filename ABI.
-    let path = match unsafe { path(raw) } {
-        Ok(path) => path,
-        Err(code) => return fail(code, -1),
-    };
-    let attributes = match fs::metadata(path) {
-        Ok(attributes) => attributes,
-        Err(error) => return fail(error_code(error), -1),
-    };
-    if (mode & X_OK != 0 && !attributes.is_dir() && !is_executable(path))
-        || (mode & W_OK != 0 && attributes.permissions().readonly())
-    {
-        return fail(EACCES, -1);
-    }
-    0
+    unsafe { super::windows_files::faccessat(AT_FDCWD, raw, mode, 0) }
 }
 
 pub(super) fn is_executable(path: &Path) -> bool {

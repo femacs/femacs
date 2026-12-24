@@ -629,6 +629,7 @@ unsafe extern "C" {
 /// `<stdlib.h>`/`<unistd.h>`: the two memory-entropy and the clock entries this unit calls.
 unsafe extern "C" {
   /* long random (void); -- the frozen configuration's `HAVE_RANDOM` arm is `srandom`.  */
+  #[cfg (not (windows))]
   pub fn srandom (seed: c_uint);
   /* long lrand48 (void);  */
   pub fn srand48 (seed: c_long);
@@ -839,6 +840,7 @@ macro_rules! IS_DEVICE_SEP { ($c:expr) => { false }; }
 /// `<string.h>`: the three entries `string.rs` does not carry and this unit reaches.
 unsafe extern "C" {
   /* char *strdup (const char *);  */
+  #[cfg_attr (windows, link_name = "_strdup")]
   pub fn strdup (s: *const c_char) -> *mut c_char;
   /* size_t strnlen (const char *, size_t);  */
   pub fn strnlen (s: *const c_char, maxlen: usize) -> usize;
@@ -857,7 +859,14 @@ unsafe extern "C" {
 /// line so that the extractor's `fn NAME` scan sees the name (a one-line `unsafe extern`
 /// block hides it).
 unsafe extern "C" {
+  #[cfg (not (windows))]
   pub fn random () -> c_long;
+}
+
+#[cfg (windows)]
+unsafe fn random () -> c_long {
+  // SAFETY: UCRT rand reads the calling thread's PRNG state.
+  unsafe { rand () as c_long }
 }
 
 /// `<stdio.h>`: `int rename (const char *, const char *);` (`stdio.rs` does not carry it).
@@ -1193,6 +1202,7 @@ unsafe extern "C" {
   /* int setenv (const char *, const char *, int);  */
   pub fn setenv (name: *const c_char, value: *const c_char, replace: c_int) -> c_int;
   /* int putenv (char *);  */
+  #[cfg_attr (windows, link_name = "femacs_windows_putenv")]
   pub fn putenv (string: *mut c_char) -> c_int;
   /* int unsetenv (const char *);  */
   pub fn unsetenv (name: *const c_char) -> c_int;
@@ -3781,7 +3791,10 @@ pub const HAVE_RANDOM: () = ();
 /// (`RAND_BITS 15` and the two `random` spellings) belong to the dead arms, which are
 /// carried below; `RAND_BITS` has several definitions, so `tools/extract-abi.py` compares
 /// its presence only.
+#[cfg (not (windows))]
 pub const RAND_BITS: usize = 31;
+#[cfg (windows)]
+pub const RAND_BITS: usize = 15;
 /// C 2183's `# define random lrand48` (the dead `HAVE_LRAND48` arm) and C 2187/2193's
 /// `# define random rand` (the dead 15-bit arms), plus C 2190/2195's
 /// `# define random() (rand () >> 16)`.  C's `random ()` call site is C 2248/2264/2272's
@@ -3804,8 +3817,10 @@ pub type random_seed = c_uint;
 /// exports no `_set_random_seed`, so the port keeps C's internal linkage (docs/status.md 3.67).
 pub unsafe fn set_random_seed (arg: random_seed) {
   // SAFETY: low-level VM/OS subsystem boundary; caller upholds active Lisp thread ownership, tagged `Lisp_Object` / buffer pointer validity, and `NonLocalExit` error propagation.
-  unsafe { srandom (arg); 
-  }
+  #[cfg (not (windows))]
+  unsafe { srandom (arg); }
+  #[cfg (windows)]
+  unsafe { srand (arg); }
 }
 
 /// C 2206-2208: the `HAVE_LRAND48` arm (`typedef long int random_seed; srand48 (arg)`).

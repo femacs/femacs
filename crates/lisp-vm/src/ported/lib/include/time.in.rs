@@ -129,6 +129,7 @@ pub mod time_decls {
     /* time_t timegm (struct tm *);  (HAVE_TIMEGM is 1 for this target)  */
     pub fn timegm (tp: *mut tm) -> time_t;
     /* void tzset (void);  */
+    #[cfg_attr (windows, link_name = "_tzset")]
     pub fn tzset ();
     /* size_t strftime (char *restrict, size_t, char const *restrict, struct tm const *restrict);  */
     pub fn strftime (s: *mut c_char, maxsize: usize, format: *const c_char, tp: *const tm)

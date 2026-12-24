@@ -15,6 +15,22 @@ use windows_sys::Win32::System::Threading::CREATE_NEW_PROCESS_GROUP;
 pub(crate) type Children = BTreeMap<pid_t, Child>;
 static EDITOR_CHILDREN: Mutex<Children> = Mutex::new(Children::new());
 
+unsafe extern "C" {
+    fn _wputenv(entry: *const u16) -> c_int;
+}
+
+#[unsafe(export_name = "femacs_windows_putenv")]
+unsafe extern "C" fn putenv(entry: *mut c_char) -> c_int {
+    // SAFETY: entry is a NUL-terminated UTF-8 environment assignment from the VM.
+    let entry = match unsafe { c_text(entry) } {
+        Ok(entry) => entry,
+        Err(code) => return fail(code, -1),
+    };
+    let wide_entry: Vec<u16> = entry.encode_utf16().chain([0]).collect();
+    // SAFETY: UCRT reads the terminated buffer and retains a separate copy.
+    unsafe { _wputenv(wide_entry.as_ptr()) }
+}
+
 fn with_children<T>(operation: impl FnOnce(&mut Children) -> T) -> T {
     #[cfg(feature = "isolate_vm")]
     if super::isolate::is_isolate_active() {

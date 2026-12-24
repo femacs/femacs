@@ -296,6 +296,7 @@ unsafe extern "C" {
   /* C 542-568's `fstatat`.  */
   #[cfg (not (feature = "windowsnt"))]
   #[cfg_attr (all (target_os = "macos", target_arch = "x86_64"), link_name = "fstatat$INODE64")]
+  #[cfg_attr (windows, link_name = "femacs_windows_fstatat")]
   pub fn fstatat (fd: c_int, file: *const c_char, buf: *mut stat, flag: c_int) -> c_int;
   /* C 439-499's `chmod`, `fchmod` and `fchmodat` (the last one `_GL_ATTRIBUTE_NODISCARD`), and
      the `faccessat` below.  **The three whose `w32.c` counterparts are definitions** (`w32.c`
@@ -306,12 +307,15 @@ unsafe extern "C" {
   #[cfg_attr(windows, link_name = "femacs_windows_chmod")]
   pub fn chmod (file: *const c_char, mode: mode_t) -> c_int;
   #[cfg (not (feature = "windowsnt"))]
+  #[cfg_attr (windows, link_name = "femacs_windows_fchmod")]
   pub fn fchmod (fd: c_int, mode: mode_t) -> c_int;
   #[cfg (not (feature = "windowsnt"))]
+  #[cfg_attr (windows, link_name = "femacs_windows_fchmodat")]
   pub fn fchmodat (fd: c_int, file: *const c_char, mode: mode_t, flag: c_int) -> c_int;
   /* `faccessat` (declared by the same header; the `AT_EACCESS` arm is dead, `REPLACE_FACCESSAT`
      is zero).  */
   #[cfg (not (feature = "windowsnt"))]
+  #[cfg_attr (windows, link_name = "femacs_windows_faccessat")]
   pub fn faccessat (fd: c_int, file: *const c_char, mode: c_int, flag: c_int) -> c_int;
   /* `mkdir`/`mkdirat` and `mknod`/`mknodat`.  */
   #[cfg_attr(windows, link_name = "femacs_windows_mkdir")]
@@ -321,11 +325,14 @@ unsafe extern "C" {
   pub fn mknodat (fd: c_int, file: *const c_char, mode: mode_t, dev: dev_t) -> c_int;
   /* C 584-597's `futimens` and `utimensat`.  (`utimensat` is the fifth name `src/w32.c`
      defines, C 5946; `futimens` is not.)  */
+  #[cfg_attr (windows, link_name = "femacs_windows_futimens")]
   pub fn futimens (fd: c_int, times: *const timespec) -> c_int;
   #[cfg (not (feature = "windowsnt"))]
+  #[cfg_attr (windows, link_name = "femacs_windows_utimensat")]
   pub fn utimensat (fd: c_int, file: *const c_char, times: *const timespec, flag: c_int)
     -> c_int;
   /* `stat`'s mode-setting twin from the same header: `umask`.  */
+  #[cfg_attr (windows, link_name = "femacs_windows_umask")]
   pub fn umask (mask: mode_t) -> mode_t;
 }
 

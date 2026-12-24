@@ -115,8 +115,14 @@ unsafe extern "C-unwind" {
 }
 unsafe extern "C" {
   /// C: lisp.h 4671: `extern void *aligned_alloc (size_t, size_t) ATTRIBUTE_MALLOC_SIZE ((2));`
+  #[cfg (not (windows))]
   fn aligned_alloc (alignment: size_t, size: size_t) -> *mut c_void;
+  #[cfg (windows)]
+  fn _aligned_malloc (size: size_t, alignment: size_t) -> *mut c_void;
+  #[cfg (windows)]
+  fn _aligned_free (block: *mut c_void);
   /// C: <stdlib.h> `extern int putenv (char *);`
+  #[cfg_attr (windows, link_name = "femacs_windows_putenv")]
   fn putenv (string: *mut c_char) -> c_int;
   /// C: <stdlib.h> `extern void free (void *);` — under the frozen configuration gnulib's
   /// <stdlib.h> renames it (`REPLACE_FREE`), and the reference object shows `U _rpl_free`;
@@ -1410,6 +1416,36 @@ const _: () = core::assert! (BLOCK_ALIGN & (BLOCK_ALIGN - 1) == 0);
    port's macro either way, so the call site is spelled once.  */
 pub const USE_ALIGNED_ALLOC: c_int = 1;
 
+#[cfg (windows)]
+unsafe fn aligned_alloc (alignment: size_t, size: size_t) -> *mut c_void {
+  // SAFETY: the GC supplies a power-of-two alignment for a whole block.
+  unsafe { _aligned_malloc (size, alignment) }
+}
+
+unsafe fn release_aligned_storage (block: *mut c_void) {
+  // SAFETY: the GC only passes blocks from the matching aligned allocator.
+  #[cfg (windows)]
+  unsafe { _aligned_free (block); }
+  #[cfg (not (windows))]
+  unsafe { rpl_free (block); }
+}
+
+unsafe fn release_vector_block (block: *mut vector_block) {
+  let ptr = block.cast::<c_void> ();
+  #[cfg (not (windows))]
+  // SAFETY: this allocation is compatible with the POSIX free.
+  unsafe { xfree (ptr); }
+  #[cfg (windows)]
+  // SAFETY: ptr is either a dumped block or owned by the aligned allocator.
+  unsafe {
+    if !pdumper_object_p (ptr) {
+      #[cfg (feature = "femacs_gc_generational")]
+      gc_collector::before_pointer_change (ptr);
+      release_aligned_storage (ptr);
+    }
+  }
+}
+
 #[cfg (feature = "my_aligned_alloc")]
 macro_rules! aligned_alloc {
   ($alignment:expr, $size:expr) => { my_aligned_alloc ($alignment, $size) };
@@ -1597,7 +1633,7 @@ unsafe fn lisp_align_malloc (nbytes: ptrdiff_t, r#type: mem_type) -> *mut c_void
 	    if lisp_h_XCONS_untracked (tem) as *mut c_char != end
 	      {
 		(*lisp_malloc_loser.as_mut_ptr ()) = base;
-		rpl_free (base);
+		release_aligned_storage (base);
 		memory_full_up ();
 	      }
 	  }
@@ -1694,7 +1730,7 @@ unsafe fn lisp_align_free (block: *mut c_void)
       /* C 1222-1225 (`#ifdef USE_POSIX_MEMALIGN`) is dead.  */
       #[cfg (feature = "posix_memalign")]
       { eassert! (ABLOCKS_BASE! (abase) as uintptr_t % BLOCK_ALIGN as uintptr_t == 0); }
-      rpl_free (ABLOCKS_BASE! (abase) as *mut c_void);
+      release_aligned_storage (ABLOCKS_BASE! (abase) as *mut c_void);
     }
 
   }
@@ -4338,7 +4374,7 @@ unsafe fn sweep_vectors ()
 	    *vector_block_cache.as_mut_ptr () = block;
 	    *vector_block_cache_len.as_mut_ptr () += 1;
 	  } else {
-	    xfree (block as *mut c_void);
+	    release_vector_block (block);
 	  }
 	}
       else
@@ -10286,7 +10322,7 @@ pub(crate) fn teardown_isolate_heap ()
           vec = ADVANCE (vec, nbytes);
         }
         mem_delete (mem_find (std::ptr::addr_of_mut! ((*vb).data) as *mut c_void));
-        xfree (vb as *mut c_void);
+        release_vector_block (vb);
       }
       vb = next;
     }
@@ -10297,7 +10333,7 @@ pub(crate) fn teardown_isolate_heap ()
     while !vbc.is_null () {
       let next = (*vbc).next;
       if !pdumper_object_p (vbc as *const c_void) {
-        xfree (vbc as *mut c_void);
+        release_vector_block (vbc);
       }
       vbc = next;
     }

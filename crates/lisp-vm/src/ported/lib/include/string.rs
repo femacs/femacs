@@ -37,6 +37,7 @@ unsafe extern "C" {
   /* char *stpcpy (char *dest, const char *src); — the frozen configuration has
      HAVE_STPCPY=1 (docs/baseline/config/darwin-arm64.macros.tsv 609), so the system function is
      the one doc.c's `stpcpy (name, sibling_etc)` calls (lib/stpcpy.c is not compiled).  */
+  #[cfg (not (windows))]
   pub fn stpcpy (dest: *mut c_char, src: *const c_char) -> *mut c_char;
   /* char *strchr (const char *s, int c);  */
   pub fn strchr (s: *const c_char, c: c_int) -> *mut c_char;
@@ -54,6 +55,17 @@ unsafe extern "C" {
   pub fn memset_s (s: *mut c_void, smax: usize, c: c_int, n: usize) -> c_int;
   /* void *memchr (const void *s, int c, size_t n);  */
   pub fn memchr (s: *const c_void, c: c_int, n: usize) -> *mut c_void;
+}
+
+#[cfg (windows)]
+pub unsafe fn stpcpy (dest: *mut c_char, src: *const c_char) -> *mut c_char {
+  // SAFETY: the C contract requires a terminated source and nonoverlapping destination
+  // with room for the terminator.
+  unsafe {
+    let len = strlen (src);
+    core::ptr::copy_nonoverlapping (src, dest, len + 1);
+    dest.add (len)
+  }
 }
 
 /* C's **generated** `<string.h>` renames `memmem` under `REPLACE_MEMMEM` -

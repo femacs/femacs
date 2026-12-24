@@ -1,32 +1,53 @@
 //! Windows open and metadata for the VM's file descriptors.
 
 use super::windows_paths::{error_code, fail, path};
+use crate::sys_common::{AT_EACCESS, EACCES, R_OK, W_OK, X_OK};
 use crate::sys_common::{
-    EBADF, EEXIST, EFAULT, EINVAL, EISDIR, ELOOP, ENOTDIR, EOVERFLOW, O_ACCMODE, O_APPEND,
-    O_BINARY, O_CREAT, O_DIRECTORY, O_EXCL, O_NOFOLLOW, O_RDONLY, O_RDWR, O_SYNC, O_TEXT, O_TRUNC,
-    O_WRONLY, PROMOTED_MODE_T, S_IFCHR, S_IFDIR, S_IFIFO, S_IFLNK, S_IFREG, mode_t, stat, timespec,
+    AT_FDCWD, AT_SYMLINK_NOFOLLOW, EBADF, EEXIST, EFAULT, EINVAL, EISDIR, ELOOP, ENAMETOOLONG,
+    ENOTDIR, EOVERFLOW, O_ACCMODE, O_APPEND, O_BINARY, O_CREAT, O_DIRECTORY, O_EXCL, O_NOFOLLOW,
+    O_RDONLY, O_RDWR, O_SYNC, O_TEXT, O_TRUNC, O_WRONLY, PROMOTED_MODE_T, S_IFCHR, S_IFDIR,
+    S_IFIFO, S_IFLNK, S_IFREG, UTIME_NOW, UTIME_OMIT, mode_t, stat, timespec,
 };
 use core::ffi::{c_char, c_int};
-use std::fs::OpenOptions;
+use std::fs::{File, FileTimes, OpenOptions};
 use std::io;
+use std::os::windows::ffi::OsStrExt;
 use std::os::windows::fs::OpenOptionsExt;
-use std::os::windows::io::{AsRawHandle, IntoRawHandle};
-use std::path::Path;
-use windows_sys::Win32::Foundation::HANDLE;
-use windows_sys::Win32::Storage::FileSystem::{
-    BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL,
-    FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_TAG_INFO, FILE_BASIC_INFO, FILE_FLAG_BACKUP_SEMANTICS,
-    FILE_FLAG_OPEN_REPARSE_POINT, FILE_FLAG_WRITE_THROUGH, FILE_GENERIC_READ, FILE_GENERIC_WRITE,
-    FILE_INFO_BY_HANDLE_CLASS, FILE_READ_ATTRIBUTES, FILE_STANDARD_INFO, FILE_TYPE_CHAR,
-    FILE_TYPE_DISK, FILE_TYPE_PIPE, FILE_WRITE_DATA, FileAttributeTagInfo, FileBasicInfo,
-    FileStandardInfo, GetFileInformationByHandle, GetFileInformationByHandleEx, GetFileType,
+use std::os::windows::io::{AsRawHandle, FromRawHandle, IntoRawHandle};
+use std::path::{Component, Path};
+use std::sync::atomic::{AtomicU16, Ordering};
+use std::time::{Duration, SystemTime};
+use windows_sys::Wdk::Foundation::OBJECT_ATTRIBUTES;
+use windows_sys::Wdk::Storage::FileSystem::{
+    FILE_OPEN_REPARSE_POINT, FILE_SYNCHRONOUS_IO_NONALERT, NtOpenFile,
 };
+use windows_sys::Win32::Foundation::{
+    HANDLE, INVALID_HANDLE_VALUE, OBJ_CASE_INSENSITIVE, RtlNtStatusToDosError, UNICODE_STRING,
+};
+use windows_sys::Win32::Storage::FileSystem::{
+    BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_ARCHIVE, FILE_ATTRIBUTE_DIRECTORY,
+    FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_NOT_CONTENT_INDEXED,
+    FILE_ATTRIBUTE_OFFLINE, FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_SYSTEM,
+    FILE_ATTRIBUTE_TAG_INFO, FILE_ATTRIBUTE_TEMPORARY, FILE_BASIC_INFO, FILE_FLAG_BACKUP_SEMANTICS,
+    FILE_FLAG_OPEN_REPARSE_POINT, FILE_FLAG_WRITE_THROUGH, FILE_GENERIC_READ, FILE_GENERIC_WRITE,
+    FILE_INFO_BY_HANDLE_CLASS, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ,
+    FILE_SHARE_WRITE, FILE_STANDARD_INFO, FILE_TYPE_CHAR, FILE_TYPE_DISK, FILE_TYPE_PIPE,
+    FILE_WRITE_ATTRIBUTES, FILE_WRITE_DATA, FileAttributeTagInfo, FileBasicInfo, FileStandardInfo,
+    GetFileInformationByHandle, GetFileInformationByHandleEx, GetFileType, ReOpenFile, SYNCHRONIZE,
+    SetFileInformationByHandle,
+};
+use windows_sys::Win32::Storage::FileSystem::{
+    FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY, FILE_EXECUTE, FILE_READ_DATA,
+};
+use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
 
 const UCRT_NOINHERIT: c_int = 0x80;
 const UCRT_APPEND: c_int = 0x08;
 // The Win32 IsReparseTagNameSurrogate macro tests this bit. It identifies
 // reparse points that substitute another name, including junctions.
 const REPARSE_NAME_SURROGATE: u32 = 0x20000000;
+const FILE_SHARING: u32 = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+static CREATE_MASK: AtomicU16 = AtomicU16::new(0);
 
 unsafe extern "C" {
     fn _open_osfhandle(handle: isize, flags: c_int) -> c_int;
@@ -106,7 +127,8 @@ unsafe extern "C" fn open(raw: *const c_char, flags: c_int, mut args: ...) -> c_
     }
     let create_attributes = if create {
         // SAFETY: the open ABI supplies a promoted mode argument with O_CREAT.
-        if unsafe { args.next_arg::<PROMOTED_MODE_T>() } & 0o222 == 0 {
+        let requested = unsafe { args.next_arg::<PROMOTED_MODE_T>() } as mode_t;
+        if requested & !CREATE_MASK.load(Ordering::Relaxed) & 0o222 == 0 {
             FILE_ATTRIBUTE_READONLY
         } else {
             FILE_ATTRIBUTE_NORMAL
@@ -315,4 +337,351 @@ unsafe extern "C" fn fstat(fd: c_int, output: *mut stat) -> c_int {
         }
         Err(code) => fail(code, -1),
     }
+}
+
+unsafe fn open_metadata_at(
+    dir: c_int,
+    name: &Path,
+    access: u32,
+    no_follow: bool,
+) -> Result<File, c_int> {
+    if dir == AT_FDCWD
+        || name.has_root()
+        || matches!(name.components().next(), Some(Component::Prefix(_)))
+    {
+        let flags = FILE_FLAG_BACKUP_SEMANTICS
+            | if no_follow {
+                FILE_FLAG_OPEN_REPARSE_POINT
+            } else {
+                0
+            };
+        return OpenOptions::new()
+            .access_mode(access)
+            .custom_flags(flags)
+            .open(name)
+            .map_err(error_code);
+    }
+    let parent = fd_handle(dir)?;
+    let mut wide: Vec<u16> = name
+        .as_os_str()
+        .encode_wide()
+        .map(|unit| {
+            if unit == u16::from(b'/') {
+                u16::from(b'\\')
+            } else {
+                unit
+            }
+        })
+        .collect();
+    let length = u16::try_from(wide.len() * size_of::<u16>()).map_err(|_| ENAMETOOLONG)?;
+    let object_name = UNICODE_STRING {
+        Length: length,
+        MaximumLength: length,
+        Buffer: wide.as_mut_ptr(),
+    };
+    let attributes = OBJECT_ATTRIBUTES {
+        Length: size_of::<OBJECT_ATTRIBUTES>() as u32,
+        RootDirectory: parent,
+        ObjectName: &object_name,
+        Attributes: OBJ_CASE_INSENSITIVE,
+        ..Default::default()
+    };
+    let flags = FILE_SYNCHRONOUS_IO_NONALERT
+        | if no_follow {
+            FILE_OPEN_REPARSE_POINT
+        } else {
+            0
+        };
+    let mut handle = core::ptr::null_mut();
+    let mut status = IO_STATUS_BLOCK::default();
+    // SAFETY: the caller holds the parent fd open and the input/output records live through NtOpenFile.
+    let result = unsafe {
+        NtOpenFile(
+            &mut handle,
+            access | SYNCHRONIZE,
+            &attributes,
+            &mut status,
+            FILE_SHARING,
+            flags,
+        )
+    };
+    if result < 0 {
+        // SAFETY: RtlNtStatusToDosError accepts the status returned above.
+        let os_error = unsafe { RtlNtStatusToDosError(result) } as i32;
+        return Err(error_code(io::Error::from_raw_os_error(os_error)));
+    }
+    // SAFETY: a successful NtOpenFile returns a handle owned by the caller.
+    Ok(unsafe { File::from_raw_handle(handle) })
+}
+
+fn follow_flag(flags: c_int) -> Result<bool, c_int> {
+    if flags & !AT_SYMLINK_NOFOLLOW == 0 {
+        Ok(flags & AT_SYMLINK_NOFOLLOW != 0)
+    } else {
+        Err(EINVAL)
+    }
+}
+
+#[unsafe(export_name = "femacs_windows_fstatat")]
+unsafe extern "C" fn fstatat(
+    dir: c_int,
+    raw: *const c_char,
+    output: *mut stat,
+    flags: c_int,
+) -> c_int {
+    if output.is_null() {
+        return fail(EFAULT, -1);
+    }
+    let read = || {
+        let no_follow = follow_flag(flags)?;
+        // SAFETY: raw is the caller's terminated name and dir is kept open.
+        let name = unsafe { path(raw) }?;
+        let file = unsafe { open_metadata_at(dir, name, FILE_READ_ATTRIBUTES, no_follow) }?;
+        // SAFETY: the local File owns the handle.
+        unsafe { stat_handle(file.as_raw_handle(), Some(name), no_follow) }
+    };
+    match read() {
+        Ok(data) => {
+            // SAFETY: output is the writable stat record supplied by the caller.
+            unsafe {
+                output.write(data);
+            }
+            0
+        }
+        Err(code) => fail(code, -1),
+    }
+}
+
+unsafe fn reopen_metadata(fd: c_int) -> Result<File, c_int> {
+    let handle = fd_handle(fd)?;
+    // SAFETY: fd remains live and ReOpenFile gives us a distinct owned handle.
+    let replacement = unsafe {
+        ReOpenFile(
+            handle,
+            FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES,
+            FILE_SHARING,
+            FILE_FLAG_BACKUP_SEMANTICS,
+        )
+    };
+    if replacement == INVALID_HANDLE_VALUE {
+        return Err(error_code(io::Error::last_os_error()));
+    }
+    // SAFETY: ownership of the replacement handle passes to File.
+    Ok(unsafe { File::from_raw_handle(replacement) })
+}
+
+fn set_mode(file: &File, mode: mode_t) -> Result<(), c_int> {
+    const MUTABLE: u32 = FILE_ATTRIBUTE_ARCHIVE
+        | FILE_ATTRIBUTE_HIDDEN
+        | FILE_ATTRIBUTE_NOT_CONTENT_INDEXED
+        | FILE_ATTRIBUTE_OFFLINE
+        | FILE_ATTRIBUTE_READONLY
+        | FILE_ATTRIBUTE_SYSTEM
+        | FILE_ATTRIBUTE_TEMPORARY;
+    // SAFETY: FileBasicInfo reads the matching FILE_BASIC_INFO for a live file.
+    let mut attributes =
+        unsafe { file_info::<FILE_BASIC_INFO>(file.as_raw_handle(), FileBasicInfo) }
+            .map_err(error_code)?
+            .FileAttributes
+            & (MUTABLE & !FILE_ATTRIBUTE_READONLY);
+    if mode & 0o222 == 0 {
+        attributes |= FILE_ATTRIBUTE_READONLY;
+    }
+    // Leaving the time fields zero requests that the timestamps be retained.
+    let info = FILE_BASIC_INFO {
+        FileAttributes: if attributes == 0 {
+            FILE_ATTRIBUTE_NORMAL
+        } else {
+            attributes
+        },
+        ..Default::default()
+    };
+    // SAFETY: info has the layout expected for FileBasicInfo.
+    if unsafe {
+        SetFileInformationByHandle(
+            file.as_raw_handle(),
+            FileBasicInfo,
+            (&raw const info).cast(),
+            size_of::<FILE_BASIC_INFO>() as u32,
+        )
+    } == 0
+    {
+        Err(error_code(io::Error::last_os_error()))
+    } else {
+        Ok(())
+    }
+}
+
+fn errno_status(result: Result<(), c_int>) -> c_int {
+    match result {
+        Ok(()) => 0,
+        Err(code) => fail(code, -1),
+    }
+}
+
+#[unsafe(export_name = "femacs_windows_fchmod")]
+unsafe extern "C" fn fchmod(fd: c_int, mode: mode_t) -> c_int {
+    // SAFETY: caller keeps fd open.
+    errno_status(unsafe { reopen_metadata(fd) }.and_then(|file| set_mode(&file, mode)))
+}
+
+#[unsafe(export_name = "femacs_windows_fchmodat")]
+unsafe extern "C" fn fchmodat(dir: c_int, raw: *const c_char, mode: mode_t, flags: c_int) -> c_int {
+    let change = || {
+        let no_follow = follow_flag(flags)?;
+        // SAFETY: raw is the caller's terminated name and dir is kept open.
+        let name = unsafe { path(raw) }?;
+        let file = unsafe {
+            open_metadata_at(
+                dir,
+                name,
+                FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES,
+                no_follow,
+            )
+        }?;
+        set_mode(&file, mode)
+    };
+    errno_status(change())
+}
+
+#[unsafe(export_name = "femacs_windows_faccessat")]
+pub(super) unsafe extern "C" fn faccessat(
+    dir: c_int,
+    raw: *const c_char,
+    mode: c_int,
+    flags: c_int,
+) -> c_int {
+    let check = || {
+        let no_follow = follow_flag(flags & !AT_EACCESS)?;
+        if mode & !(R_OK | W_OK | X_OK) != 0 {
+            return Err(EINVAL);
+        }
+        // SAFETY: the caller supplies a terminated name and keeps dir open.
+        let name = unsafe { path(raw) }?;
+        let file = unsafe { open_metadata_at(dir, name, FILE_READ_ATTRIBUTES, no_follow) }?;
+        // SAFETY: the file owns the live handle and FileBasicInfo matches FILE_BASIC_INFO.
+        let attributes =
+            unsafe { file_info::<FILE_BASIC_INFO>(file.as_raw_handle(), FileBasicInfo) }
+                .map_err(error_code)?
+                .FileAttributes;
+        let is_directory = attributes & FILE_ATTRIBUTE_DIRECTORY != 0;
+        if (mode & X_OK != 0 && !is_directory && !super::windows_paths::is_executable(name))
+            || (mode & W_OK != 0 && !is_directory && attributes & FILE_ATTRIBUTE_READONLY != 0)
+        {
+            return Err(EACCES);
+        }
+        let mut requested = 0;
+        if mode & R_OK != 0 {
+            requested |= FILE_READ_DATA;
+        }
+        if mode & W_OK != 0 {
+            requested |= if is_directory {
+                FILE_ADD_FILE | FILE_ADD_SUBDIRECTORY
+            } else {
+                FILE_WRITE_DATA
+            };
+        }
+        if mode & X_OK != 0 {
+            requested |= FILE_EXECUTE;
+        }
+        if requested != 0 {
+            // SAFETY: file owns the original handle. ReOpenFile checks permissions
+            // on that same object and creates a new handle on success.
+            let probe = unsafe {
+                ReOpenFile(
+                    file.as_raw_handle(),
+                    requested,
+                    FILE_SHARING,
+                    FILE_FLAG_BACKUP_SEMANTICS,
+                )
+            };
+            if probe == INVALID_HANDLE_VALUE {
+                return Err(error_code(io::Error::last_os_error()));
+            }
+            // SAFETY: ReOpenFile transferred ownership of the new handle.
+            drop(unsafe { File::from_raw_handle(probe) });
+        }
+        Ok(())
+    };
+    errno_status(check())
+}
+
+#[unsafe(export_name = "femacs_windows_umask")]
+unsafe extern "C" fn umask(mask: mode_t) -> mode_t {
+    CREATE_MASK.swap(mask & 0o777, Ordering::Relaxed)
+}
+
+fn timestamp(time: timespec, now: SystemTime) -> Result<Option<SystemTime>, c_int> {
+    match time.tv_nsec {
+        UTIME_OMIT => Ok(None),
+        UTIME_NOW => Ok(Some(now)),
+        nanos @ 0..=999_999_999 => {
+            let seconds = Duration::from_secs(time.tv_sec.unsigned_abs());
+            let start = if time.tv_sec < 0 {
+                SystemTime::UNIX_EPOCH.checked_sub(seconds)
+            } else {
+                SystemTime::UNIX_EPOCH.checked_add(seconds)
+            };
+            start
+                .and_then(|start| start.checked_add(Duration::from_nanos(nanos as u64)))
+                .map(Some)
+                .ok_or(EOVERFLOW)
+        }
+        _ => Err(EINVAL),
+    }
+}
+
+unsafe fn file_times(times: *const timespec) -> Result<Option<FileTimes>, c_int> {
+    let now = SystemTime::now();
+    let (access, modified) = if times.is_null() {
+        (Some(now), Some(now))
+    } else {
+        // SAFETY: the ABI requires two readable records for a non-null times pointer.
+        unsafe { (timestamp(*times, now)?, timestamp(*times.add(1), now)?) }
+    };
+    if access.is_none() && modified.is_none() {
+        return Ok(None);
+    }
+    let mut native = FileTimes::new();
+    if let Some(access) = access {
+        native = native.set_accessed(access);
+    }
+    if let Some(modified) = modified {
+        native = native.set_modified(modified);
+    }
+    Ok(Some(native))
+}
+
+#[unsafe(export_name = "femacs_windows_futimens")]
+unsafe extern "C" fn futimens(fd: c_int, times: *const timespec) -> c_int {
+    let change = || {
+        // SAFETY: times is null or a readable pair, and fd remains open.
+        if let Some(times) = unsafe { file_times(times) }? {
+            let file = unsafe { reopen_metadata(fd) }?;
+            file.set_times(times).map_err(error_code)?;
+        }
+        Ok(())
+    };
+    errno_status(change())
+}
+
+#[unsafe(export_name = "femacs_windows_utimensat")]
+unsafe extern "C" fn utimensat(
+    dir: c_int,
+    raw: *const c_char,
+    times: *const timespec,
+    flags: c_int,
+) -> c_int {
+    let change = || {
+        let no_follow = follow_flag(flags)?;
+        // SAFETY: raw is the caller's terminated name, times is null or a readable pair,
+        // and dir is kept open.
+        let name = unsafe { path(raw) }?;
+        if let Some(times) = unsafe { file_times(times) }? {
+            let file = unsafe { open_metadata_at(dir, name, FILE_WRITE_ATTRIBUTES, no_follow) }?;
+            file.set_times(times).map_err(error_code)?;
+        }
+        Ok(())
+    };
+    errno_status(change())
 }

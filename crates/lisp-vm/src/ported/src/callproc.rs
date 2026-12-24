@@ -157,6 +157,7 @@ unsafe extern "C" {
   fn strcat (dest: *mut c_char, src: *const c_char) -> *mut c_char;
   /// C: char *strsignal (int)   -- <string.h>; HAVE_STRSIGNAL is 1 on this target, so
   /// syssignal.h's `#define strsignal(sig) safe_strsignal (sig)` is dead text.
+  #[cfg_attr (windows, link_name = "sigdescr_np")]
   fn strsignal (sig: c_int) -> *mut c_char;
   /// C: int setpgid (pid_t, pid_t)   -- <unistd.h>
   fn setpgid (pid: pid_t, pgid: pid_t) -> c_int;

@@ -125,6 +125,7 @@ unsafe extern "C" {
      `token-aliases.tsv` row already covers for the text gate.  */
   pub fn mempcpy (dest: *mut c_void, src: *const c_void, n: usize) -> *mut c_void;
   /* char *strdup (const char *s);  */
+  #[cfg_attr (windows, link_name = "_strdup")]
   pub fn strdup (s: *const c_char) -> *mut c_char;
   /* long pathconf (const char *path, int name);  */
   pub fn pathconf (path: *const c_char, name: c_int) -> c_long;

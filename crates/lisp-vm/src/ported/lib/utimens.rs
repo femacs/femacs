@@ -229,6 +229,20 @@ unsafe extern "C" fn update_timespec (statbuf: *const stat, ts: *mut *mut timesp
    If TIMESPEC is null, set the timestamps to the current time.
    Return 0 on success, -1 (setting errno) on failure.  */
 
+#[cfg (windows)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fdutimens (fd: c_int, file: *const c_char,
+                                    times: *const timespec) -> c_int {
+  // SAFETY: this ABI supplies either a live descriptor or a terminated path,
+  // and a null pointer or two valid timespecs.
+  unsafe {
+    if fd >= 0 { futimens (fd, times) }
+    else if !file.is_null () { utimensat (AT_FDCWD, file, times, 0) }
+    else { *errno () = EBADF; -1 }
+  }
+}
+
+#[cfg (not (windows))]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fdutimens (fd: c_int, file: *const c_char,
                                     timespec: *const timespec) -> c_int
@@ -419,6 +433,14 @@ pub unsafe extern "C" fn utimens (file: *const c_char, timespec: *const timespec
    symlinks.  Fail with ENOSYS if the platform does not support
    changing symlink timestamps, but FILE was a symlink.  */
 /* C 558-690; `HAVE_LUTIMENS` is undefined, so the live arm is the `#else` (C 575-689).  */
+#[cfg (windows)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lutimens (file: *const c_char, times: *const timespec) -> c_int {
+  // SAFETY: file is a terminated path and times is null or a readable pair.
+  unsafe { utimensat (AT_FDCWD, file, times, AT_SYMLINK_NOFOLLOW) }
+}
+
+#[cfg (not (windows))]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lutimens (file: *const c_char, timespec: *const timespec) -> c_int
 {

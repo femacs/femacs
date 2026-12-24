@@ -18,6 +18,8 @@ pub mod signal_names;
 pub mod strcase;
 pub mod timespec;
 #[cfg(windows)]
+pub(crate) mod windows_accounts;
+#[cfg(windows)]
 mod windows_directory;
 #[cfg(windows)]
 mod windows_files;

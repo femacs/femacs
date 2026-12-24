@@ -33,8 +33,8 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_INFO_BY_HANDLE_CLASS, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ,
     FILE_SHARE_WRITE, FILE_STANDARD_INFO, FILE_TYPE_CHAR, FILE_TYPE_DISK, FILE_TYPE_PIPE,
     FILE_WRITE_ATTRIBUTES, FILE_WRITE_DATA, FileAttributeTagInfo, FileBasicInfo, FileStandardInfo,
-    GetFileInformationByHandle, GetFileInformationByHandleEx, GetFileType, ReOpenFile, SYNCHRONIZE,
-    SetFileInformationByHandle,
+    GetFileInformationByHandle, GetFileInformationByHandleEx, GetFileType, READ_CONTROL,
+    ReOpenFile, SYNCHRONIZE, SetFileInformationByHandle,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY, FILE_EXECUTE, FILE_READ_DATA,
@@ -272,53 +272,21 @@ unsafe fn stat_handle(
         }
         _ => return Err(error_code(io::Error::last_os_error())),
     }
-    // Windows owner and group SIDs have no POSIX numeric representation.
+    // SAFETY: the caller keeps the handle live through the security query.
+    (result.st_uid, result.st_gid) = unsafe { super::windows_accounts::file_owner(handle) };
     Ok(result)
-}
-
-unsafe fn stat_path(raw: *const c_char, output: *mut stat, no_follow: bool) -> c_int {
-    if output.is_null() {
-        return fail(EFAULT, -1);
-    }
-    // SAFETY: raw comes from the runtime's NUL-terminated filename ABI.
-    let filename = match unsafe { path(raw) } {
-        Ok(filename) => filename,
-        Err(code) => return fail(code, -1),
-    };
-    let mut flags = FILE_FLAG_BACKUP_SEMANTICS;
-    if no_follow {
-        flags |= FILE_FLAG_OPEN_REPARSE_POINT;
-    }
-    let file = match OpenOptions::new()
-        .access_mode(FILE_READ_ATTRIBUTES)
-        .custom_flags(flags)
-        .open(filename)
-    {
-        Ok(file) => file,
-        Err(error) => return fail(error_code(error), -1),
-    };
-    // SAFETY: file keeps its handle live and output points to the caller's writable record.
-    match unsafe { stat_handle(file.as_raw_handle(), Some(filename), no_follow) } {
-        Ok(data) => {
-            unsafe {
-                output.write(data);
-            }
-            0
-        }
-        Err(code) => fail(code, -1),
-    }
 }
 
 #[unsafe(export_name = "femacs_windows_stat")]
 unsafe extern "C" fn stat_filename(raw: *const c_char, output: *mut stat) -> c_int {
     // SAFETY: caller supplies a NUL-terminated path and writable stat record.
-    unsafe { stat_path(raw, output, false) }
+    unsafe { fstatat(AT_FDCWD, raw, output, 0) }
 }
 
 #[unsafe(export_name = "femacs_windows_lstat")]
 unsafe extern "C" fn lstat(raw: *const c_char, output: *mut stat) -> c_int {
     // SAFETY: caller supplies a NUL-terminated path and writable stat record.
-    unsafe { stat_path(raw, output, true) }
+    unsafe { fstatat(AT_FDCWD, raw, output, AT_SYMLINK_NOFOLLOW) }
 }
 
 #[unsafe(export_name = "femacs_windows_fstat")]
@@ -342,7 +310,7 @@ unsafe extern "C" fn fstat(fd: c_int, output: *mut stat) -> c_int {
     }
 }
 
-unsafe fn open_metadata_at(
+pub(super) unsafe fn open_metadata_at(
     dir: c_int,
     name: &Path,
     access: u32,
@@ -425,6 +393,37 @@ fn follow_flag(flags: c_int) -> Result<bool, c_int> {
     }
 }
 
+#[unsafe(export_name = "femacs_windows_pathconf")]
+unsafe extern "C" fn pathconf(raw: *const c_char, item: c_int) -> core::ffi::c_long {
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_CASE_SENSITIVE_INFO, FileCaseSensitiveInfo,
+    };
+    const FILE_CS_FLAG_CASE_SENSITIVE_DIR: u32 = 1;
+    if item != crate::fileio::_PC_CASE_SENSITIVE {
+        return fail(EINVAL, -1);
+    }
+    let query = || {
+        // SAFETY: raw is the caller's NUL-terminated filename.
+        let name = unsafe { path(raw) }?;
+        let directory = if name.is_dir() {
+            name
+        } else {
+            name.parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or(Path::new("."))
+        };
+        // SAFETY: AT_FDCWD resolves relative to the caller's current directory.
+        let file = unsafe { open_metadata_at(AT_FDCWD, directory, FILE_READ_ATTRIBUTES, false) }?;
+        // SAFETY: FileCaseSensitiveInfo returns FILE_CASE_SENSITIVE_INFO for this live handle.
+        let info = unsafe {
+            file_info::<FILE_CASE_SENSITIVE_INFO>(file.as_raw_handle(), FileCaseSensitiveInfo)
+        }
+        .map_err(error_code)?;
+        Ok(i32::from(info.Flags & FILE_CS_FLAG_CASE_SENSITIVE_DIR != 0))
+    };
+    query().unwrap_or_else(|code| fail(code, -1))
+}
+
 #[unsafe(export_name = "femacs_windows_fstatat")]
 unsafe extern "C" fn fstatat(
     dir: c_int,
@@ -439,7 +438,14 @@ unsafe extern "C" fn fstatat(
         let no_follow = follow_flag(flags)?;
         // SAFETY: raw is the caller's terminated name and dir is kept open.
         let name = unsafe { path(raw) }?;
-        let file = unsafe { open_metadata_at(dir, name, FILE_READ_ATTRIBUTES, no_follow) }?;
+        // A directory can permit metadata queries without allowing reads of its ACL.
+        // SAFETY: dir stays live and the borrowed filename remains valid for both attempts.
+        let file = match unsafe {
+            open_metadata_at(dir, name, FILE_READ_ATTRIBUTES | READ_CONTROL, no_follow)
+        } {
+            Err(EACCES) => unsafe { open_metadata_at(dir, name, FILE_READ_ATTRIBUTES, no_follow) }?,
+            other => other?,
+        };
         // SAFETY: the local File owns the handle.
         unsafe { stat_handle(file.as_raw_handle(), Some(name), no_follow) }
     };

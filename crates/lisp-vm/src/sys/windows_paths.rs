@@ -1,9 +1,8 @@
 //! Windows path operations for the VM's UTF-8 C ABI.
 
 use crate::sys_common::{
-    AT_FDCWD, EACCES, EEXIST, EFAULT, EILSEQ, EINVAL, EIO, ENAMETOOLONG, ENOENT, ENOMEM,
-    ENOSPC, ENOTDIR, ENOTEMPTY, EROFS, ERANGE, EXDEV, PATH_MAX, errno, malloc,
-    mode_t, ssize_t,
+    AT_FDCWD, EACCES, EEXIST, EFAULT, EILSEQ, EINVAL, EIO, ENAMETOOLONG, ENOENT, ENOMEM, ENOSPC,
+    ENOTDIR, ENOTEMPTY, ERANGE, EROFS, EXDEV, PATH_MAX, errno, malloc, mode_t, ssize_t,
 };
 use std::ffi::{CStr, c_char, c_int};
 use std::fs;
@@ -38,7 +37,9 @@ pub(super) fn error_code(error: io::Error) -> c_int {
 
 pub(super) fn fail<T>(code: c_int, value: T) -> T {
     // SAFETY: errno returns this thread's live UCRT error slot.
-    unsafe { *errno() = code; }
+    unsafe {
+        *errno() = code;
+    }
     value
 }
 
@@ -54,7 +55,9 @@ pub(super) unsafe fn path<'a>(raw: *const c_char) -> Result<&'a Path, c_int> {
         return Err(EFAULT);
     }
     // SAFETY: the caller provides a live, NUL-terminated filename.
-    let text = unsafe { CStr::from_ptr(raw) }.to_str().map_err(|_| EILSEQ)?;
+    let text = unsafe { CStr::from_ptr(raw) }
+        .to_str()
+        .map_err(|_| EILSEQ)?;
     if text.is_empty() {
         return Err(ENOENT);
     }
@@ -86,7 +89,9 @@ pub(crate) fn expand_filename(name: &str, base: &str) -> Result<String, c_int> {
     } else {
         Path::new(base).join(name)
     };
-    std::path::absolute(combined).map_err(error_code).and_then(|path| vm_filename(&path))
+    std::path::absolute(combined)
+        .map_err(error_code)
+        .and_then(|path| vm_filename(&path))
 }
 
 unsafe fn write_filename(name: &str, buffer: *mut c_char, capacity: usize) -> *mut c_char {
@@ -118,9 +123,13 @@ unsafe extern "C" fn access(raw: *const c_char, mode: c_int) -> c_int {
 }
 
 pub(super) fn is_executable(path: &Path) -> bool {
-    path.extension().and_then(|suffix| suffix.to_str()).is_some_and(|suffix| {
-        ["exe", "com", "bat", "cmd"].iter().any(|ext| suffix.eq_ignore_ascii_case(ext))
-    })
+    path.extension()
+        .and_then(|suffix| suffix.to_str())
+        .is_some_and(|suffix| {
+            ["exe", "com", "bat", "cmd"]
+                .iter()
+                .any(|ext| suffix.eq_ignore_ascii_case(ext))
+        })
 }
 
 #[unsafe(export_name = "femacs_windows_chdir")]
@@ -136,7 +145,9 @@ unsafe extern "C" fn chdir(raw: *const c_char) -> c_int {
 
 #[unsafe(export_name = "femacs_windows_fchdir")]
 unsafe extern "C" fn fchdir(fd: c_int) -> c_int {
-    use windows_sys::Win32::Storage::FileSystem::{FILE_NAME_NORMALIZED, GetFinalPathNameByHandleW};
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_NAME_NORMALIZED, GetFinalPathNameByHandleW,
+    };
     let handle = match super::windows_files::fd_handle(fd) {
         Ok(handle) => handle,
         Err(code) => return fail(code, -1),
@@ -145,7 +156,12 @@ unsafe extern "C" fn fchdir(fd: c_int) -> c_int {
     loop {
         // SAFETY: caller keeps fd open and buffer supplies the advertised capacity.
         let size = unsafe {
-            GetFinalPathNameByHandleW(handle, buffer.as_mut_ptr(), buffer.len() as u32, FILE_NAME_NORMALIZED)
+            GetFinalPathNameByHandleW(
+                handle,
+                buffer.as_mut_ptr(),
+                buffer.len() as u32,
+                FILE_NAME_NORMALIZED,
+            )
         } as usize;
         if size == 0 {
             return fail(error_code(io::Error::last_os_error()), -1);
@@ -181,11 +197,18 @@ unsafe extern "C" fn getcwd(buffer: *mut c_char, capacity: usize) -> *mut c_char
     if !buffer.is_null() && capacity == 0 {
         return fail(EINVAL, ptr::null_mut());
     }
-    let path = match std::env::current_dir().map_err(error_code).and_then(|path| vm_filename(&path)) {
+    let path = match std::env::current_dir()
+        .map_err(error_code)
+        .and_then(|path| vm_filename(&path))
+    {
         Ok(path) => path,
         Err(code) => return fail(code, ptr::null_mut()),
     };
-    let capacity = if buffer.is_null() && capacity == 0 { usize::MAX } else { capacity };
+    let capacity = if buffer.is_null() && capacity == 0 {
+        usize::MAX
+    } else {
+        capacity
+    };
     // SAFETY: the caller provides capacity writable bytes or requests a C allocation.
     unsafe { write_filename(&path, buffer, capacity) }
 }
@@ -200,7 +223,11 @@ unsafe extern "C" fn realpath(raw: *const c_char, output: *mut c_char) -> *mut c
         Ok(name) => name,
         Err(code) => return fail(code, ptr::null_mut()),
     };
-    let capacity = if output.is_null() { usize::MAX } else { PATH_MAX as usize };
+    let capacity = if output.is_null() {
+        usize::MAX
+    } else {
+        PATH_MAX as usize
+    };
     if name.len() >= capacity {
         return fail(ENAMETOOLONG, ptr::null_mut());
     }
@@ -260,15 +287,111 @@ unsafe extern "C" fn symlink(target: *const c_char, link: *const c_char) -> c_in
         (Err(code), _) | (_, Err(code)) => return fail(code, -1),
     };
     let destination: PathBuf = link.parent().unwrap_or(Path::new("")).join(target);
-    if destination.is_dir() || target.to_str().is_some_and(|name| name.ends_with(['/', '\\'])) {
+    if destination.is_dir()
+        || target
+            .to_str()
+            .is_some_and(|name| name.ends_with(['/', '\\']))
+    {
         status(symlink_dir(target, link))
     } else {
         status(symlink_file(target, link))
     }
 }
 
+fn reparse_target(data: &[u8]) -> Result<String, c_int> {
+    use windows_sys::Win32::System::SystemServices::{
+        IO_REPARSE_TAG_MOUNT_POINT, IO_REPARSE_TAG_SYMLINK,
+    };
+
+    // The 8-byte reparse header is followed by offsets in bytes from PathBuffer.
+    // A symbolic link has an additional flags field before that buffer.
+    if data.len() < 16 {
+        return Err(EIO);
+    }
+    let tag = u32::from_le_bytes([data[0], data[1], data[2], data[3]]);
+    let word = |i| u16::from_le_bytes([data[i], data[i + 1]]) as usize;
+    let payload = match tag {
+        IO_REPARSE_TAG_SYMLINK => 20,
+        IO_REPARSE_TAG_MOUNT_POINT => 16,
+        _ => return Err(EINVAL),
+    };
+    let data_end = 8 + word(4);
+    let begin = payload + word(8);
+    let end = begin + word(10);
+    if data_end > data.len() || end > data_end || !begin.is_multiple_of(2) || !end.is_multiple_of(2)
+    {
+        return Err(EIO);
+    }
+    let target: Vec<u16> = data[begin..end]
+        .chunks_exact(2)
+        .map(|item| u16::from_le_bytes([item[0], item[1]]))
+        .collect();
+    let target = String::from_utf16(&target)
+        .map_err(|_| EILSEQ)?
+        .replace('\\', "/");
+    if let Some(share) = target.strip_prefix("/??/UNC/") {
+        return Ok(format!("//{share}"));
+    }
+    if let Some(name) = target.strip_prefix("/??/") {
+        return if name.as_bytes().get(1) == Some(&b':') {
+            Ok(name.to_owned())
+        } else {
+            Ok(format!("//?/{name}"))
+        };
+    }
+    Ok(target)
+}
+
+unsafe fn target_at(fd: c_int, name: &Path) -> Result<String, c_int> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::ERROR_NOT_A_REPARSE_POINT;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_READ_ATTRIBUTES, MAXIMUM_REPARSE_DATA_BUFFER_SIZE,
+    };
+    use windows_sys::Win32::System::IO::DeviceIoControl;
+    use windows_sys::Win32::System::Ioctl::FSCTL_GET_REPARSE_POINT;
+    // SAFETY: the caller keeps fd open. Opening the reparse point also works for dangling links.
+    let file =
+        unsafe { super::windows_files::open_metadata_at(fd, name, FILE_READ_ATTRIBUTES, true) }?;
+    let mut buffer = vec![0u8; MAXIMUM_REPARSE_DATA_BUFFER_SIZE as usize];
+    let mut bytes = 0;
+    // SAFETY: file owns the live handle and the output buffer is the advertised size.
+    if unsafe {
+        DeviceIoControl(
+            file.as_raw_handle(),
+            FSCTL_GET_REPARSE_POINT,
+            ptr::null(),
+            0,
+            buffer.as_mut_ptr().cast(),
+            buffer.len() as u32,
+            &mut bytes,
+            ptr::null_mut(),
+        )
+    } == 0
+    {
+        let error = io::Error::last_os_error();
+        return if error.raw_os_error() == Some(ERROR_NOT_A_REPARSE_POINT as i32) {
+            Err(EINVAL)
+        } else {
+            Err(error_code(error))
+        };
+    }
+    reparse_target(&buffer[..bytes as usize])
+}
+
 #[unsafe(export_name = "femacs_windows_readlink")]
 unsafe extern "C" fn readlink(raw: *const c_char, buffer: *mut c_char, count: usize) -> ssize_t {
+    // SAFETY: the caller provides a terminated filename and count writable bytes.
+    unsafe { readlinkat(AT_FDCWD, raw, buffer, count) }
+}
+
+#[unsafe(export_name = "femacs_windows_readlinkat")]
+unsafe extern "C" fn readlinkat(
+    fd: c_int,
+    raw: *const c_char,
+    buffer: *mut c_char,
+    count: usize,
+) -> ssize_t {
     if count == 0 {
         return fail(EINVAL, -1);
     }
@@ -276,15 +399,15 @@ unsafe extern "C" fn readlink(raw: *const c_char, buffer: *mut c_char, count: us
         return fail(EFAULT, -1);
     }
     // SAFETY: raw comes from the runtime's NUL-terminated filename ABI.
-    let target = unsafe { path(raw) }
-        .and_then(|path| fs::read_link(path).map_err(error_code))
-        .and_then(|path| vm_filename(&path));
+    let target = unsafe { path(raw) }.and_then(|path| unsafe { target_at(fd, path) });
     let target = match target {
         Ok(target) => target,
         Err(code) => return fail(code, -1),
     };
     let count = count.min(target.len()).min(ssize_t::MAX as usize);
     // SAFETY: the caller provides count writable bytes; readlink leaves the result unterminated.
-    unsafe { ptr::copy_nonoverlapping(target.as_ptr(), buffer.cast::<u8>(), count); }
+    unsafe {
+        ptr::copy_nonoverlapping(target.as_ptr(), buffer.cast::<u8>(), count);
+    }
     count as ssize_t
 }

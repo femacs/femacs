@@ -22,5 +22,6 @@ const _: () = core::assert! (std::mem::offset_of! (group, gr_mem) == 24);
 
 unsafe extern "C" {
   /// C: <grp.h>: `struct group *getgrgid (gid_t);`
+  #[cfg_attr(windows, link_name = "femacs_windows_getgrgid")]
   pub fn getgrgid (gid: gid_t) -> *mut group;
 }

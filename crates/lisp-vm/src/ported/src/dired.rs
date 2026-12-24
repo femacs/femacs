@@ -1113,7 +1113,11 @@ DEFUN! ("system-users", Fsystem_users, Ssystem_users, 0, 0, 0,
   let mut users: Lisp_Object = Qnil ();
   /* C 1153-1166: `#if defined HAVE_GETPWENT && defined HAVE_ENDPWENT` - live for the frozen
      target, undefined for the Android one (bionic has no `getpwent`).  */
-  #[cfg (all (not (feature = "not_have_getpwent"), not (feature = "not_have_endpwent")))]
+  #[cfg (windows)]
+  for user in crate::sys::windows_accounts::user_names () {
+    users = Fcons (make_specified_string_bytes (user.as_bytes (), -1, true), users);
+  }
+  #[cfg (all (not (windows), not (feature = "not_have_getpwent"), not (feature = "not_have_endpwent")))]
   {
     let mut pw: *mut passwd;
 
@@ -1135,7 +1139,11 @@ DEFUN! ("system-groups", Fsystem_groups, Ssystem_groups, 0, 0, 0,
        {
   let mut groups: Lisp_Object = Qnil ();
   /* C 1173-1184: `#if defined HAVE_GETGRENT && defined HAVE_ENDGRENT` - same split.  */
-  #[cfg (all (not (feature = "not_have_getgrent"), not (feature = "not_have_endgrent")))]
+  #[cfg (windows)]
+  for group in crate::sys::windows_accounts::group_names () {
+    groups = Fcons (make_specified_string_bytes (group.as_bytes (), -1, true), groups);
+  }
+  #[cfg (all (not (windows), not (feature = "not_have_getgrent"), not (feature = "not_have_endgrent")))]
   {
     let mut gr: *mut group;
 

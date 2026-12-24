@@ -69,8 +69,10 @@ const _: () = core::assert! (std::mem::offset_of! (passwd, pw_shell) == 40);
 
 unsafe extern "C" {
   /// C: <pwd.h>: `struct passwd *getpwuid (uid_t);`
+  #[cfg_attr(windows, link_name = "femacs_windows_getpwuid")]
   pub fn getpwuid (uid: uid_t) -> *mut passwd;
   /// C: <pwd.h>: `struct passwd *getpwnam (const char *);`
+  #[cfg_attr(windows, link_name = "femacs_windows_getpwnam")]
   pub fn getpwnam (name: *const c_char) -> *mut passwd;
   /// C: <pwd.h>: `struct passwd *getpwent (void);`  (`src/dired.c`'s `list-system-processes`.)
   pub fn getpwent () -> *mut passwd;

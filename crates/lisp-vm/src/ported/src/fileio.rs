@@ -1859,9 +1859,18 @@ DEFUN! ("copy-file", Fcopy_file, Scopy_file, 2, 6,
 	   Adjust the mode mask to eliminate setuid or setgid bits
 	   or group permissions bits that are inappropriate if the
 	   owner or group are wrong.  */
-	if fchown (ofd, st.st_uid, st.st_gid) != 0
+        let copy_ids = |owner: bool| {
+          #[cfg (windows)]
+          {
+            // SAFETY: copy-file keeps both descriptors open during metadata transfer.
+            crate::sys::windows_accounts::copy_file_ownership (emacs_fd_to_int! (ifd), ofd, owner)
+          }
+          #[cfg (not (windows))]
+          { fchown (ofd, if owner { st.st_uid } else { !0u32 }, st.st_gid) == 0 }
+        };
+        if !copy_ids (true)
 	  {
-	    if fchown (ofd, !0u32, st.st_gid) == 0
+	    if copy_ids (false)
 	      { preserved_permissions &= !0o4000; }
 	    else
 	      {
@@ -2099,6 +2108,7 @@ unsafe extern "C" {
   pub fn copy_file_range (infd: c_int, off_in: *mut off_t, outfd: c_int, off_out: *mut off_t,
 			  len: usize, flags: c_uint) -> ssize_t;
   /// C: `<unistd.h>`: `long pathconf (const char *, int);`
+  #[cfg_attr (windows, link_name = "femacs_windows_pathconf")]
   pub fn pathconf (path: *const c_char, name: c_int) -> c_long;
 }
 

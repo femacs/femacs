@@ -50,6 +50,7 @@ unsafe extern "C" {
   #[cfg_attr(windows, link_name = "femacs_windows_symlink")]
   pub fn symlink (contents: *const c_char, name: *const c_char) -> c_int;
   #[cfg (not (feature = "windowsnt"))]
+  #[cfg_attr(windows, link_name = "femacs_windows_readlinkat")]
   pub fn readlinkat (fd: c_int, file: *const c_char, buf: *mut c_char, bufsize: usize)
     -> ssize_t;
   #[cfg_attr(windows, link_name = "femacs_windows_unlink")]
@@ -104,11 +105,15 @@ unsafe extern "C" {
   pub fn getpid () -> pid_t;
   #[cfg (not (feature = "windowsnt"))]
   pub fn getppid () -> pid_t;
+  #[cfg_attr(windows, link_name = "femacs_windows_getuid")]
   pub fn getuid () -> uid_t;
+  #[cfg_attr(windows, link_name = "femacs_windows_geteuid")]
   pub fn geteuid () -> uid_t;
   #[cfg (not (feature = "windowsnt"))]
+  #[cfg_attr(windows, link_name = "femacs_windows_getgid")]
   pub fn getgid () -> gid_t;
   #[cfg (not (feature = "windowsnt"))]
+  #[cfg_attr(windows, link_name = "femacs_windows_getegid")]
   pub fn getegid () -> gid_t;
   pub fn chown (file: *const c_char, owner: uid_t, group: gid_t) -> c_int;
   #[cfg (not (feature = "windowsnt"))]

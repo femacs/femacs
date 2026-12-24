@@ -27922,3 +27922,11 @@ CLN269 retired the superseded single-product candidate and two rule-check output
 ## 2026-12-24: Windows x64 runtime verification workflow
 
 Added the manual `Verify Windows` workflow for the public repository's standard Windows runner. In [the first run](https://github.com/femacs/femacs/actions/runs/51496079814), standalone `elisp` reached MSVC linking and failed with 160 unresolved externals (`LNK1120`), including `vfork`, `waitpid`, and `mmap` in `lisp-vm`. Runtime checks for JIT modes, NoGil, Unicode filenames, and Windows child process supervision depend on a successful link. The launcher check runs independently before the `elisp` build.
+
+## 2026-12-24: Windows x64 standalone elisp runtime
+
+The standalone CLI uses Win32 file handles, directory enumeration, mapped dumps and native process jobs. The VM translates its existing descriptor and signal records at the platform boundary. The unresolved MSVC symbol count fell from 160 to [7](https://github.com/femacs/femacs/actions/runs/51515378528), then [the native build linked and warmed the cache](https://github.com/femacs/femacs/actions/runs/51516605967). The first script exposed a directory open flag collision. The next run reached standard filename conversion and exposed a missing standalone Windows Lisp dependency.
+
+[The standard Windows Server 2025 runner](https://github.com/femacs/femacs/actions/runs/51519561359) passed the launcher test, the x64 MSVC debug build, cache warmup, and `tools/testing/windows-smoke.el` with `FEMACS_JIT=0` and `FEMACS_JIT=1` on `5aee8e28`. The script checks drive conversion, long names, Unicode directory entries, UTF-8 file contents and child working directories via both `call-process` and `std-proc-run`. The NoGil task result was `(4 9 16 25)`. Subprocess supervision reported timeout, drained output and reaped children. Local Intel macOS checks passed for the CLI and all five launcher tests.
+
+The command-line port uses pipes for subprocesses. POSIX-style PTYs, fork-based background daemon startup and CPU sampling via ITIMER_PROF are unavailable. Interactive Windows editor, GUI, IME and physical hardware validation remain separate.

@@ -31719,10 +31719,18 @@ unsafe fn draw_row_with_mouse_face (w: *mut window, start_x: c_int, row: *mut gl
 {
   // SAFETY: display/frame/glyph/window or Cocoa/TTY bridge boundary; caller supplies live frame/window/glyph/image pointers under the owning VM/UI thread lock.
   unsafe {
-  /* C 35481-35487's `#ifdef HAVE_WINDOW_SYSTEM` arm is dead on the frozen target (the macro is
-     undefined there) and **live on Android**: it needs `draw_glyphs`, one of the window-system
-     arms `docs/window-arms-plan.md` queues for decision 4, so it is recorded here rather than
-     written (status 4.751).  */
+  /* C 35481-35487: a window-system frame draws the affected glyphs directly.  The frozen TTY
+     target does not compile this arm, but the Cocoa target enables `HAVE_NS` and
+     `HAVE_WINDOW_SYSTEM`; without it a mouse-face hover reaches the TTY-only branch below and
+     aborts (P-529).  */
+  #[cfg (feature = "have_window_system")]
+  if FRAME_WINDOW_P (XFRAME (WINDOW_FRAME! (w)))
+    {
+      draw_glyphs (w, start_x, row, TEXT_AREA,
+		   start_hpos as ptrdiff_t, end_hpos as ptrdiff_t,
+		   draw, 0);
+      return;
+    }
   /* C 35494-35495: `#ifndef HAVE_ANDROID` - Android draws through its own backend, so C compiles
      no tty call there.  Ungated, the Android unit imported `tty_draw_row_with_mouse_face`, a name
      only `msdos.c`/`term.c`/`w32console.c` define (status 4.751).  */

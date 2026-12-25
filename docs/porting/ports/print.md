@@ -274,3 +274,10 @@ against the bare program's golden (`docs/baseline/l0-reference-temacs.txt`).
 (P-44's occurrence check is a lower bound, so *extra* text is invisible to it), and so does every
 other gate: this byte was found by the differential, which is the reason the ladder exists.
 `src/print.rs` 3,263 -> 3,261 lines.
+
+## 2026-12-26: circular depth re-check (P-529)
+
+`print_object`'s short-print guard now rejects negative and `>= PRINT_CIRCLE` depths before the
+unchecked `being_printed` slot write. A re-entrant print callback can grow `print_depth` after
+the guard at the top of the object; the port re-checks the same bound before that write, so the
+callback path cannot leave the array. Normal-depth output is unchanged.

@@ -1362,7 +1362,9 @@ large ones carry whole functions that the round therefore records rather than tr
 * C 35045-35471 - `gui_fix_overlapping_area`, `draw_phys_cursor_glyph`, `erase_phys_cursor`,
   `display_and_set_cursor`, `update_window_cursor`, `update_cursor_in_window_tree`,
   `gui_update_cursor` and `gui_clear_cursor`.
-* C 35481-35486 - `draw_row_with_mouse_face`'s `FRAME_WINDOW_P`/`draw_glyphs` arm.
+* C 35481-35486 - `draw_row_with_mouse_face`'s `FRAME_WINDOW_P`/`draw_glyphs` arm (P-529
+  now ports this arm under `have_window_system`; the frozen TTY target still does not compile
+  it).
 * C 35522-35523, C 35598-35605, C 35614-35633 and C 35638-35652 - four arms of
   `show_mouse_face` (`int mouse_off`, `get_cursor_offset_for_mouse_face`, the
   `display_and_set_cursor` re-display and the `FRAME_RIF` mouse-cursor change).

@@ -18,6 +18,42 @@
 
 ## 0. 总则
 
+### P-532：手册 Org 导出器的 staged editor 路径（2026-12-26）
+
+`build-manuals--export-org` 在 staging 后仍从 `stage-root/lisp/org` 查找
+`ox-texinfo.el`；清单和 staging 已统一到 `editor/...`。`org` 与 `modus-themes` 两个手册
+因此在 66/68 后失败（2026-12-26 打包：`modus-themes: Staged Org exporter missing` 与
+`org: Staged Org exporter missing`）。将 `org-dir` 改为 `stage-root/editor/lisp/org`。
+验收：修复 P-531 与本项后 `package-macos` 完成 Info 手册 68/68、发布和签名校验；随后经备份安装为
+`/Applications/Fe.app`。`tools/build-manuals.el` 的 inventory 摘要已同步。
+
+### P-531：手册清单 `staged_inputs` 的 editor 根（2026-12-26）
+
+`build-support/manuals.json` 的 `staged_inputs` 仍保留重排前的 129 条路径（1 条 `etc/...`
+与 128 条 `lisp/org/...`），实际文件已位于仓库 `editor/...`。手册预检因此在打包阶段失败
+（`manual preflight: Missing declared manual input: etc/refcards/emacsver.tex.in`）。将这些
+条目改为 `editor/...`，保留 `crates/lisp-vm/src/ported/src/emacs.rs` 等真实顶层输入。验收：
+`test-tm-manual-contracts` 1/1 通过，381 个 staged input 均存在；手册预检随后进入 66/68，
+Org 导出器问题由 P-532 修复。不改变 68 个手册、源文件和文档内容。
+
+### P-530：`resource generation all` 的 library-corrections 根目录（2026-12-26）
+
+`bootstrap-resources--bytecode` 收到的是 `editor` 根，却在末尾把同一个 `repo` 传给
+`bootstrap-resources--library-corrections`；后者按仓库根读取
+`tools/fixtures/library-corrections.json` 并按 `editor/...` 定位源文件。全量资源生成因此在
+bootstrap 后失败（2026-12-26 macOS 构建：`bootstrap all: bounded ordinary library correction
+input required`，exit 1）。修复：该函数统一接收仓库根，内部派生 `editor` 根用于
+`bootstrap-resources--lisp` 与 `bootstrap-resources--compile-group`；`bytecode` 调用传入其父
+目录。直接 `--family library-corrections` 原本已传仓库根，继续由内部派生 `editor` 根。验收：
+`--family library-corrections` exit 0（两次内部 `emacs` 调用）；随后 `link-macos` 的全量资源
+生成完成并产出最终 Cocoa dump。`tools/bootstrap-resources.el` 的 inventory 摘要已同步。
+
+### P-529：Cocoa GUI mouse-face 绘制与打印循环引用边界（2026-12-26）
+
+- `crates/lisp-vm/src/ported/src/xdisp.rs` 的 `draw_row_with_mouse_face` 按冻结的 TTY 配置把 C 35481-35487 的 `HAVE_WINDOW_SYSTEM` 分支整体略去，只保留 `tty_draw_row_with_mouse_face`；Cocoa 配置启用 `HAVE_NS` 与 `HAVE_WINDOW_SYSTEM`，鼠标经过 `mouse-face` 时因此进入 `FRAME_TTY!` 并 `emacs_abort`（2026-12-26 SIGABRT：`note_mouse_highlight` → `show_mouse_face` → `draw_row_with_mouse_face` → `tty_draw_row_with_mouse_face`）。按 C 恢复窗口系统分支：`FRAME_WINDOW_P` 为真时以 `TEXT_AREA` 调用同一 `draw_glyphs`，并保留 TTY 回退。`show_mouse_face` 中其余的 GUI cursor 臂仍按既有偏离记录保持不变。
+- `crates/lisp-vm/src/ported/src/print.rs` 的 `print_object` 只在进入对象时检查 `print_depth < PRINT_CIRCLE`。`printcharfun` 或 `print-unreadable-function` 在 `strout` 中重入打印时，`print_depth` 可在这项检查之后继续增长，随后的 `being_printed` 读取与写回因此越过数组边界（C 与当前端口同属未定义行为）。在访问 `being_printed` 与写回槽位前重新执行同一深度检查，超限时使用与 C 相同的错误；正常深度下不改变输出。
+- 验收：打包后的 Cocoa app 中 `rtl07-reader-printer-roundtrip` 1/1 通过；深层列表得到 `Apparently circular structure being printed`，循环对象在 `print-circle` 下为 `#1=(a b . #1#)`，错误消息也包含该循环对象。GUI 鼠标分支已编译进安装的 app；本轮主机在 `loginwindow` 锁屏，且合成鼠标事件所需 Accessibility 未授予，真实悬停的运行时复验未执行，待解锁后验证。12 月 24 日另一个 JIT 帧崩溃未复现，不把本次打印保护冒充对该次崩溃根因的证明。
+
 ### P-528：Windows x64 运行验收（2026-12-24）
 
 用户授权通过 `.github/workflows/verify-windows.yml` 手动验证 Windows，限公开仓库的免费标准 `windows-2025` runner。验收范围含 MSVC 构建、独立 `elisp` 运行与两个 macOS 启动器在 Windows 上的预期退出行为。WinUI 3、TSF 输入法及 D3D12 桌面验收另在 Windows 桌面环境执行。

@@ -15,6 +15,8 @@
 
 - **2026-12-24 补充验收：Windows x64 MSVC 独立命令行通过**：[标准 Windows Server 2025 运行器](https://github.com/femacs/femacs/actions/runs/51519561359) 在 `5aee8e28` 上完成 `elisp.exe` 编译、链接和运行。[验收清单](support-matrix.md#windows-cli-acceptance)覆盖两种 JIT 配置、中文路径与文件、子进程、NoGil 和超时清理。GNU 目标只做了交叉检查，编辑器 GUI、输入法和 Windows 安装包仍待验收。
 
+- **2026-12-26 崩溃与构建链修复（P-529–P-532）**：恢复 Cocoa GUI `mouse-face` 的 `draw_glyphs` 分支并加固打印循环深度复检；修复 `resource generation all`、手册 `staged_inputs`（129 条）与 Org 导出器的重排后根目录。`package-macos` 以 Info 68/68、`codesign --verify --deep --strict` 完成，新 `dist/macos/Femacs.app` 已安装为 `/Applications/Fe.app`（版本 2，`Fe`）；打包 app 中 `rtl07` 1/1 及深层/循环打印通过。主机当时在 `loginwindow` 锁屏、Accessibility 未授予，新 app 的 `mouse-highlight = t`，真实悬停与 GUI 发起请求的运行时复验待解锁；12 月 24 日 JIT 帧崩溃未复现。`test-tm-retention-inventory-and-zero-glue` 仍被两个既有未登记工具（`ce687ebe`/`656cbab9`）阻塞，本次工具哈希已同步。
+
 ## 历史记录（2026-11-24 Stage C2/A2-R3，已被上方 Phase 1–4 现代化改造取代）
 
 - **Phase II Stage `C2/A2-R3`（`[FEMACS-C2-A2-R2-REVIEW]` RPC Error 同步 `stderr` 阻塞去除、阻塞写端恢复与 Scenario D3 实测）已闭合、`dist/lisp` 重建及集成/单测全过、并完成 `CLN293` 清理，待 Codex App `[FEMACS-C2-A2-R3-REVIEW]` 最终核收**：

@@ -2765,7 +2765,8 @@ unsafe fn print_object (mut obj: Lisp_Object, printcharfun: Lisp_Object, escapef
   if NILP ((*Vprint_circle.as_mut_ptr ()))
     {
       /* Simple but incomplete way.  */
-      if (*print_depth.as_mut_ptr ()) >= PRINT_CIRCLE as ptrdiff_t
+      if (*print_depth.as_mut_ptr ()) < 0
+          || (*print_depth.as_mut_ptr ()) >= PRINT_CIRCLE as ptrdiff_t
 	{
 	  error (c"Apparently circular structure being printed".as_ptr ());
         }
@@ -2789,7 +2790,15 @@ unsafe fn print_object (mut obj: Lisp_Object, printcharfun: Lisp_Object, escapef
 	  i += 1;
 	}
       if ! to_next_obj
-	{ *being.offset ((*print_depth.as_mut_ptr ()) as isize) = obj; }
+	{
+	  /* The C guard runs at the top of the next object; a re-entrant print reached from
+	     `strout` can change `print_depth` before this unchecked write.  Re-check the same
+	     bound (and the negative edge) so the port cannot write outside `being_printed`.  */
+	  if (*print_depth.as_mut_ptr ()) < 0
+	      || (*print_depth.as_mut_ptr ()) >= PRINT_CIRCLE as ptrdiff_t
+	    { error (c"Apparently circular structure being printed".as_ptr ()); }
+	  *being.offset ((*print_depth.as_mut_ptr ()) as isize) = obj;
+	}
     }
   else if print_circle_candidate_p (obj)
     {

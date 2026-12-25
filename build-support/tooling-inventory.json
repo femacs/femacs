@@ -4707,7 +4707,7 @@
       "uncertainty": null
     },
     {
-      "bytes": 38498,
+      "bytes": 38799,
       "decision": "retain",
       "family": "generator",
       "path": "tools/bootstrap-resources.el",
@@ -4735,12 +4735,12 @@
       ],
       "reason": "owned pure-Elisp / static tooling input; explicit reader retained",
       "replacement": null,
-      "sha256": "3ec14cd082457b7acc64e24bff8274901353e18c95e1b49ccf0616573236a53c",
+      "sha256": "ecd7a97e006e9f233928df6ed76bfa65fc2935484daa301b1762bad2a2477f8f",
       "uncertainty": null,
-      "current_sha256": "3ec14cd082457b7acc64e24bff8274901353e18c95e1b49ccf0616573236a53c"
+      "current_sha256": "ecd7a97e006e9f233928df6ed76bfa65fc2935484daa301b1762bad2a2477f8f"
     },
     {
-      "bytes": 22132,
+      "bytes": 22141,
       "decision": "retain",
       "family": "generator",
       "path": "tools/build-manuals.el",
@@ -4763,7 +4763,7 @@
       ],
       "reason": "owned pure-Elisp / static tooling input; explicit reader retained",
       "replacement": null,
-      "sha256": "627fece30861660a5b56fdc537489e4608c1d49bcc17364b6f7d190a3aa3c30b",
+      "sha256": "04b109d37b5d13bb352251f3d6655511ece7ca46be794325acff558126779957",
       "uncertainty": null
     },
     {

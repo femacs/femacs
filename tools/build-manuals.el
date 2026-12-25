@@ -144,7 +144,7 @@
   (let* ((src (cdr (assq 'source spec)))
          (info-name (cdr (assq 'info-name spec)))
          (output (std-path-join (list out-dir (concat info-name ".texi"))))
-         (org-dir (std-path-join (list stage-root "lisp" "org"))))
+         (org-dir (std-path-join (list stage-root "editor" "lisp" "org"))))
     (when (file-exists-p output)
       (error "Org staging must not inherit old export: %s" output))
     (unless (file-regular-p (std-path-join (list org-dir "ox-texinfo.el")))

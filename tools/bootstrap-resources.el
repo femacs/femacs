@@ -527,17 +527,18 @@
                        (error "Missing release bytecode: %s" (file-relative-name elc repo))))))))))
 
 (defun bootstrap-resources--library-corrections (repo log-dir seq-ref program)
-  "Generate, compile, and seal library corrections under REPO."
-  (let* ((prepared (cdr (library-corrections-recipe repo)))
+  "Generate, compile, and seal library corrections for repository root REPO."
+  (let* ((ed-repo (std-path-join (list repo "editor")))
+         (prepared (cdr (library-corrections-recipe repo)))
          (features (mapcar (lambda (pair) (gethash "feature" (car pair))) prepared)))
     (when features
       (bootstrap-resources--lisp
-       repo log-dir seq-ref program
+       ed-repo log-dir seq-ref program
        (list "--eval" (format "(dolist (name (quote (%s))) (when (featurep (intern name)) (error \"Product library correction is already preloaded: %%s\" name)))"
                               (mapconcat #'std-json-stringify features " ")))))
     (let ((files (library-corrections-generate repo)))
       (dolist (f files)
-        (bootstrap-resources--compile-group repo log-dir seq-ref program (list f) nil nil t t))
+        (bootstrap-resources--compile-group ed-repo log-dir seq-ref program (list f) nil nil t t))
       (library-corrections-seal repo))))
 
 (defun bootstrap-resources--bytecode (repo log-dir seq-ref program scopes)
@@ -606,7 +607,11 @@
                   (bootstrap-resources--compile-group repo log-dir seq-ref program chunk native t nil t)
                   (setq rem (nthcdr (length chunk) rem)))))
             (bootstrap-resources--compile-group repo log-dir seq-ref program grammars native t t t)
-            (bootstrap-resources--library-corrections repo log-dir seq-ref program)))))))
+            ;; REPO is the editor root; the correction recipe and its source
+            ;; inputs resolve from the repository root.
+            (bootstrap-resources--library-corrections
+             (directory-file-name (file-name-directory (directory-file-name repo)))
+             log-dir seq-ref program)))))))
 
 (defun bootstrap-resources--list (recipes family)
   "Print resource generation plan for FAMILY from RECIPES."

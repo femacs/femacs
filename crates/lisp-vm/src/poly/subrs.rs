@@ -464,7 +464,7 @@ DEFUN! ("poly-stats", Fpoly_stats, Spoly_stats, 0, 0, 0,
        {
   let json = with_poly_state (|s| {
     format! (
-      "{{\"mode\":\"{}\",\"tier0_runs\":{},\"sparkplug_runs\":{},\"sparkplug_compiles\":{},\"sparkplug_polyglot_native_runs\":{},\"sparkplug_osr_entries\":{},\"maglev_runs\":{},\"maglev_compiles\":{},\"deopts\":{},\"elc_poly_runs\":{},\"elc_poly_compiles\":{},\"elc_watchpoint_invalidations\":{},\"minor_gc\":{},\"major_gc\":{},\"max_major_slice_us\":{},\"gc_live\":{},\"shapes\":{},\"watchpoints\":{},\"pvec_arena\":{}}}",
+      "{{\"mode\":\"{}\",\"tier0_runs\":{},\"sparkplug_runs\":{},\"sparkplug_compiles\":{},\"sparkplug_polyglot_native_runs\":{},\"sparkplug_osr_entries\":{},\"maglev_runs\":{},\"maglev_compiles\":{},\"deopts\":{},\"elc_poly_runs\":{},\"elc_affine_runs\":{},\"elc_poly_compiles\":{},\"elc_watchpoint_invalidations\":{},\"minor_gc\":{},\"major_gc\":{},\"max_major_slice_us\":{},\"gc_live\":{},\"shapes\":{},\"watchpoints\":{},\"pvec_arena\":{}}}",
       s.engine_mode.as_str (),
       s.stats.tier0_runs,
       s.stats.sparkplug_runs,
@@ -475,6 +475,7 @@ DEFUN! ("poly-stats", Fpoly_stats, Spoly_stats, 0, 0, 0,
       s.maglev.compiled_count (),
       s.stats.deopts,
       s.stats.elc_poly_runs,
+      s.elc_affine_runs,
       s.stats.elc_poly_compiles,
       s.stats.elc_watchpoint_invalidations,
       s.heap.gc.stats.minor_collections,

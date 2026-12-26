@@ -11,6 +11,30 @@ use super::js_parser::{
     parse_js_with_mode, parse_ts,
 };
 
+/// A literal string is immutable at this site. Keep the name in the pool
+/// instead of constructing a JS string in a register on every iteration.
+#[derive(Clone, Copy)]
+enum IndexKey {
+    Name(u16),
+    Register(u16),
+}
+
+impl IndexKey {
+    fn load(self, obj: u16, dst: u16, ic: u16) -> Op {
+        match self {
+            Self::Name(name_idx) => Op::GetProp { dst, obj, name_idx, ic },
+            Self::Register(key) => Op::GetElem { dst, obj, key, ic },
+        }
+    }
+
+    fn store(self, obj: u16, val: u16, ic: u16) -> Op {
+        match self {
+            Self::Name(name_idx) => Op::SetProp { obj, name_idx, val, ic },
+            Self::Register(key) => Op::SetElem { obj, key, val, ic },
+        }
+    }
+}
+
 struct LoopTarget {
     label: Option<String>,
     allow_continue: bool,
@@ -439,6 +463,13 @@ impl JsCompiler {
         }
     }
 
+    fn index_key(&mut self, index: &JsExpr) -> Result<IndexKey, String> {
+        match index {
+            JsExpr::Str(name) => Ok(IndexKey::Name(self.builder.add_const(Constant::Str(name.clone())))),
+            _ => self.compile_expr(index).map(IndexKey::Register),
+        }
+    }
+
     fn compile_store_target(&mut self, target: &JsExpr, val: u16) -> Result<(), String> {
         match target {
             JsExpr::Ident(name) => {
@@ -473,9 +504,9 @@ impl JsCompiler {
             }
             JsExpr::Index { object, index, .. } => {
                 let obj = self.compile_expr(object)?;
-                let key = self.compile_expr(index)?;
+                let key = self.index_key(index)?;
                 let ic = self.builder.alloc_ic();
-                self.builder.emit(Op::SetElem { obj, key, val, ic });
+                self.builder.emit(key.store(obj, val, ic));
                 Ok(())
             }
             _ => Err("SyntaxError: invalid assignment target".to_string()),
@@ -1591,27 +1622,17 @@ impl JsCompiler {
                     }
                     JsExpr::Index { object, index, .. } => {
                         let obj = self.compile_expr(object)?;
-                        let key = self.compile_expr(index)?;
+                        let key = self.index_key(index)?;
                         let final_val = if let Some(bop) = op {
                             let cur = self.builder.alloc_reg();
                             let ic_get = self.builder.alloc_ic();
-                            self.builder.emit(Op::GetElem {
-                                dst: cur,
-                                obj,
-                                key,
-                                ic: ic_get,
-                            });
+                            self.builder.emit(key.load(obj, cur, ic_get));
                             self.emit_binary_op(*bop, cur, rhs)
                         } else {
                             rhs
                         };
                         let ic = self.builder.alloc_ic();
-                        self.builder.emit(Op::SetElem {
-                            obj,
-                            key,
-                            val: final_val,
-                            ic,
-                        });
+                        self.builder.emit(key.store(obj, final_val, ic));
                         Ok(final_val)
                     }
                     _ => Err("SyntaxError: invalid assignment target".to_string()),
@@ -2024,9 +2045,9 @@ impl JsCompiler {
                         cond: obj,
                         target: 0,
                     });
-                    let key = self.compile_expr(index)?;
+                    let key = self.index_key(index)?;
                     let ic = self.builder.alloc_ic();
-                    self.builder.emit(Op::GetElem { dst, obj, key, ic });
+                    self.builder.emit(key.load(obj, dst, ic));
                     let j_end = self.builder.emit(Op::Jump { target: 0 });
                     let npc = self.builder.current_pc();
                     self.builder.patch_jump(j_null, npc);
@@ -2036,9 +2057,9 @@ impl JsCompiler {
                     self.builder.patch_jump(j_end, end);
                     return Ok(dst);
                 }
-                let key = self.compile_expr(index)?;
+                let key = self.index_key(index)?;
                 let ic = self.builder.alloc_ic();
-                self.builder.emit(Op::GetElem { dst, obj, key, ic });
+                self.builder.emit(key.load(obj, dst, ic));
                 Ok(dst)
             }
             JsExpr::FnExpr {

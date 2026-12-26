@@ -51,8 +51,12 @@ For one or two arguments, the translator also tries to express the result as
 `a*x + b*y + c`. It combines coefficients with checked arithmetic only after
 the original instruction sequence has passed every intermediate range check.
 A product of two input-dependent terms keeps the ordinary tiered path.
-In `poly_full` an eligible call evaluates the cached coefficients directly,
-including the first call. It still reads the live constants and validates the
+With the host JIT enabled, bytecode up to 32 bytes first goes through the
+host's short-function counter. A successful compilation takes precedence.
+Returning early on every call would prevent the host from ever promoting it.
+While the host is warming up or defers compilation, and for longer functions
+without a host entry, `poly_full` can evaluate the cached coefficients
+directly. It still reads the live constants and validates the
 code, epoch, arity and argument ranges. Boxing takes place after the isolate
 borrow ends. The `elc_affine_runs` counter in `poly-stats` is a subset of
 `elc_poly_runs`. Compare these counters with `femacs-jit-status` to distinguish

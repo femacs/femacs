@@ -54,6 +54,11 @@ A product of two input-dependent terms keeps the ordinary tiered path.
 With the host JIT enabled, bytecode up to 32 bytes first goes through the
 host's short-function counter. A successful compilation takes precedence.
 Returning early on every call would prevent the host from ever promoting it.
+For a cached affine closure in `poly_full`, the automatic counter keeps
+counting until the unified optimization threshold (64 calls) before it
+requests native code. This avoids compiling a short-lived callback that
+already has a direct evaluator. An explicit host threshold takes precedence.
+Calls from an active native frame keep the host policy.
 While the host is warming up or defers compilation, and for longer functions
 without a host entry, `poly_full` can evaluate the cached coefficients
 directly. It still reads the live constants and validates the

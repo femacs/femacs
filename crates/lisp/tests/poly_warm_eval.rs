@@ -68,3 +68,29 @@ fn affine_callbacks_validate_live_constants_and_leave_other_modes_alone() {
     let stats: serde_json::Value = serde_json::from_str(&json).expect("runtime counters");
     assert_eq!(stats["elc_affine_runs"], count);
 }
+
+#[cfg(feature = "vm")]
+#[test]
+fn short_callbacks_can_promote_while_poly_is_enabled() {
+    let mut engine = lisp::Engine::new().expect("boot");
+    let promoted = engine.eval_printed(
+        r#"(let* ((f (byte-compile (lambda (x) (+ (* x 3) 6))))
+                  (xs (number-sequence 1 256))
+                  (expected (number-sequence 9 774 3)))
+             (poly-engine-mode "poly_full")
+             (unless (equal (mapcar f xs) expected) (error "warmup"))
+             (let* ((before (femacs-jit-status))
+                    (out (mapcar f xs))
+                    (after (femacs-jit-status)))
+               (unless (equal out expected) (error "promoted results"))
+               (or (not (plist-get before :enabled))
+                   (>= (+ (- (plist-get after :hits) (plist-get before :hits))
+                          (- (plist-get after :leaf-hits) (plist-get before :leaf-hits)))
+                       256))))"#,
+    ).expect("host promotion");
+    // An explicit threshold disables the time-dependent compilation budget.
+    // Without it only the two output comparisons are deterministic.
+    if std::env::var("FEMACS_JIT_THRESHOLD").as_deref() == Ok("16") {
+        assert_eq!(promoted, "t");
+    }
+}

@@ -732,6 +732,22 @@ pub fn drain_active_microtasks_bounded(max_steps: usize) -> usize {
     })
 }
 
+/// A directly evaluable closure can pay for native compilation later than
+/// an interpreted one. This is a scheduling hint only. The execution path
+/// must still validate the live code, constants and arguments on every hit.
+#[cfg(feature = "cranelift_jit")]
+pub(crate) fn warming_affine_closure(fun: Lisp_Object, epoch: u64, calls: u16) -> bool {
+    if u32::from(calls) >= feedback::MAGLEV_THRESHOLD || is_in_poly_state() {
+        return false;
+    }
+    with_poly_state(|s| {
+        s.engine_mode == EngineMode::PolyFull
+            && s.elc_proto_cache.get(&(fun as usize)).is_some_and(|entry| {
+                entry.epoch == epoch && entry.affine.is_some()
+            })
+    })
+}
+
 /// Attempt to execute a pure fixed-arity `.elc` closure on the unified polyglot engine
 /// (`Tier 0 -> Tier 1 Sparkplug -> Tier 2 Maglev + Cranelift`).
 ///

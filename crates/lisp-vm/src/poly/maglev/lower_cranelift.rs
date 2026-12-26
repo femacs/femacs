@@ -606,7 +606,15 @@ impl MaglevCache {
         compiled: &CompiledMaglev,
         args: &[PolyValue],
     ) -> MaglevRunOutcome {
-        let mut params = vec![0i64; compiled.param_count.max(args.len())];
+        let len = compiled.param_count.max(args.len());
+        let mut inline = [0i64; 4];
+        let mut overflow;
+        let params = if let Some(slots) = inline.get_mut(..len) {
+            slots
+        } else {
+            overflow = vec![0i64; len];
+            &mut overflow[..]
+        };
         for (i, a) in args.iter().enumerate() {
             match a {
                 PolyValue::Int(n) => params[i] = *n,
@@ -629,7 +637,7 @@ impl MaglevCache {
             return MaglevRunOutcome::Value(PolyValue::Int(res));
         }
         if let Some(graph) = &compiled.fallback_graph {
-            if let Some(v) = eval_maglev_graph(graph, &params) {
+            if let Some(v) = eval_maglev_graph(graph, params) {
                 return MaglevRunOutcome::Value(PolyValue::Int(v));
             }
         }

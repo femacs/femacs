@@ -949,13 +949,22 @@ pub unsafe extern "C-unwind" fn exec_byte_code (mut fun: Lisp_Object, mut args_t
                 && cm.epoch == (*jit_state).bytestr_mutation_epoch
                 && (*jit_state).closure_jit[cm_idx].status == crate::jit::JIT_FAST_COMPILED
             });
-      if !skip_poly
+      // Give short closures the same promotion opportunity as in legacy
+      // mode. Returning from poly first would starve the host hot counter.
+      // The host's shortest tier uses the 32-byte cutoff in hot_threshold_for_len.
+      let host_enabled = !jit_state.is_null () && crate::jit::is_jit_enabled_with_state (jit_state);
+      let defer_poly = !skip_poly && host_enabled
+        && {
+          let code = AREF (fun, CLOSURE_CODE as isize);
+          STRINGP (code) && SBYTES (code) <= 32
+        };
+      if !skip_poly && !defer_poly
         {
           let poly_epoch: u64 = if !jit_state.is_null () { (*jit_state).bytestr_mutation_epoch } else { 0 };
           if let Some (poly_res) = crate::poly::try_exec_elc_closure (fun, args_template, nargs, args, poly_epoch)
             { return poly_res; }
         }
-      if crate::jit::is_jit_enabled_with_state (jit_state)
+      if host_enabled
         {
       let tmpl_obj: Lisp_Object = AREF (fun, CLOSURE_ARGLIST as isize);
       if FIXNUMP (tmpl_obj) && XFIXNUM (tmpl_obj) == args_template
@@ -1008,6 +1017,13 @@ pub unsafe extern "C-unwind" fn exec_byte_code (mut fun: Lisp_Object, mut args_t
 	}
       else if let Some (jit_res) = crate::jit::try_execute_closure (fun, args_template, nargs, args, None)
 	{ return jit_res; }
+        }
+      if defer_poly
+        {
+          // Compilation may have invalidated a previous bytecode snapshot.
+          let epoch = (*jit_state).bytestr_mutation_epoch;
+          if let Some (res) = crate::poly::try_exec_elc_closure (fun, args_template, nargs, args, epoch)
+            { return res; }
         }
     }
   exec_byte_code_inner (fun, args_template, nargs, args, None)

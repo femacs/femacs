@@ -87,7 +87,17 @@ pub fn dispatch_proto(
         return execute_proto(heap, proto, args);
     }
 
-    let invocations = heap.feedback_for(&proto).invocations;
+    // The interpreter creates feedback on the first invocation. Keep the
+    // same borrowed vector through a native hit to avoid a second lookup.
+    if mode == EngineMode::PolyTier0 {
+        stats.tier0_runs += 1;
+        return execute_proto(heap, proto, args);
+    }
+    let Some(feedback) = heap.feedback.get_mut(&proto.id) else {
+        stats.tier0_runs += 1;
+        return execute_proto(heap, proto, args);
+    };
+    let invocations = feedback.invocations;
 
     // Tier 2: Maglev + Cranelift when hot, enabled, and not pinned by deopt-storm breaker.
     if mode == EngineMode::PolyFull
@@ -112,19 +122,20 @@ pub fn dispatch_proto(
             return deopt.execute_fallback(heap);
         }
 
-        if maglev.get(proto.id).is_none() {
-            let fv = heap.feedback.get(&proto.id);
-            let mut graph = build_maglev_graph(&proto, fv, watchpoints);
+        let fresh;
+        let compiled = if let Some(hit) = maglev.get(proto.id) {
+            Some(hit)
+        } else {
+            let mut graph = build_maglev_graph(&proto, Some(feedback), watchpoints);
             let _ = optimize_graph(&mut graph);
-            if graph.fully_lowerable {
-                let _ = maglev.compile(&graph);
-            }
-        }
-        if let Some(compiled) = maglev.get(proto.id).cloned() {
-            match maglev.execute_int_with_deopt(&compiled, args) {
+            fresh = if graph.fully_lowerable { maglev.compile(&graph) } else { None };
+            fresh.as_ref()
+        };
+        if let Some(compiled) = compiled {
+            match maglev.execute_int_with_deopt(compiled, args) {
                 MaglevRunOutcome::Value(res) => {
                     stats.maglev_runs += 1;
-                    heap.feedback_for(&proto).record_invocation();
+                    feedback.record_invocation();
                     return Ok(res);
                 }
                 MaglevRunOutcome::Deopt { bc_pc } => {
@@ -149,16 +160,22 @@ pub fn dispatch_proto(
     if matches!(mode, EngineMode::PolySparkplug | EngineMode::PolyFull)
         && invocations >= SPARKPLUG_THRESHOLD
     {
-        let compiled = sparkplug.compile(&proto);
+        let fresh;
+        let compiled = if let Some(hit) = sparkplug.get(proto.id) {
+            Some(hit)
+        } else {
+            fresh = sparkplug.compile(&proto);
+            fresh.as_ref()
+        };
         if let Some(c) = compiled {
-            if let Some(res) = sparkplug.execute_int(&c, args) {
+            if let Some(res) = sparkplug.execute_int(c, args) {
                 stats.sparkplug_runs += 1;
-                heap.feedback_for(&proto).record_invocation();
+                feedback.record_invocation();
                 return Ok(res);
             }
             if c.code_ptr != 0 {
                 stats.sparkplug_runs += 1;
-                heap.feedback_for(&proto).record_invocation();
+                feedback.record_invocation();
                 return sparkplug.execute_polyglot(heap, proto, args, None);
             }
         }

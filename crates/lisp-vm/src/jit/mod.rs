@@ -1801,6 +1801,15 @@ pub(crate) unsafe fn try_execute_closure_fast(
                     if (next_cnt as u64) < thresh {
                         return None;
                     }
+                    // The bytecode entry can still execute the specialized
+                    // body while we count. Never delay an explicit threshold
+                    // or a nested call that cannot use that fallback.
+                    if thresh_ov.is_none()
+                        && state.active_jit_frames == 0
+                        && crate::poly::warming_affine_closure(fun, state.bytestr_mutation_epoch, next_cnt)
+                    {
+                        return None;
+                    }
                     try_execute_closure_with_state(
                         jit,
                         Some(cm_idx),

@@ -27943,3 +27943,12 @@ The command-line port uses pipes for subprocesses. POSIX-style PTYs, fork-based 
 - `528503ca` 在相同条件下通过 4 对。改为每对分配 100000 次后，对比两次 `(plist-get (femacs-gc-stats) :minor-count)`，每对增加 9，合计 36。四对均为 `down-mouse-1`、`mouse-1`，`(posn-point (event-start ev))` 一致，进程退出 0。
 - 从空构建目录执行 `cargo x build-macos`，字节编译结束后达到时间上限，随后分步生成手册、执行 `dump` 和 `package-macos`。成品主程序 SHA-256 为 `3116449de9cde6b8a5a4f4f972b279e6d70e37d55dd7ef7fab0abe0f0448aa9b`。实机连续点击文本、空白和视图切换按钮后界面可交互，中文分段与输入草稿完整。
 - 进程退出后清理本轮 `build` 下的中间产物、替换前的应用副本及探针日志（约 2.36 GiB），以及本轮生成的 1646 个字节码文件与 11 个生成源文件（约 67 MiB）。保留交付包与原有共享资源。清理后安装包通过深度签名校验，离线界面及流式集成测试通过 5/5。
+
+## 2026-12-26：重复脚本求值和整数边界（P-534）
+
+- 问题复现。已安装的桌面包在默认模式执行字节编译后的 `(lambda (x) (* x x x))`，输入 1000000000，第 9 次起返回 -6930898827444486144。独立进程切换到 `legacy` 后 100 次均正确。`2c58b919` 对每一步整数运算检查范围上界，无法证明安全时交回宿主。修改后的 Lisp 宿主连续 128 次返回精确结果，同时通过五参数调用、脚本副作用和类型擦除检查。
+- 同机 macOS x86_64，以 `39ad2347` 为基线，两份默认功能虚拟机库使用相同优化参数（opt-level=2）。各自链接同一份 `poly_hot_paths::repeated_script_and_elc_dispatch`，每轮交替先后顺序，独立进程各跑 8 次，以下为中位数。基线 Cargo 测试过程在 540 秒到限，对照使用其已生成的库单独完成。
+- 已转译的纯整数闭包预热 128 次后派发 10 万次，PolySparkplug 从 60.39 ms 降至 20.23 ms，PolyFull 从 43.75 ms 降至 17.77 ms。此项不含编辑器宿主入口。
+- 每段短脚本重复求值 2000 次，JS 从 96.24 ms 降至 4.01 ms，TS 从 90.85 ms 降至 2.53 ms，纯整数表达式从 46.88 ms 降至 1.85 ms，属性读取脚本从 49.71 ms 降至 2.28 ms。计时包含字节码复用的收益。500 段同名不同源码从 23.26 ms 变为 22.45 ms，差异小于轮间波动。
+- 离线锁定依赖，启用 `lisp/vm,lisp-vm/default` 的宿主与虚拟机联测通过 44/44（poly_core_tests 21、poly_js_sdk_tests 7、poly_test262_tests 2、poly_hot_paths 5、poly_platform_tests 8、poly_warm_eval 1）。独立虚拟机默认配置重复前四组，通过 35/35。未设置 `TEST262_DIR`，外部套件跳过。crate 隔离、unsafe 边界及工具用语三项静态检查通过。
+- 本轮未重建或安装桌面包，未运行远端 CI。进程退出后清理 `build/poly-review` 内约 1.6 GiB 的两份库、构建缓存、测试程序及日志，保留仓内测试源码和上述读数。

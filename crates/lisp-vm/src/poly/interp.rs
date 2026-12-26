@@ -1527,7 +1527,7 @@ fn write_cached_property(
     ic: u16,
     value: &PolyValue,
 ) -> bool {
-    if !heap.prop_attrs.is_empty() || !heap.accessors.is_empty() || name == "__proto__" {
+    if name == "__proto__" {
         return false;
     }
     let Some(data) = heap.objects.get_mut(&id) else { return false };
@@ -1541,6 +1541,14 @@ fn write_cached_property(
     };
     let desc = heap.shapes.get(shape).and_then(|s| s.descriptors().get(slot as usize));
     if !desc.is_some_and(|d| d.name == name && d.attrs.writable()) {
+        return false;
+    }
+    // Builtins always populate prop_attrs. Only overrides on this own
+    // property can invalidate its slot without changing the shape.
+    let key = (id, name.to_owned());
+    if heap.prop_attrs.get(&key).is_some_and(|bits| bits & 1 == 0)
+        || heap.accessors.contains_key(&key)
+    {
         return false;
     }
     let Some(dest) = data.slots.get_mut(slot as usize) else { return false };

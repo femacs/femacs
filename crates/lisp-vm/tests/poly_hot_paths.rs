@@ -178,3 +178,81 @@ fn repeated_property_reads_follow_shape_and_value_changes() {
         assert!(value.strict_eq(&PolyValue::Int(expected)), "got {value:?}");
     }
 }
+
+#[test]
+fn computed_accessors_share_the_receiver_and_preserve_side_effects() {
+    eval_js_active("setup", r#"
+        let reads = 0;
+        let writes = 0;
+        let key = "x";
+        let obj = {
+            value: 4,
+            get x() { reads += 1; return this.value; },
+            set x(v) { writes += 1; this.value = v; }
+        };
+    "#).expect("getter and setter");
+    for src in ["obj.x;", "obj['x'];", "obj[key];", "obj?.['x'];"] {
+        let value = eval_js_active("read", src).expect("read getter");
+        assert!(value.strict_eq(&PolyValue::Int(4)), "{src}: {value:?}");
+    }
+    eval_js_active("write", "obj[key] = 17; obj['x'] = 19;").expect("write setter");
+    for (src, expected) in [("reads;", 4), ("writes;", 2), ("obj.value;", 19)] {
+        let value = eval_js_active("check", src).expect("accessor results");
+        assert!(value.strict_eq(&PolyValue::Int(expected)), "{src}: {value:?}");
+    }
+    let value = eval_ts_active("typed", "const name: string = 'x'; obj[name];").expect("TS key");
+    assert!(value.strict_eq(&PolyValue::Int(19)));
+}
+
+#[test]
+fn keyed_caches_validate_the_name_and_respect_property_changes() {
+    eval_js_active("setup", "let p = {x: 1, y: 2}; let k = 'x'; let v = 0;").expect("setup");
+    for (key, value) in [("x", 3), ("x", 5), ("y", 7), ("y", 11), ("x", 13)] {
+        eval_js_active("change", &format!("k = '{key}'; v = {value};")).expect("key");
+        eval_js_active("store", "p[k] = v;").expect("store");
+        let got = eval_js_active("read", "p[k];").expect("read");
+        assert!(got.strict_eq(&PolyValue::Int(value)));
+    }
+    let values = eval_js_active("values", "p.x * 100 + p.y;").expect("both fields");
+    assert!(values.strict_eq(&PolyValue::Int(1311)));
+    eval_js_active("lock", "Object.defineProperty(p, 'x', {writable: false}); v = 77;")
+        .expect("disable writes");
+    eval_js_active("store", "p[k] = v;").expect("guarded write");
+    let got = eval_js_active("read", "p[k];").expect("read protected value");
+    assert!(got.strict_eq(&PolyValue::Int(13)));
+    eval_js_active("replace", "p = {get x() { return 33; }};").expect("change receiver");
+    let got = eval_js_active("read", "p[k];").expect("new getter");
+    assert!(got.strict_eq(&PolyValue::Int(33)));
+    let got = eval_js_active("array", "let a = [1,2]; a[1] = 9; a[1];").expect("array");
+    assert!(got.strict_eq(&PolyValue::Int(9)));
+}
+
+#[test]
+fn keyed_store_hits_stop_at_dictionary_and_proxy_boundaries() {
+    eval_js_active("setup", "let p = {x: 0}; let k = 'x'; let v = 1;").expect("setup");
+    for _ in 0..3 {
+        eval_js_active("store", "p[k] = v;").expect("warm store");
+    }
+    with_poly_state(|s| {
+        assert!(s.heap.feedback.values().any(|feedback| {
+            feedback.slots.iter().any(|slot| slot.hits >= 2)
+        }));
+    });
+    eval_js_active("delete", "delete p.x; v = 22;").expect("dictionary transition");
+    eval_js_active("store", "p[k] = v;").expect("recreate");
+    let got = eval_js_active("read", "p[k];").expect("dictionary read");
+    assert!(got.strict_eq(&PolyValue::Int(22)));
+    eval_js_active("proxy", r#"
+        let seen = 0;
+        p = new Proxy(p, {
+            get: function(t, name) { return t[name] + 1; },
+            set: function(t, name, value) { seen += 1; t[name] = value; return true; }
+        });
+        v = 40;
+    "#).expect("proxy");
+    eval_js_active("store", "p[k] = v;").expect("trapped store");
+    let got = eval_js_active("read", "p[k];").expect("trapped load");
+    assert!(got.strict_eq(&PolyValue::Int(41)));
+    let seen = eval_js_active("count", "seen;").expect("trap count");
+    assert!(seen.strict_eq(&PolyValue::Int(1)));
+}

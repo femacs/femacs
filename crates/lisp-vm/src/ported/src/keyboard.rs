@@ -7420,8 +7420,6 @@ unsafe fn make_lispy_event (event: *mut input_event) -> Lisp_Object
       let button: c_int = (*event).code as c_int;
       let mut is_double: bool = false;
       let mut position: Lisp_Object = Qnil ();
-      let mut start_pos_ptr: *mut Lisp_Object = std::ptr::null_mut ();
-      let mut start_pos: Lisp_Object = Qnil ();
 
       position = Qnil ();
 
@@ -7542,9 +7540,9 @@ unsafe fn make_lispy_event (event: *mut input_event) -> Lisp_Object
 	  (*mouse_syms.as_mut_ptr ()) = larger_vector ((*mouse_syms.as_mut_ptr ()), incr, -1);
 	}
 
-      start_pos_ptr = aref_addr ((*button_down_location.as_mut_ptr ()), button as isize);
-      start_pos = *start_pos_ptr;
-      *start_pos_ptr = Qnil ();
+      let locations = *button_down_location.as_ptr ();
+      let start_pos = AREF (locations, button as isize);
+      ASET (locations, button as isize, Qnil ());
 
       {
 	/* On window-system frames, use the value of
@@ -7595,8 +7593,12 @@ unsafe fn make_lispy_event (event: *mut input_event) -> Lisp_Object
 	  else
 	    { (*double_click_count.as_mut_ptr ()) = 1; }
 	  (*button_down_time.as_mut_ptr ()) = (*event).timestamp;
-	  *start_pos_ptr = Fcopy_alist (position);
-	  (*frame_relative_event_pos.as_mut_ptr ()) = Fcons ((*event).x, (*event).y);
+	  /* A minor collection can run before button-up.  Record the old
+	     vector's reference to the newly copied position (P-533).  */
+	  ASET (locations, button as isize, Fcopy_alist (position));
+	  let coordinates = Fcons ((*event).x, (*event).y);
+	  crate::gc_engine::write_barrier_root_only (coordinates);
+	  *frame_relative_event_pos.as_mut_ptr () = coordinates;
 	  (*ignore_mouse_drag_p.as_mut_ptr ()) = false;
 	  /* Squirrel away the line-number width, if any.  */
 	  save_line_number_display_width (event);

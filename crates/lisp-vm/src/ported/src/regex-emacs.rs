@@ -3781,6 +3781,31 @@ pub unsafe extern "C-unwind" fn re_search (bufp: *mut re_pattern_buffer, string:
   }
 }
 
+/// Check eight candidate starts at once. A zero byte in the combined
+/// differences means all four bytes matched at that position. Subtraction
+/// may also flag later lanes via borrow, but the lowest flag is exact.
+/// Little-endian loads put the earliest start in the least significant lane.
+#[inline]
+fn skip_literal_prefix (text: &[u8], prefix: [u8; 4]) -> usize
+{
+  if text.len () < 11 || text.starts_with (&prefix)
+    { return 0; }
+  let [a, b, c, d] = prefix.map (|v| u64::from_ne_bytes ([v; 8]));
+  let words = |offset: usize| text[offset..].as_chunks::<8> ().0.iter ().copied ().map (u64::from_le_bytes);
+  let mut pos = 0;
+  for ((x, y), (z, w)) in words (0).zip (words (1)).zip (words (2).zip (words (3)))
+    {
+      let diff = (x ^ a) | (y ^ b) | (z ^ c) | (w ^ d);
+      let hits = diff.wrapping_sub (0x0101_0101_0101_0101) & !diff & 0x8080_8080_8080_8080;
+      if hits != 0
+        { return pos + (hits.trailing_zeros () / 8) as usize; }
+      pos += 8;
+    }
+  // A prefix can straddle the gap or the last permitted start. Keep
+  // even partial candidates. ASCII cannot occur inside a multibyte char.
+  pos + text[pos..].iter ().position (|&v| v == prefix[0]).unwrap_or (text.len () - pos)
+}
+
 /* Address of POS in the concatenation of virtual string.  */
 // C 3393-3394: `POS_ADDR_VSTRING` names `size1`/`string1`/`string2`, so it is defined inside
 // `re_search_2` and (where C uses it) `re_match_2_internal` (P-57).
@@ -3979,19 +4004,62 @@ pub unsafe extern "C-unwind" fn re_search_2 (bufp: *mut re_pattern_buffer, str1:
 		{
 	      let irange: ptrdiff_t = range;
 	      let mut lim: ptrdiff_t = 0;
-	      let mut leave = false;
-
 	      if startpos < size1 && startpos + range >= size1
 		{ lim = range - (size1 - startpos); }
 
+	      // Only a leading exactn is mandatory. Leave folded searches,
+	      // alternatives and short spans on the ordinary fastmap path.
+	      let span = range - lim;
+	      let code = (*bufp).buffer;
+	      let prefix = if span >= 32 && NILP (translate) && (*bufp).used >= 6
+	                      && *code as re_opcode_t == exactn && *code.add (1) >= 4
+	        {
+	          // SAFETY: used covers the opcode, length and four bytes.
+	          let bytes = [*code.add (2), *code.add (3), *code.add (4), *code.add (5)];
+	          bytes.is_ascii ().then_some (bytes)
+	        }
+	      else { None };
+
 	      /* Written out as an if-else to avoid testing 'translate'
 		 inside the loop.  */
-	      if !NILP (translate)
+	      if let Some (prefix) = prefix
+		{
+		  // SAFETY: range was clipped to total_size and lim stops
+		  // this slice at the current segment's end, before the gap.
+		  let text = std::slice::from_raw_parts (d, span as usize);
+		  range -= skip_literal_prefix (text, prefix) as ptrdiff_t;
+		}
+	      else if !NILP (translate)
 		{
 		  if multibyte
 		    {
-		      while range > lim
+		      'translated: while range > lim
 			{
+			  // Use the live table, including custom case mappings.
+			  // Hoist the subtable check out of each ASCII run. A nil
+			  // slot can inherit a mapping, so let RE_TRANSLATE handle
+			  // it, non-ASCII results and multibyte input as usual.
+			  if *d < 128
+			    {
+			      let ascii = (*XCHAR_TABLE (translate)).ascii;
+			      if SUB_CHAR_TABLE_P (ascii)
+				{
+				  // SAFETY: the ASCII subtable has 128 entries. No
+				  // allocation or Lisp call occurs in the inner loop.
+				  let slots = fam_base (core::ptr::addr_of_mut! ((*XSUB_CHAR_TABLE (ascii)).contents));
+				  while range > lim && *d < 128
+				    {
+				      let entry = *slots.add (*d as usize);
+				      if !FIXNUMP (entry) || XFIXNUM (entry) as u64 >= 128
+					{ break; }
+				      if *fastmap.offset (XFIXNUM (entry) as isize) != 0
+					{ break 'translated; }
+				      range -= 1;
+				      d = d.add (1);
+				    }
+				  if range == lim { break; }
+				}
+			    }
 			  let mut buf_charlen: c_int = 0;
 
 			  buf_ch = string_char_and_length (d, &raw mut buf_charlen);
@@ -4045,11 +4113,25 @@ pub unsafe extern "C-unwind" fn re_search_2 (bufp: *mut re_pattern_buffer, str1:
 		    }
 		}
 	      startpos += irange - range;
-	      let _ = leave;
 		}
 	    }
 	  else				/* Searching backwards.  */
 	    {
+	      // Skip runs of impossible ASCII starts without re-entering
+	      // the outer search loop for every byte. Stop at the gap or a
+	      // multibyte boundary so the normal advance handles the crossing.
+	      if range < 0 && !anchored_start && NILP (translate)
+		{
+		  let segment_start = if startpos < size1 { 0 } else { size1 };
+		  while *d < 128 && *fastmap.add (*d as usize) == 0
+		    {
+		      if range == 0 || startpos == segment_start || *d.sub (1) >= 128
+			{ break 'advance; }
+		      d = d.sub (1);
+		      startpos -= 1;
+		      range += 1;
+		    }
+		}
 	      if multibyte
 		{
 		  buf_ch = STRING_CHAR (d);

@@ -38,6 +38,29 @@ This document describes the architecture and ABI invariants of the pure-Rust mul
 2. **Tier 1 (`poly/sparkplug/`)**: Linear template machine-code emitters for `x86_64` and `aarch64` reusing `crate::jit::mem::JitCodeSlab` with safepoint metadata.
 3. **Tier 2 (`poly/maglev/`)**: CFG/SSA mid-tier graph builder, constant folding / redundant guard elimination / DCE passes, Cranelift `0.128.4` backend lowering, and exact frame reconstruction deoptimization back to Tier 0.
 
+### Entry points and limits
+
+The editor attempts unified dispatch for fixed-arity bytecode closures with small
+integer arguments and constants. It checks the live code, constants and mutation
+epoch on a cache hit. On compilation it propagates absolute bounds through every
+move and arithmetic operation. If an intermediate could overflow a signed machine
+integer, the host evaluates the original closure. Active host JIT frames and
+already compiled host closures retain their existing dispatch path.
+
+Each isolate keeps up to 16 recently evaluated JS/TS scripts, keyed by language,
+name and exact source. A cache entry holds immutable bytecode. Every evaluation
+creates a fresh execution frame or invokes native code. The cache accepts at most
+32 KiB of source, 1 KiB of name and 4096 operations per script. Scripts defining
+nested functions compile separately because function properties use prototype
+IDs. Eviction drops the entry's feedback and native lookup records. Executable
+slab storage has a separate lifetime.
+
+Only proven straight-line integer scripts can tier up through repeated source
+evaluation. Other scripts execute in the interpreter so that return types,
+side effects and step limits survive warm-up. TS parsing erases types without
+checking them. The local conformance runner needs an external suite for actual
+language coverage. Its default self-tests exercise the runner and selected cases.
+
 ## 3. Exact Moving GC & Shared Immutable Space
 
 - `HandleArena` + `StackMapTable` provide exact root tracking across safepoints.
@@ -47,7 +70,7 @@ This document describes the architecture and ABI invariants of the pure-Rust mul
 
 ## 4. Platform Layer & Crate Boundaries
 
-- `crates/lisp-vm`: pure Rust with optional feature `poly_js` (zero C or external parser dependencies).
+- `crates/lisp-vm`: pure Rust with default-enabled optional feature `poly_js` and the Rust `oxc_parser` dependency.
 - `crates/lisp-std`: unchanged (`#![forbid(unsafe_code)]`).
 - `crates/lisp`: `platform_bridge` (`#![forbid(unsafe_code)]`, process-wide default bridge fallback, loopback HTTP server/`http_fetch_local`, `flate2` gzip/gunzip), `module_loader` (ESM/CJS live bindings), `wintercg` Web API core, and `node_compat` (16 pure-Rust `node:*` modules; explicitly rejects `.node` binary addons with `ERR_DLOPEN_UNSUPPORTED`).
 - `crates/elisp`: unified CLI branding (`brand.rs`) preserving `elisp` and `eliscript` aliases alongside `--engine` and `--lang` flags.

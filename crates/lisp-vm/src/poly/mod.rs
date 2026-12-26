@@ -108,6 +108,68 @@ pub struct ElcCacheEntry {
     pub code: Vec<u8>,
     pub consts: Vec<i64>,
     pub proto: Option<Arc<BytecodeProto>>,
+    affine: Option<Affine>,
+}
+
+/// Coefficients of a*x + b*y + c for a proven, pure integer closure.
+/// No Lisp pointers or mutable constant slots are retained here.
+#[derive(Clone, Copy, Debug)]
+struct Affine([i64; 3]);
+
+impl Affine {
+    /// Called only after bounded_integer_body has checked *all* intermediates.
+    /// Cancellation in the final expression cannot justify skipping that check.
+    fn analyze(proto: &BytecodeProto) -> Option<Self> {
+        if !(1..=2).contains(&proto.param_count) {
+            return None;
+        }
+        let mut regs = vec![None; proto.register_count as usize];
+        for i in 0..proto.param_count as usize {
+            let mut coeff = [0; 3];
+            coeff[i] = 1;
+            *regs.get_mut(i)? = Some(Self(coeff));
+        }
+        for op in &proto.ops {
+            let get = |i: u16| regs.get(i as usize).copied().flatten();
+            let (dst, value) = match *op {
+                Op::LoadConst { dst, idx } => match proto.consts.get(idx as usize)? {
+                    Constant::Int(n) => (dst, Self([0, 0, *n])),
+                    _ => return None,
+                },
+                Op::Move { dst, src } => (dst, get(src)?),
+                Op::Neg { dst, src } => (dst, get(src)?.scale(-1)?),
+                Op::Add { dst, lhs, rhs, .. } | Op::Sub { dst, lhs, rhs, .. } => {
+                    let [a, b, c] = get(lhs)?.0;
+                    let [d, e, f] = get(rhs)?.0;
+                    let combine = if matches!(op, Op::Add { .. }) {
+                        i64::checked_add
+                    } else {
+                        i64::checked_sub
+                    };
+                    (dst, Self([combine(a, d)?, combine(b, e)?, combine(c, f)?]))
+                }
+                Op::Mul { dst, lhs, rhs, .. } => match (get(lhs)?, get(rhs)?) {
+                    (Self([0, 0, k]), v) | (v, Self([0, 0, k])) => (dst, v.scale(k)?),
+                    _ => return None,
+                },
+                Op::Return { src } => return get(src),
+                _ => return None,
+            };
+            *regs.get_mut(dst as usize)? = Some(value);
+        }
+        None
+    }
+
+    fn scale(self, k: i64) -> Option<Self> {
+        let [a, b, c] = self.0;
+        Some(Self([a.checked_mul(k)?, b.checked_mul(k)?, c.checked_mul(k)?]))
+    }
+
+    #[inline]
+    fn eval(self, x: i64, y: i64) -> Option<i64> {
+        let [a, b, c] = self.0;
+        a.checked_mul(x)?.checked_add(b.checked_mul(y)?)?.checked_add(c)
+    }
 }
 
 /// Per-isolate state owned exclusively by `IsolateContext.poly` (or thread-local fallback
@@ -121,6 +183,7 @@ pub struct IsolatePolyState {
     pub maglev: maglev::lower_cranelift::MaglevCache,
     pub engine_mode: EngineMode,
     pub stats: EngineStats,
+    pub elc_affine_runs: u64,
     scripts: Vec<CachedScript>,
     pub elc_proto_cache: HashMap<usize, ElcCacheEntry>,
 }
@@ -149,6 +212,7 @@ impl IsolatePolyState {
             maglev: maglev::lower_cranelift::MaglevCache::new(),
             engine_mode,
             stats: EngineStats::default(),
+            elc_affine_runs: 0,
             scripts: Vec::new(),
             elc_proto_cache: HashMap::new(),
         }
@@ -696,148 +760,133 @@ pub unsafe fn try_exec_elc_closure(
     if has_rest || min_args != max_args || min_args != (nargs as usize) {
         return None;
     }
-    // Fast mode check before touching closure internals.
-    let mode = with_poly_state(|s| s.engine_mode);
-    if mode == EngineMode::Legacy {
-        return None;
-    }
-    // SAFETY: `fun` is verified `CLOSUREP(fun)` by `exec_byte_code`.
+    let result = with_poly_state(|s| {
+        if s.engine_mode == EngineMode::Legacy {
+            return None;
+        }
+        // SAFETY: the caller has verified this closure and argument frame.
+        // No Lisp allocations occur while the isolate state is borrowed.
+        unsafe { exec_integer_body(s, fun, min_args as u16, args, bytestr_epoch) }
+    })?;
+    // SAFETY: box only after releasing the isolate borrow; this may allocate.
+    Some(unsafe { make_int(result as intmax_t) })
+}
+
+/// # Safety
+/// Same as try_exec_elc_closure, with exactly arity live argument slots.
+unsafe fn exec_integer_body(
+    s: &mut IsolatePolyState,
+    fun: Lisp_Object,
+    arity: u16,
+    args: *mut Lisp_Object,
+    bytestr_epoch: u64,
+) -> Option<i64> {
+    // SAFETY: verified closure on the owning Lisp thread.
     let (bs_obj, vec_obj) = unsafe {
-        (
-            AREF(fun, CLOSURE_CODE as isize),
-            AREF(fun, CLOSURE_CONSTANTS as isize),
-        )
+        (AREF(fun, CLOSURE_CODE as isize), AREF(fun, CLOSURE_CONSTANTS as isize))
     };
     if !STRINGP(bs_obj) || STRING_MULTIBYTE(bs_obj) || !VECTORP(vec_obj) {
         return None;
     }
-    // Convert arguments strictly: only bounded fixnums enter the fast pure-.elc path.
+    let bounded = |a| {
+        if !FIXNUMP(a) {
+            return None;
+        }
+        let v = XFIXNUM(a) as i64;
+        (-MAX_STRICT_INT..=MAX_STRICT_INT).contains(&v).then_some(v)
+    };
+    // SAFETY: the closure has a unibyte code string and constant vector. Only
+    // stack/ordinary Rust allocations occur before returning to the caller.
+    let (live_code, vlen) = unsafe {
+        (
+            core::slice::from_raw_parts(SDATA(bs_obj) as *const u8, SBYTES(bs_obj).max(0) as usize),
+            ASIZE(vec_obj).max(0) as usize,
+        )
+    };
+    if vlen > 64 {
+        return None;
+    }
+    let key = fun as usize;
+    let entry = s.elc_proto_cache.get(&key).filter(|entry| {
+        entry.epoch == bytestr_epoch
+            && entry.min_args == arity
+            && entry.code.as_slice() == live_code
+            && entry.consts.len() == vlen
+            && entry.consts.iter().enumerate().all(|(i, &expected)| {
+                // SAFETY: cached length equals the current vector length.
+                bounded(unsafe { AREF(vec_obj, i as isize) }) == Some(expected)
+            })
+    });
+    let entry = if let Some(hit) = entry {
+        hit
+    } else {
+        let mut values = Vec::with_capacity(vlen);
+        for i in 0..vlen {
+            // SAFETY: i is strictly within the current vector.
+            values.push(bounded(unsafe { AREF(vec_obj, i as isize) })?);
+        }
+        if s.elc_proto_cache.contains_key(&key) {
+            s.stats.elc_watchpoint_invalidations =
+                s.stats.elc_watchpoint_invalidations.saturating_add(1);
+        }
+        let consts: Vec<_> = values.iter().copied().map(Constant::Int).collect();
+        let compiled = elc_transpile::transpile_elc_strict(
+            s.heap.alloc_id(), "<elc-closure>", arity, live_code, &consts,
+        )
+        .filter(|proto| bounded_integer_body(proto).is_some());
+        if compiled.is_some() {
+            s.stats.elc_poly_compiles = s.stats.elc_poly_compiles.saturating_add(1);
+        }
+        s.elc_proto_cache.insert(key, ElcCacheEntry {
+            epoch: bytestr_epoch,
+            min_args: arity,
+            code: live_code.to_vec(),
+            consts: values,
+            affine: compiled.as_ref().and_then(Affine::analyze),
+            proto: compiled.map(Arc::new),
+        });
+        s.elc_proto_cache.get(&key)?
+    };
+    let proto = entry.proto.as_ref()?;
+    let arg = |i: usize| {
+        if i >= arity as usize {
+            return None;
+        }
+        // SAFETY: arity was checked against the caller's live argument count.
+        bounded(unsafe { *args.add(i) })
+    };
+    if s.engine_mode == EngineMode::PolyFull {
+        if let Some(affine) = entry.affine {
+            let value = affine.eval(arg(0)?, if arity == 2 { arg(1)? } else { 0 })?;
+            s.elc_affine_runs = s.elc_affine_runs.saturating_add(1);
+            s.stats.elc_poly_runs = s.stats.elc_poly_runs.saturating_add(1);
+            return Some(value);
+        }
+    }
     let mut inline = [const { PolyValue::Nil }; 4];
     let mut overflow;
-    let poly_args = if let Some(slots) = inline.get_mut(..nargs as usize) {
+    let poly_args = if let Some(slots) = inline.get_mut(..arity as usize) {
         slots
     } else {
-        overflow = vec![PolyValue::Nil; nargs as usize];
+        overflow = vec![PolyValue::Nil; arity as usize];
         &mut overflow[..]
     };
-    for i in 0..nargs {
-        // SAFETY: `args` has `nargs` valid `Lisp_Object` slots per `exec_byte_code` contract.
-        let a = unsafe { *args.offset(i) };
-        if FIXNUMP(a) {
-            let v = XFIXNUM(a) as i64;
-            if (-MAX_STRICT_INT..=MAX_STRICT_INT).contains(&v) {
-                poly_args[i as usize] = PolyValue::Int(v);
-            } else {
-                return None;
-            }
-        } else {
-            return None;
-        }
+    for (i, slot) in poly_args.iter_mut().enumerate() {
+        *slot = PolyValue::Int(arg(i)?);
     }
-
-    // Snapshot live bytecode bytes and bounded fixnum constants so in-place `aset`
-    // mutations to either `CLOSURE_CODE` or `CLOSURE_CONSTANTS` (and post-GC ABA
-    // address reuse) never hit a stale cached `BytecodeProto`.
-    const MAX_STRICT_CONSTS: usize = 64;
-    // SAFETY: `bs_obj` is verified unibyte string and `vec_obj` is verified vector.
-    let (live_code, consts_buf, vlen) = unsafe {
-        let code = core::slice::from_raw_parts(
-            SDATA(bs_obj) as *const u8,
-            SBYTES(bs_obj).max(0) as usize,
-        );
-        let vlen = ASIZE(vec_obj).max(0) as usize;
-        if vlen > MAX_STRICT_CONSTS {
-            return None;
-        }
-        let mut buf = [0i64; MAX_STRICT_CONSTS];
-        for ci in 0..vlen {
-            let cv = AREF(vec_obj, ci as isize);
-            if FIXNUMP(cv) {
-                let v = XFIXNUM(cv) as i64;
-                if (-MAX_STRICT_INT..=MAX_STRICT_INT).contains(&v) {
-                    buf[ci] = v;
-                } else {
-                    return None;
-                }
-            } else {
-                return None;
-            }
-        }
-        (code, buf, vlen)
-    };
-    let live_consts = &consts_buf[..vlen];
-
-    let fun_key = fun as usize;
-    let arity = min_args as u16;
-    let result = with_poly_state(|s| {
-        let cached = s.elc_proto_cache.get(&fun_key).and_then(|entry| {
-            if entry.epoch == bytestr_epoch
-                && entry.min_args == arity
-                && entry.code.as_slice() == live_code
-                && entry.consts.as_slice() == live_consts
-            {
-                Some(entry.proto.clone())
-            } else {
-                None
-            }
-        });
-        let proto_opt = match cached {
-            Some(opt) => opt,
-            None => {
-                if s.elc_proto_cache.contains_key(&fun_key) {
-                    s.stats.elc_watchpoint_invalidations =
-                        s.stats.elc_watchpoint_invalidations.saturating_add(1);
-                }
-                let consts: Vec<Constant> = live_consts.iter().copied().map(Constant::Int).collect();
-                let id = s.heap.alloc_id();
-                let compiled = elc_transpile::transpile_elc_strict(
-                    id,
-                    "<elc-closure>",
-                    arity,
-                    live_code,
-                    &consts,
-                )
-                .filter(|proto| bounded_integer_body(proto).is_some())
-                .map(Arc::new);
-                if compiled.is_some() {
-                    s.stats.elc_poly_compiles = s.stats.elc_poly_compiles.saturating_add(1);
-                }
-                s.elc_proto_cache.insert(
-                    fun_key,
-                    ElcCacheEntry {
-                        epoch: bytestr_epoch,
-                        min_args: arity,
-                        code: live_code.to_vec(),
-                        consts: live_consts.to_vec(),
-                        proto: compiled.clone(),
-                    },
-                );
-                compiled
-            }
-        };
-        let proto = proto_opt?;
-        match engine_switch::dispatch_proto(
-            s.engine_mode,
-            &mut s.heap,
-            &mut s.sparkplug,
-            &mut s.maglev,
-            &mut s.stats,
-            proto,
-            poly_args,
-            &[],
-        ) {
-            Ok(val) => {
-                s.stats.elc_poly_runs = s.stats.elc_poly_runs.saturating_add(1);
-                Some(val)
-            }
-            Err(_) => None,
-        }
-    })?;
-    match result {
-        // SAFETY: Called on the owning Lisp thread holding the VM lock.
-        PolyValue::Int(n) => Some(unsafe { make_int(n as intmax_t) }),
-        _ => None,
-    }
+    let value = engine_switch::dispatch_proto(
+        s.engine_mode,
+        &mut s.heap,
+        &mut s.sparkplug,
+        &mut s.maglev,
+        &mut s.stats,
+        Arc::clone(proto),
+        poly_args,
+        &[],
+    ).ok()?;
+    let PolyValue::Int(n) = value else { return None };
+    s.stats.elc_poly_runs = s.stats.elc_poly_runs.saturating_add(1);
+    Some(n)
 }
 
 /// Bridge a [`PolyValue`] into a tagged `Lisp_Object` (primitives & persistent handles).

@@ -1525,8 +1525,8 @@ pub(crate) fn step_one_op(
                 set_reg(&mut frame.regs, dst, v);
             }
             Op::LoadGlobal { dst, name_idx, .. } => {
-                let name = const_str(&frame.proto, name_idx)?;
-                let val = heap.get_global(&name);
+                let name = const_name(&frame.proto, name_idx)?;
+                let val = heap.get_global(name);
                 set_reg(&mut frame.regs, dst, val);
             }
             Op::StoreGlobal { name_idx, src, .. } => {
@@ -2419,7 +2419,22 @@ pub(crate) fn step_one_op(
                         set_reg(&mut frame.regs, dst, val);
                         return Ok(StepControl::Next);
                     }
-                    // Check accessor getters along the prototype chain before raw slot lookup.
+                    // An own fast slot shadows inherited accessors. Probe it after
+                    // proxy traps, before walking the prototype chain by name.
+                    if let Some(data) = heap.objects.get(&id) {
+                        let shape = data.shape_id;
+                        if let Some(fv) = heap.feedback.get_mut(&frame.proto.id) {
+                            let cached = fv.slots.get(ic as usize).and_then(|s| s.ic.lookup(shape));
+                            if let Some(slot) = cached {
+                                if let Some(val) = data.get_cached(shape, slot) {
+                                    fv.record_ic(ic, shape, slot, true);
+                                    set_reg(&mut frame.regs, dst, val.clone());
+                                    return Ok(StepControl::Next);
+                                }
+                            }
+                        }
+                    }
+                    // Check accessor getters along the prototype chain on misses.
                     let mut cur_acc = Some(id);
                     for _ in 0..32 {
                         let Some(oid) = cur_acc else { break };
@@ -2439,19 +2454,6 @@ pub(crate) fn step_one_op(
                     }
                     if let Some(data) = heap.objects.get(&id) {
                         let shape = data.shape_id;
-                        let cached = heap
-                            .feedback
-                            .get(&frame.proto.id)
-                            .and_then(|fv| fv.slots.get(ic as usize))
-                            .and_then(|s| s.ic.lookup(shape));
-                        if let Some(slot) = cached {
-                            if let Some(val) = data.get_cached(shape, slot).cloned() {
-                                heap.feedback_for(&frame.proto)
-                                    .record_ic(ic, shape, slot, true);
-                                set_reg(&mut frame.regs, dst, val);
-                                return Ok(StepControl::Next);
-                            }
-                        }
                         if let Some(slot) = heap.shapes.lookup_slot(shape, &name) {
                             heap.feedback_for(&frame.proto)
                                 .record_ic(ic, shape, slot, false);
@@ -3259,9 +3261,13 @@ fn call_femacs_sdk_builtin(
 }
 
 fn const_str(proto: &BytecodeProto, idx: u16) -> Result<String, String> {
+    const_name(proto, idx).map(str::to_owned)
+}
+
+fn const_name(proto: &BytecodeProto, idx: u16) -> Result<&str, String> {
     match proto.consts.get(idx as usize) {
         Some(Constant::Str(s)) | Some(Constant::Symbol(s)) | Some(Constant::Builtin(s)) => {
-            Ok(s.clone())
+            Ok(s)
         }
         _ => Err(format!("constant #{idx} is not a string/symbol")),
     }

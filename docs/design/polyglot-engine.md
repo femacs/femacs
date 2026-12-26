@@ -47,6 +47,18 @@ move and arithmetic operation. If an intermediate could overflow a signed machin
 integer, the host evaluates the original closure. Active host JIT frames and
 already compiled host closures retain their existing dispatch path.
 
+For one or two arguments, the translator also tries to express the result as
+`a*x + b*y + c`. It combines coefficients with checked arithmetic only after
+the original instruction sequence has passed every intermediate range check.
+A product of two input-dependent terms keeps the ordinary tiered path.
+In `poly_full` an eligible call evaluates the cached coefficients directly,
+including the first call. It still reads the live constants and validates the
+code, epoch, arity and argument ranges. Boxing takes place after the isolate
+borrow ends. The `elc_affine_runs` counter in `poly-stats` is a subset of
+`elc_poly_runs`. Compare these counters with `femacs-jit-status` to distinguish
+host compilation from unified dispatch. For paired measurements select the
+mode inside the batch script and verify the mode before timing.
+
 Each isolate keeps up to 16 recently evaluated JS/TS scripts, keyed by language,
 name and exact source. A cache entry holds immutable bytecode. Every evaluation
 creates a fresh execution frame or invokes native code. The cache accepts at most
@@ -60,6 +72,13 @@ evaluation. Other scripts execute in the interpreter so that return types,
 side effects and step limits survive warm-up. TS parsing erases types without
 checking them. The local conformance runner needs an external suite for actual
 language coverage. Its default self-tests exercise the runner and selected cases.
+
+Literal string subscripts use the same named property instructions as dot
+access. Computed keys share ordinary getter and setter lookup after specialized
+collection access. A cached own slot must match both the shape and the name.
+The store shortcut also checks writability, excludes dictionary and frozen
+objects, and retains the write barrier. An accessor or a non-writable override
+on that property requires full lookup. Proxy traps run before slot lookup.
 
 ## 3. Exact Moving GC & Shared Immutable Space
 

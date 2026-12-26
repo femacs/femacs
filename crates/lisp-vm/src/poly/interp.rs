@@ -1491,6 +1491,139 @@ fn resume_frame_inner(heap: &mut PolyHeap, frame: &mut InterpFrame) -> Result<Po
     }
 }
 
+/// Accessors are stored separately from the shape. An own data property
+/// stops the walk before an inherited setter or getter can be observed.
+fn property_accessor<'a>(
+    heap: &'a PolyHeap,
+    target: &PolyValue,
+    name: &str,
+) -> Option<&'a (Option<PolyValue>, Option<PolyValue>)> {
+    let id = match target {
+        PolyValue::Object(id) => *id,
+        PolyValue::Closure(cl) => *heap.fn_props.get(&cl.proto.id)?,
+        _ => return None,
+    };
+    let mut key = (id, name.to_owned());
+    for _ in 0..32 {
+        if let Some(accessor) = heap.accessors.get(&key) {
+            return Some(accessor);
+        }
+        let data = heap.objects.get(&key.0)?;
+        if data.get(&heap.shapes, name).is_some() {
+            break;
+        }
+        key.0 = data.proto_id?;
+    }
+    None
+}
+
+/// A prior successful store can only specialize an existing writable own
+/// slot. Dynamic keys need a name guard in addition to the shape guard.
+fn write_cached_property(
+    heap: &mut PolyHeap,
+    proto: &BytecodeProto,
+    id: u64,
+    name: &str,
+    ic: u16,
+    value: &PolyValue,
+) -> bool {
+    if !heap.prop_attrs.is_empty() || !heap.accessors.is_empty() || name == "__proto__" {
+        return false;
+    }
+    let Some(data) = heap.objects.get_mut(&id) else { return false };
+    if data.frozen || data.dict.is_some() {
+        return false;
+    }
+    let shape = data.shape_id;
+    let Some(fv) = heap.feedback.get_mut(&proto.id) else { return false };
+    let Some(slot) = fv.slots.get(ic as usize).and_then(|s| s.ic.lookup(shape)) else {
+        return false;
+    };
+    let desc = heap.shapes.get(shape).and_then(|s| s.descriptors().get(slot as usize));
+    if !desc.is_some_and(|d| d.name == name && d.attrs.writable()) {
+        return false;
+    }
+    let Some(dest) = data.slots.get_mut(slot as usize) else { return false };
+    *dest = value.clone();
+    fv.record_ic(ic, shape, slot, true);
+    heap.record_write_barrier(id, false, value);
+    true
+}
+
+fn read_property(
+    heap: &mut PolyHeap,
+    proto: &BytecodeProto,
+    regs: &mut Vec<PolyValue>,
+    dst: u16,
+    target: PolyValue,
+    name: &str,
+    ic: u16,
+) -> Result<StepControl, String> {
+    if let PolyValue::Object(id) = target {
+        if let Some((ptarget, phandler)) = heap.js_proxies.get(&id).cloned() {
+            let trap = heap.get_prop(&phandler, "get");
+            let val = match trap {
+                PolyValue::Closure(cl) => {
+                    let cf = InterpFrame::with_this(
+                        Arc::clone(&cl.proto),
+                        cl.upvalues.clone(),
+                        &[ptarget, PolyValue::Str(PolyString::flat(name)), target],
+                        phandler,
+                    );
+                    resume_frame(heap, cf)?
+                }
+                PolyValue::Nil | PolyValue::Imm(ImmKind::JsUndefined, _) => {
+                    heap.get_prop(&ptarget, name)
+                }
+                _ => return Err("TypeError: Proxy 'get' trap is not a function".to_string()),
+            };
+            set_reg(regs, dst, val);
+            return Ok(StepControl::Next);
+        }
+    }
+    if !heap.accessors.is_empty() {
+        if let Some((getter, _)) = property_accessor(heap, &target, name) {
+            if let Some(PolyValue::Closure(getter)) = getter {
+                let callee = InterpFrame::with_this(
+                    Arc::clone(&getter.proto), getter.upvalues.clone(), &[], target,
+                );
+                return Ok(StepControl::CallFrame { callee, dst });
+            }
+            set_reg(regs, dst, PolyValue::Imm(ImmKind::JsUndefined, 0));
+            return Ok(StepControl::Next);
+        }
+    }
+    if let PolyValue::Object(id) = target {
+        if let Some(data) = heap.objects.get(&id) {
+            let shape = data.shape_id;
+            if let Some(fv) = heap.feedback.get_mut(&proto.id) {
+                let cached = fv.slots.get(ic as usize).and_then(|s| s.ic.lookup(shape));
+                if let Some(slot) = cached.filter(|&slot| {
+                    // The same computed site can see a different key on the same shape.
+                    heap.shapes.get(shape).and_then(|s| s.descriptors().get(slot as usize))
+                        .is_some_and(|desc| desc.name == name)
+                }) {
+                    if let Some(val) = data.get_cached(shape, slot) {
+                        fv.record_ic(ic, shape, slot, true);
+                        set_reg(regs, dst, val.clone());
+                        return Ok(StepControl::Next);
+                    }
+                }
+            }
+        }
+        if let Some(data) = heap.objects.get(&id) {
+            let shape = data.shape_id;
+            if let Some(slot) = heap.shapes.lookup_slot(shape, name) {
+                heap.feedback_for(proto)
+                    .record_ic(ic, shape, slot, false);
+            }
+        }
+    }
+    let val = heap.get_prop(&target, name);
+    set_reg(regs, dst, val);
+    Ok(StepControl::Next)
+}
+
 /// Execute a single bytecode instruction at `frame.pc` and advance `frame.pc`.
 pub(crate) fn step_one_op(
     heap: &mut PolyHeap,
@@ -2390,109 +2523,75 @@ pub(crate) fn step_one_op(
                 let id = heap.alloc_array(items);
                 set_reg(&mut frame.regs, dst, PolyValue::Array(id));
             }
-            Op::GetProp {
-                dst,
-                obj,
-                name_idx,
-                ic,
-            } => {
-                let name = const_str(&frame.proto, name_idx)?;
+            Op::GetProp { dst, obj, name_idx, ic }
+            | Op::GetElem { dst, obj, key: name_idx, ic } => {
                 let target = get_reg(&frame.regs, obj);
-                if let PolyValue::Object(id) = target {
-                    if let Some((ptarget, phandler)) = heap.js_proxies.get(&id).cloned() {
-                        let trap = heap.get_prop(&phandler, "get");
-                        let val = match trap {
-                            PolyValue::Closure(cl) => {
-                                let cf = InterpFrame::with_this(
-                                    Arc::clone(&cl.proto),
-                                    cl.upvalues.clone(),
-                                    &[ptarget, PolyValue::Str(PolyString::flat(name)), target],
-                                    phandler,
-                                );
-                                resume_frame(heap, cf)?
-                            }
-                            PolyValue::Nil | PolyValue::Imm(ImmKind::JsUndefined, _) => {
-                                heap.get_prop(&ptarget, &name)
-                            }
-                            _ => return Err("TypeError: Proxy 'get' trap is not a function".to_string()),
-                        };
-                        set_reg(&mut frame.regs, dst, val);
-                        return Ok(StepControl::Next);
-                    }
-                    // An own fast slot shadows inherited accessors. Probe it after
-                    // proxy traps, before walking the prototype chain by name.
-                    if let Some(data) = heap.objects.get(&id) {
-                        let shape = data.shape_id;
-                        if let Some(fv) = heap.feedback.get_mut(&frame.proto.id) {
-                            let cached = fv.slots.get(ic as usize).and_then(|s| s.ic.lookup(shape));
-                            if let Some(slot) = cached {
-                                if let Some(val) = data.get_cached(shape, slot) {
-                                    fv.record_ic(ic, shape, slot, true);
-                                    set_reg(&mut frame.regs, dst, val.clone());
-                                    return Ok(StepControl::Next);
-                                }
-                            }
+                if matches!(op, Op::GetElem { .. }) {
+                    let k = get_reg(&frame.regs, name_idx);
+                    let value = match (&target, &k) {
+                        (PolyValue::Array(id), PolyValue::Int(idx)) if *idx >= 0 => heap
+                            .arrays
+                            .get(id)
+                            .and_then(|a| a.get(*idx as usize))
+                            .or_else(|| heap.array_props.get(&(*id, idx.to_string())).cloned())
+                            .unwrap_or(PolyValue::Nil),
+                        (PolyValue::PVec(v), PolyValue::Int(idx)) if *idx >= 0 => {
+                            v.get(*idx as usize).cloned().unwrap_or(PolyValue::Nil)
                         }
-                    }
-                    // Check accessor getters along the prototype chain on misses.
-                    let mut cur_acc = Some(id);
-                    for _ in 0..32 {
-                        let Some(oid) = cur_acc else { break };
-                        if heap.objects.get(&oid).is_some_and(|o| o.get(&heap.shapes, &name).is_some()) {
-                            break;
+                        (PolyValue::PHamt(m), k) => {
+                            m.get(&k.to_display_string()).cloned().unwrap_or(PolyValue::Nil)
                         }
-                        if let Some((Some(PolyValue::Closure(getter)), _)) = heap.accessors.get(&(oid, name.clone())).cloned() {
-                            let cf = InterpFrame::with_this(
-                                Arc::clone(&getter.proto),
-                                getter.upvalues.clone(),
-                                &[],
-                                target,
-                            );
-                            return Ok(StepControl::CallFrame { callee: cf, dst });
+                        (PolyValue::TypedArray(id), PolyValue::Int(idx)) if *idx >= 0 => {
+                            js_builtins::typed_array_get(heap, *id, *idx as usize)
+                                .unwrap_or(PolyValue::Nil)
                         }
-                        cur_acc = heap.objects.get(&oid).and_then(|o| o.proto_id);
-                    }
-                    if let Some(data) = heap.objects.get(&id) {
-                        let shape = data.shape_id;
-                        if let Some(slot) = heap.shapes.lookup_slot(shape, &name) {
-                            heap.feedback_for(&frame.proto)
-                                .record_ic(ic, shape, slot, false);
+                        _ => {
+                            let owned = k.to_display_string();
+                            return read_property(heap, &frame.proto, &mut frame.regs, dst, target, &owned, ic);
                         }
-                    }
+                    };
+                    set_reg(&mut frame.regs, dst, value);
+                    return Ok(StepControl::Next);
                 }
-                if let PolyValue::Closure(cl) = &target {
-                    if let Some(&fn_oid) = heap.fn_props.get(&cl.proto.id) {
-                        let mut cur_acc = Some(fn_oid);
-                        for _ in 0..32 {
-                            let Some(oid) = cur_acc else { break };
-                            if heap.objects.get(&oid).is_some_and(|o| o.get(&heap.shapes, &name).is_some()) {
-                                break;
-                            }
-                            if let Some((Some(PolyValue::Closure(getter)), _)) = heap.accessors.get(&(oid, name.clone())).cloned() {
-                                let cf = InterpFrame::with_this(
-                                    Arc::clone(&getter.proto),
-                                    getter.upvalues.clone(),
-                                    &[],
-                                    target,
-                                );
-                                return Ok(StepControl::CallFrame { callee: cf, dst });
-                            }
-                            cur_acc = heap.objects.get(&oid).and_then(|o| o.proto_id);
-                        }
-                    }
+                let name = const_name(&frame.proto, name_idx)?;
+                if let PolyValue::PHamt(map) = &target {
+                    let value = map.get(&name.to_owned()).cloned().unwrap_or(PolyValue::Nil);
+                    set_reg(&mut frame.regs, dst, value);
+                    return Ok(StepControl::Next);
                 }
-                let val = heap.get_prop(&target, &name);
-                set_reg(&mut frame.regs, dst, val);
+                return read_property(heap, &frame.proto, &mut frame.regs, dst, target, name, ic);
             }
-            Op::SetProp {
-                obj,
-                name_idx,
-                val,
-                ic,
-            } => {
-                let name = const_str(&frame.proto, name_idx)?;
+            Op::SetProp { obj, name_idx, val, ic }
+            | Op::SetElem { obj, key: name_idx, val, ic } => {
                 let target = get_reg(&frame.regs, obj);
                 let value = get_reg(&frame.regs, val);
+                let owned;
+                let name = if matches!(op, Op::SetElem { .. }) {
+                    let k = get_reg(&frame.regs, name_idx);
+                    match (&target, &k) {
+                        (PolyValue::Array(id), PolyValue::Int(idx)) if *idx >= 0 => {
+                            if (*idx as usize) >= 1_000_000 {
+                                heap.array_props.insert((*id, idx.to_string()), value);
+                            } else {
+                                let v_clone = value.clone();
+                                if let Some(arr) = heap.arrays.get_mut(id) {
+                                    arr.set(*idx as usize, value);
+                                }
+                                heap.record_write_barrier(*id, true, &v_clone);
+                            }
+                            return Ok(StepControl::Next);
+                        }
+                        (PolyValue::TypedArray(id), PolyValue::Int(idx)) if *idx >= 0 => {
+                            js_builtins::typed_array_set(heap, *id, *idx as usize, value);
+                            return Ok(StepControl::Next);
+                        }
+                        _ => {}
+                    }
+                    owned = k.to_display_string();
+                    owned.as_str()
+                } else {
+                    const_name(&frame.proto, name_idx)?
+                };
                 if let PolyValue::Object(id) = target {
                     if let Some((ptarget, phandler)) = heap.js_proxies.get(&id).cloned() {
                         let trap = heap.get_prop(&phandler, "set");
@@ -2507,48 +2606,28 @@ pub(crate) fn step_one_op(
                                 let _ = resume_frame(heap, cf)?;
                             }
                             PolyValue::Nil | PolyValue::Imm(ImmKind::JsUndefined, _) => {
-                                let _ = heap.set_prop(&ptarget, &name, value)?;
+                                let _ = heap.set_prop(&ptarget, name, value)?;
                             }
                             _ => return Err("TypeError: Proxy 'set' trap is not a function".to_string()),
                         }
                         return Ok(StepControl::Next);
                     }
-                    let mut cur_acc = Some(id);
-                    for _ in 0..32 {
-                        let Some(oid) = cur_acc else { break };
-                        if let Some((_, Some(PolyValue::Closure(setter)))) = heap.accessors.get(&(oid, name.clone())).cloned() {
+                    if write_cached_property(heap, &frame.proto, id, name, ic, &value) {
+                        return Ok(StepControl::Next);
+                    }
+                }
+                if !heap.accessors.is_empty() {
+                    if let Some((_, setter)) = property_accessor(heap, &target, name) {
+                        if let Some(PolyValue::Closure(setter)) = setter {
                             let cf = InterpFrame::with_this(
-                                Arc::clone(&setter.proto),
-                                setter.upvalues.clone(),
-                                &[value],
-                                target,
+                                Arc::clone(&setter.proto), setter.upvalues.clone(), &[value], target,
                             );
                             let _ = resume_frame(heap, cf)?;
-                            return Ok(StepControl::Next);
                         }
-                        cur_acc = heap.objects.get(&oid).and_then(|o| o.proto_id);
+                        return Ok(StepControl::Next);
                     }
                 }
-                if let PolyValue::Closure(cl) = &target {
-                    if let Some(&fn_oid) = heap.fn_props.get(&cl.proto.id) {
-                        let mut cur_acc = Some(fn_oid);
-                        for _ in 0..32 {
-                            let Some(oid) = cur_acc else { break };
-                            if let Some((_, Some(PolyValue::Closure(setter)))) = heap.accessors.get(&(oid, name.clone())).cloned() {
-                                let cf = InterpFrame::with_this(
-                                    Arc::clone(&setter.proto),
-                                    setter.upvalues.clone(),
-                                    &[value],
-                                    target,
-                                );
-                                let _ = resume_frame(heap, cf)?;
-                                return Ok(StepControl::Next);
-                            }
-                            cur_acc = heap.objects.get(&oid).and_then(|o| o.proto_id);
-                        }
-                    }
-                }
-                let (shape, slot) = heap.set_prop(&target, &name, value)?;
+                let (shape, slot) = heap.set_prop(&target, name, value)?;
                 if slot != u32::MAX {
                     heap.feedback_for(&frame.proto)
                         .record_ic(ic, shape, slot, false);
@@ -2591,99 +2670,6 @@ pub(crate) fn step_one_op(
                     false
                 };
                 set_reg(&mut frame.regs, dst, PolyValue::Bool(ok));
-            }
-            Op::GetElem { dst, obj, key, .. } => {
-                let target = get_reg(&frame.regs, obj);
-                let k = get_reg(&frame.regs, key);
-                if let PolyValue::Object(id) = target {
-                    if let Some((ptarget, phandler)) = heap.js_proxies.get(&id).cloned() {
-                        let kstr = k.to_display_string();
-                        let trap = heap.get_prop(&phandler, "get");
-                        let val = match trap {
-                            PolyValue::Closure(cl) => {
-                                let cf = InterpFrame::with_this(
-                                    Arc::clone(&cl.proto),
-                                    cl.upvalues.clone(),
-                                    &[ptarget, PolyValue::Str(PolyString::flat(kstr)), target],
-                                    phandler,
-                                );
-                                resume_frame(heap, cf)?
-                            }
-                            PolyValue::Nil | PolyValue::Imm(ImmKind::JsUndefined, _) => {
-                                heap.get_prop(&ptarget, &kstr)
-                            }
-                            _ => return Err("TypeError: Proxy 'get' trap is not a function".to_string()),
-                        };
-                        set_reg(&mut frame.regs, dst, val);
-                        return Ok(StepControl::Next);
-                    }
-                }
-                let val = match (&target, &k) {
-                    (PolyValue::Array(id), PolyValue::Int(idx)) if *idx >= 0 => heap
-                        .arrays
-                        .get(id)
-                        .and_then(|a| a.get(*idx as usize))
-                        .or_else(|| heap.array_props.get(&(*id, idx.to_string())).cloned())
-                        .unwrap_or(PolyValue::Nil),
-                    (PolyValue::PVec(v), PolyValue::Int(idx)) if *idx >= 0 => {
-                        v.get(*idx as usize).cloned().unwrap_or(PolyValue::Nil)
-                    }
-                    (PolyValue::PHamt(m), k) => {
-                        m.get(&k.to_display_string()).cloned().unwrap_or(PolyValue::Nil)
-                    }
-                    (PolyValue::TypedArray(id), PolyValue::Int(idx)) if *idx >= 0 => {
-                        js_builtins::typed_array_get(heap, *id, *idx as usize)
-                            .unwrap_or(PolyValue::Nil)
-                    }
-                    (obj, k) => heap.get_prop(obj, &k.to_display_string()),
-                };
-                set_reg(&mut frame.regs, dst, val);
-            }
-            Op::SetElem { obj, key, val, .. } => {
-                let target = get_reg(&frame.regs, obj);
-                let k = get_reg(&frame.regs, key);
-                let v = get_reg(&frame.regs, val);
-                if let PolyValue::Object(id) = target {
-                    if let Some((ptarget, phandler)) = heap.js_proxies.get(&id).cloned() {
-                        let kstr = k.to_display_string();
-                        let trap = heap.get_prop(&phandler, "set");
-                        match trap {
-                            PolyValue::Closure(cl) => {
-                                let cf = InterpFrame::with_this(
-                                    Arc::clone(&cl.proto),
-                                    cl.upvalues.clone(),
-                                    &[ptarget, PolyValue::Str(PolyString::flat(kstr)), v, target],
-                                    phandler,
-                                );
-                                let _ = resume_frame(heap, cf)?;
-                            }
-                            PolyValue::Nil | PolyValue::Imm(ImmKind::JsUndefined, _) => {
-                                let _ = heap.set_prop(&ptarget, &kstr, v)?;
-                            }
-                            _ => return Err("TypeError: Proxy 'set' trap is not a function".to_string()),
-                        }
-                        return Ok(StepControl::Next);
-                    }
-                }
-                match (&target, &k) {
-                    (PolyValue::Array(id), PolyValue::Int(idx)) if *idx >= 0 => {
-                        if (*idx as usize) >= 1_000_000 {
-                            heap.array_props.insert((*id, idx.to_string()), v);
-                        } else {
-                            let v_clone = v.clone();
-                            if let Some(arr) = heap.arrays.get_mut(id) {
-                                arr.set(*idx as usize, v);
-                            }
-                            heap.record_write_barrier(*id, true, &v_clone);
-                        }
-                    }
-                    (PolyValue::TypedArray(id), PolyValue::Int(idx)) if *idx >= 0 => {
-                        js_builtins::typed_array_set(heap, *id, *idx as usize, v);
-                    }
-                    (obj, k) => {
-                        let _ = heap.set_prop(obj, &k.to_display_string(), v)?;
-                    }
-                }
             }
             Op::Concat { dst, start, count } => {
                 let mut acc = PolyString::flat("");
@@ -2803,7 +2789,9 @@ pub(crate) fn step_one_op(
                 if let Some(oid) = oid_opt {
                     let g = if has_get { Some(get_reg(&frame.regs, getter)) } else { None };
                     let s = if has_set { Some(get_reg(&frame.regs, setter)) } else { None };
-                    heap.accessors.insert((oid, name), (g, s));
+                    let pair = heap.accessors.entry((oid, name)).or_default();
+                    if has_get { pair.0 = g; }
+                    if has_set { pair.1 = s; }
                 }
             }
             Op::InOp { dst, key, obj } => {

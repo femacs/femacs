@@ -121,6 +121,7 @@ pub struct IsolatePolyState {
     pub maglev: maglev::lower_cranelift::MaglevCache,
     pub engine_mode: EngineMode,
     pub stats: EngineStats,
+    scripts: Vec<CachedScript>,
     pub elc_proto_cache: HashMap<usize, ElcCacheEntry>,
 }
 
@@ -148,6 +149,7 @@ impl IsolatePolyState {
             maglev: maglev::lower_cranelift::MaglevCache::new(),
             engine_mode,
             stats: EngineStats::default(),
+            scripts: Vec::new(),
             elc_proto_cache: HashMap::new(),
         }
     }
@@ -492,40 +494,112 @@ pub fn install_vm_bridge(bridge: Arc<dyn interp::PolyVmBridge>) {
     });
 }
 
-/// Evaluate JavaScript source on the active isolate's polyglot engine.
-pub fn eval_js_active(name: &str, source: &str) -> Result<PolyValue, String> {
-    with_poly_state(|s| {
-        let id = s.heap.alloc_id();
-        let proto = compile_js_source(id, name, source)?;
+/// Upper bound on each argument accepted at the host bytecode boundary.
+const MAX_STRICT_INT: i64 = 1_000_000_000;
+
+/// Prove that each intermediate stays in the native signed integer domain.
+/// A bound on inputs alone does not cover repeated multiplication. Only
+/// straight-line integer returns are compatible with both native entry ABIs.
+fn bounded_integer_body(proto: &BytecodeProto) -> Option<()> {
+    let mut bounds = vec![None; proto.register_count as usize];
+    bounds.get_mut(..proto.param_count as usize)?.fill(Some(MAX_STRICT_INT));
+    let (last, ops) = proto.ops.split_last()?;
+    for op in ops {
+        let read = |reg: u16| bounds.get(reg as usize).copied().flatten();
+        let (dst, bound) = match *op {
+            Op::LoadConst { dst, idx } => match proto.consts.get(idx as usize)? {
+                Constant::Int(n) => (dst, n.checked_abs()?),
+                _ => return None,
+            },
+            Op::Move { dst, src } | Op::Neg { dst, src } => (dst, read(src)?),
+            Op::Add { dst, lhs, rhs, .. } | Op::Sub { dst, lhs, rhs, .. } => {
+                (dst, read(lhs)?.checked_add(read(rhs)?)?)
+            }
+            Op::Mul { dst, lhs, rhs, .. } => (dst, read(lhs)?.checked_mul(read(rhs)?)?),
+            _ => return None,
+        };
+        *bounds.get_mut(dst as usize)? = Some(bound);
+    }
+    let Op::Return { src } = *last else { return None };
+    bounds.get(src as usize).copied().flatten().map(|_| ())
+}
+
+/// Keep only small immutable scripts. Nested functions have observable identity
+/// and prototype properties keyed by their compile-time IDs on this heap.
+const SCRIPT_CACHE_SLOTS: usize = 16;
+struct CachedScript {
+    language: FrontendLang,
+    source: Box<str>,
+    proto: Arc<BytecodeProto>,
+    integer_body: bool,
+}
+
+impl IsolatePolyState {
+    fn eval_script(
+        &mut self,
+        language: FrontendLang,
+        name: &str,
+        source: &str,
+        compile: fn(u64, &str, &str) -> Result<BytecodeProto, String>,
+    ) -> Result<PolyValue, String> {
+        let hit = self.scripts.iter().position(|entry| {
+            entry.language == language && entry.proto.name == name && entry.source.as_ref() == source
+        });
+        let (proto, integer_body) = if let Some(index) = hit {
+            self.scripts[..=index].rotate_right(1);
+            let entry = &self.scripts[0];
+            (Arc::clone(&entry.proto), entry.integer_body)
+        } else {
+            let proto = Arc::new(compile(self.heap.alloc_id(), name, source)?);
+            let cacheable = source.len() <= 32 * 1024 && name.len() <= 1024
+                && proto.ops.len() <= 4096
+                && !proto.consts.iter().any(|c| matches!(c, Constant::Proto(_)));
+            let integer_body = cacheable && bounded_integer_body(&proto).is_some();
+            if cacheable {
+                if self.scripts.len() == SCRIPT_CACHE_SLOTS {
+                    if let Some(old) = self.scripts.pop() {
+                        self.heap.feedback.remove(&old.proto.id);
+                        self.sparkplug.invalidate(old.proto.id);
+                        self.maglev.invalidate(old.proto.id);
+                    }
+                }
+                self.scripts.insert(0, CachedScript {
+                    language,
+                    source: source.into(),
+                    proto: Arc::clone(&proto),
+                    integer_body,
+                });
+            }
+            (proto, integer_body)
+        };
+        // Repeated evaluations must never turn booleans into integers or
+        // bypass mutable globals, calls, exceptions, or loop step limits.
+        let mode = if integer_body || self.engine_mode == EngineMode::Legacy {
+            self.engine_mode
+        } else {
+            EngineMode::PolyTier0
+        };
         engine_switch::dispatch_proto(
-            s.engine_mode,
-            &mut s.heap,
-            &mut s.sparkplug,
-            &mut s.maglev,
-            &mut s.stats,
-            Arc::new(proto),
+            mode,
+            &mut self.heap,
+            &mut self.sparkplug,
+            &mut self.maglev,
+            &mut self.stats,
+            proto,
             &[],
             &[],
         )
-    })
+    }
+}
+
+/// Evaluate JavaScript source on the active isolate's polyglot engine.
+pub fn eval_js_active(name: &str, source: &str) -> Result<PolyValue, String> {
+    with_poly_state(|s| s.eval_script(FrontendLang::JavaScript, name, source, compile_js_source))
 }
 
 /// Evaluate TypeScript source (parse-time type erasure) on the active isolate's polyglot engine.
 pub fn eval_ts_active(name: &str, source: &str) -> Result<PolyValue, String> {
-    with_poly_state(|s| {
-        let id = s.heap.alloc_id();
-        let proto = compile_ts_source(id, name, source)?;
-        engine_switch::dispatch_proto(
-            s.engine_mode,
-            &mut s.heap,
-            &mut s.sparkplug,
-            &mut s.maglev,
-            &mut s.stats,
-            Arc::new(proto),
-            &[],
-            &[],
-        )
-    })
+    with_poly_state(|s| s.eval_script(FrontendLang::TypeScript, name, source, compile_ts_source))
 }
 
 /// Evaluate an Eliscript native IR S-expression bundle on the active isolate's polyglot engine.
@@ -638,15 +712,21 @@ pub unsafe fn try_exec_elc_closure(
         return None;
     }
     // Convert arguments strictly: only bounded fixnums enter the fast pure-.elc path.
-    const MAX_STRICT_INT: i64 = 1_000_000_000;
-    let mut poly_args = Vec::with_capacity(nargs as usize);
+    let mut inline = [const { PolyValue::Nil }; 4];
+    let mut overflow;
+    let poly_args = if let Some(slots) = inline.get_mut(..nargs as usize) {
+        slots
+    } else {
+        overflow = vec![PolyValue::Nil; nargs as usize];
+        &mut overflow[..]
+    };
     for i in 0..nargs {
         // SAFETY: `args` has `nargs` valid `Lisp_Object` slots per `exec_byte_code` contract.
         let a = unsafe { *args.offset(i) };
         if FIXNUMP(a) {
             let v = XFIXNUM(a) as i64;
             if (-MAX_STRICT_INT..=MAX_STRICT_INT).contains(&v) {
-                poly_args.push(PolyValue::Int(v));
+                poly_args[i as usize] = PolyValue::Int(v);
             } else {
                 return None;
             }
@@ -717,6 +797,7 @@ pub unsafe fn try_exec_elc_closure(
                     live_code,
                     &consts,
                 )
+                .filter(|proto| bounded_integer_body(proto).is_some())
                 .map(Arc::new);
                 if compiled.is_some() {
                     s.stats.elc_poly_compiles = s.stats.elc_poly_compiles.saturating_add(1);
@@ -742,7 +823,7 @@ pub unsafe fn try_exec_elc_closure(
             &mut s.maglev,
             &mut s.stats,
             proto,
-            &poly_args,
+            poly_args,
             &[],
         ) {
             Ok(val) => {

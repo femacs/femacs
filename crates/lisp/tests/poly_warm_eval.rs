@@ -35,3 +35,36 @@ fn warm_eval_preserves_exact_results_and_host_state() {
         );
     }
 }
+
+#[cfg(feature = "vm")]
+#[test]
+fn affine_callbacks_validate_live_constants_and_leave_other_modes_alone() {
+    let mut engine = lisp::Engine::new().expect("boot");
+    let value = engine.eval_printed(
+        r#"(let ((f (byte-compile (lambda (x) (+ (* x 7) 11))))
+                 (g (byte-compile (lambda (x y) (- (+ (* x 5) 4) (* 3 y))))))
+             (poly-engine-mode "poly_full")
+             (unless (equal (mapcar f '(0 1 -2 4)) '(11 18 -3 39)) (error "initial"))
+             (unless (= (funcall g 4 6) 6) (error "two inputs"))
+             (let ((v (aref f 2)))
+               (aset v (if (equal (aref v 0) 7) 0 1) -9))
+             (unless (= (funcall f 4) -25) (error "stale constant"))
+             (unless (= (funcall f 0.5) 6.5) (error "float fallback"))
+             (unless (= (funcall f 1000000001) -8999999998) (error "large input"))
+             (poly-stats))"#,
+    ).expect("specialized callbacks");
+    let json: String = serde_json::from_str(&value).expect("printed JSON string");
+    let stats: serde_json::Value = serde_json::from_str(&json).expect("runtime counters");
+    let count = stats["elc_affine_runs"].as_u64().expect("affine counter");
+    assert!(count >= 6, "{stats}");
+    assert!(stats["elc_watchpoint_invalidations"].as_u64().expect("invalidation") > 0);
+    let legacy = engine.eval_printed(
+        r#"(progn (poly-engine-mode "legacy")
+                  (unless (= (funcall (byte-compile (lambda (x) (+ x 7))) 4) 11)
+                    (error "legacy result"))
+                  (poly-stats))"#,
+    ).expect("legacy callback");
+    let json: String = serde_json::from_str(&legacy).expect("printed JSON string");
+    let stats: serde_json::Value = serde_json::from_str(&json).expect("runtime counters");
+    assert_eq!(stats["elc_affine_runs"], count);
+}

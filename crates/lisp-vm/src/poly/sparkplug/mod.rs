@@ -342,7 +342,15 @@ impl SparkplugCache {
         if compiled.mode != SparkplugMode::NativeInt64 || compiled.code_ptr == 0 {
             return None;
         }
-        let mut regs = vec![0i64; compiled.register_count.max(args.len())];
+        let len = compiled.register_count.max(args.len());
+        let mut inline = [0i64; 16];
+        let mut overflow;
+        let regs = if let Some(slots) = inline.get_mut(..len) {
+            slots
+        } else {
+            overflow = vec![0i64; len];
+            &mut overflow[..]
+        };
         for (i, a) in args.iter().enumerate() {
             match a {
                 PolyValue::Int(n) => regs[i] = *n,
